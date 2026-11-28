@@ -1,10 +1,12 @@
 #pragma once
 
+#include <godot_cpp/classes/packed_scene.hpp>
 #include <godot_cpp/classes/resource.hpp>
 #include <godot_cpp/variant/array.hpp>
 #include <godot_cpp/variant/packed_int32_array.hpp>
 #include <godot_cpp/variant/packed_string_array.hpp>
 #include <godot_cpp/variant/string.hpp>
+#include <godot_cpp/variant/vector3.hpp>
 
 using namespace godot;
 
@@ -29,6 +31,44 @@ public:
 protected:
 	static void _bind_methods();
 	void _validate_property(PropertyInfo &p_property) const;
+};
+
+// C1: the collision shape for the instances of a mesh. Sizes are for an unscaled instance; each instance's own scale is applied
+// automatically (instances with nearly the same scale share one physics shape). Sphere, capsule and cylinder use the instance's
+// X scale for the radius and the Y scale for the height. Shapes stand along the instance's own up axis.
+class ScatterCollisionShape : public Resource {
+	GDCLASS(ScatterCollisionShape, Resource);
+
+public:
+	// 0 Box, 1 Sphere, 2 Capsule, 3 Cylinder, 4 Convex from mesh (same numbers as sc::ShapeKind), 5 From scene
+	int shape_type = 4;
+	void set_shape_type(int v) { shape_type = v; emit_changed(); notify_property_list_changed(); }
+	int get_shape_type() const { return shape_type; }
+	SC_PROP(Vector3, size, Vector3(1.f, 1.f, 1.f)) // box: full size
+	SC_PROP(float, radius, 0.5f) // sphere, capsule, cylinder
+	SC_PROP(float, height, 2.f) // capsule (total height), cylinder
+	SC_PROP(Vector3, offset, Vector3()) // shape centre relative to the instance origin, in the instance's own (scaled) space
+	SC_PROP(bool, simplify_convex, true) // convex from mesh: reduce the hull's point count
+	// From scene: the scene whose CollisionShape3D nodes are used. Empty = the scene_file of the Terrain3D mesh asset.
+	Ref<PackedScene> scene;
+	void set_scene(const Ref<PackedScene> &v) { scene = v; emit_changed(); }
+	Ref<PackedScene> get_scene() const { return scene; }
+
+protected:
+	static void _bind_methods();
+	void _validate_property(PropertyInfo &p_property) const;
+};
+
+// C1: a ScatterCollisionShape for specific Terrain3D mesh IDs. Used in ScatterCollider.shapes, e.g. for foliage you painted by
+// hand (scatter layers get their shape from ScatterLayer.collision instead).
+class ScatterCollisionEntry : public ScatterCollisionShape {
+	GDCLASS(ScatterCollisionEntry, ScatterCollisionShape);
+
+public:
+	SC_PROP(PackedInt32Array, mesh_ids, PackedInt32Array())
+
+protected:
+	static void _bind_methods();
 };
 
 class ScatterProfile;
@@ -89,6 +129,12 @@ public:
 	SC_PROP(float, noise_threshold, 0.5f)
 	SC_PROP(float, noise_softness, 0.1f)
 	SC_PROP(int, noise_octaves, 3)
+
+	// C1: collision for this layer's instances (empty = none, e.g. grass). Read by a ScatterCollider. Changing it does NOT
+	// re-scatter anything; it only tells the collider (signal collision_changed).
+	Ref<ScatterCollisionShape> collision;
+	void set_collision(const Ref<ScatterCollisionShape> &v) { collision = v; emit_signal("collision_changed"); }
+	Ref<ScatterCollisionShape> get_collision() const { return collision; }
 
 	// Overlap rules (Array of ScatterAvoidRule). Targets must have a higher priority.
 	Array avoid = Array();

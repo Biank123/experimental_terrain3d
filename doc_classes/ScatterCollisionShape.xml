@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ScatterCollisionShape" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		The collision shape used for the instances of a mesh.
+	</brief_description>
+	<description>
+		Used in [member ScatterLayer.collision]. Sizes are for an unscaled instance; each instance's own scale is applied automatically, and instances with nearly the same scale share one physics shape. Prefer simple shapes: a capsule for a trunk, a box or a convex hull for a rock. A trimesh made from the render mesh is deliberately not offered; it is slow and uses a lot of memory. If you need one, put a [ConcavePolygonShape3D] in the scene and use From scene.
+		Only the fields that matter for the chosen [member shape_type] are shown in the inspector.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="shape_type" type="int" setter="set_shape_type" getter="get_shape_type" default="4">
+			0 Box, 1 Sphere, 2 Capsule, 3 Cylinder, 4 Convex from mesh, 5 From scene. Convex from mesh builds a simplified hull from the mesh itself (read from the Terrain3D mesh asset), so it follows the rock's real shape without a trimesh. If the hull cannot be built, the mesh's bounding box is used and a warning says so.
+			From scene uses the collision you already made: every enabled [CollisionShape3D] in the scene (box, sphere, capsule, cylinder, convex or concave) is copied for each instance, with its position, rotation and scale. By default the scene is the [code]scene_file[/code] of the Terrain3D mesh asset (the .tscn or .glb you dropped into Terrain3D), so trees and rocks that already have a [StaticBody3D] with collision shapes need no extra setup. Set [member scene] to use a different scene. Shapes under an [Area3D] are ignored. Shapes are placed relative to the mesh Terrain3D draws, so a mesh that is offset inside its scene still lines up.
+		</member>
+		<member name="size" type="Vector3" setter="set_size" getter="get_size" default="Vector3(1, 1, 1)">
+			Box only: full width, height and depth in metres, before the instance's scale.
+		</member>
+		<member name="radius" type="float" setter="set_radius" getter="get_radius" default="0.5">
+			Sphere, capsule and cylinder: radius in metres before the instance's scale. Scaled by the instance's X scale.
+		</member>
+		<member name="height" type="float" setter="set_height" getter="get_height" default="2.0">
+			Capsule (total height including the rounded ends) and cylinder: height in metres before the instance's scale. Scaled by the instance's Y scale. A capsule is never made shorter than its two end caps.
+		</member>
+		<member name="offset" type="Vector3" setter="set_offset" getter="get_offset" default="Vector3(0, 0, 0)">
+			Moves the shape relative to the instance's origin, in metres before the instance's scale. A tree's origin is at its base, so a capsule needs an offset of half its height on Y to stand on the ground.
+		</member>
+		<member name="scene" type="PackedScene" setter="set_scene" getter="get_scene">
+			From scene only: the scene whose [CollisionShape3D] nodes are used. Leave empty to use the scene of the Terrain3D mesh asset. Useful for a separate, simpler collision scene. After editing the scene's shapes, tick [member ScatterCollider.rebuild_now] to reload them.
+		</member>
+		<member name="simplify_convex" type="bool" setter="set_simplify_convex" getter="get_simplify_convex" default="true">
+			Convex from mesh only: reduce the number of points of the hull. Leave on; it makes collision cheaper and the difference is not noticeable.
+		</member>
+	</members>
+</class>

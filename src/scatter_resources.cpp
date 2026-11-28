@@ -93,6 +93,37 @@ PackedStringArray ScatterProfile::get_avoidable_names(const ScatterLayer *p_laye
 	return out;
 }
 
+// C1
+void ScatterCollisionShape::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_shape_type", "value"), &ScatterCollisionShape::set_shape_type);
+	ClassDB::bind_method(D_METHOD("get_shape_type"), &ScatterCollisionShape::get_shape_type);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "shape_type", PROPERTY_HINT_ENUM, "Box,Sphere,Capsule,Cylinder,Convex from mesh,From scene"), "set_shape_type", "get_shape_type");
+	SC_BIND_RANGE(ScatterCollisionShape, size, Variant::VECTOR3, "0.01,100,0.01,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterCollisionShape, radius, Variant::FLOAT, "0.01,50,0.01,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterCollisionShape, height, Variant::FLOAT, "0.02,100,0.01,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterCollisionShape, offset, Variant::VECTOR3, "-50,50,0.01,or_less,or_greater,suffix:m")
+	SC_BIND(ScatterCollisionShape, simplify_convex, Variant::BOOL)
+	ClassDB::bind_method(D_METHOD("set_scene", "value"), &ScatterCollisionShape::set_scene);
+	ClassDB::bind_method(D_METHOD("get_scene"), &ScatterCollisionShape::get_scene);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "scene", PROPERTY_HINT_RESOURCE_TYPE, "PackedScene"), "set_scene", "get_scene");
+}
+
+// Only the fields that matter for the chosen shape type are shown.
+void ScatterCollisionShape::_validate_property(PropertyInfo &p_property) const {
+	const StringName n = p_property.name;
+	bool hide = false;
+	if (n == StringName("size")) hide = shape_type != 0;
+	else if (n == StringName("radius")) hide = shape_type < 1 || shape_type > 3;
+	else if (n == StringName("height")) hide = shape_type != 2 && shape_type != 3;
+	else if (n == StringName("simplify_convex")) hide = shape_type != 4;
+	else if (n == StringName("scene")) hide = shape_type != 5;
+	if (hide) p_property.usage = PROPERTY_USAGE_STORAGE; // kept in the file, hidden in the inspector
+}
+
+void ScatterCollisionEntry::_bind_methods() {
+	SC_BIND(ScatterCollisionEntry, mesh_ids, Variant::PACKED_INT32_ARRAY)
+}
+
 void ScatterLayer::_bind_methods() {
 	SC_BIND(ScatterLayer, enabled, Variant::BOOL)
 	SC_BIND(ScatterLayer, layer_name, Variant::STRING)
@@ -131,6 +162,12 @@ void ScatterLayer::_bind_methods() {
 	SC_BIND_RANGE(ScatterLayer, noise_threshold, Variant::FLOAT, "0,1,0.01")
 	SC_BIND_RANGE(ScatterLayer, noise_softness, Variant::FLOAT, "0,0.5,0.01")
 	SC_BIND_RANGE(ScatterLayer, noise_octaves, Variant::INT, "1,6,1")
+
+	ADD_GROUP("Collision", "");
+	ClassDB::bind_method(D_METHOD("set_collision", "value"), &ScatterLayer::set_collision);
+	ClassDB::bind_method(D_METHOD("get_collision"), &ScatterLayer::get_collision);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "collision", PROPERTY_HINT_RESOURCE_TYPE, "ScatterCollisionShape"), "set_collision", "get_collision");
+	ADD_SIGNAL(MethodInfo("collision_changed"));
 
 	ADD_GROUP("Overlap", "");
 	ClassDB::bind_method(D_METHOD("set_avoid", "value"), &ScatterLayer::set_avoid);

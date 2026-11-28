@@ -113,6 +113,17 @@ Scattered objects used to show flipped normals (inside-out shading, back faces v
 
 **Leftovers across restarts.** With a record, Scatter all also clears cells the scatter wrote earlier that no volume covers any more, such as the footprint of a volume you deleted last week. If there is no valid volume at all, nothing is cleared this way (use Clear all).
 
+## Collision (C1)
+Terrain3D draws instances on the GPU, so the player walks through them. `ScatterCollider` adds collision without creating scene nodes: it reads the instance transforms Terrain3D already stores (scattered and hand-painted) and builds static bodies directly on the physics server for the 32 m cells around the player, freeing them again when the player moves away.
+
+1. Add a `ScatterCollider` as a child of the `TerrainScatter` node.
+2. Give each solid layer a `collision` shape (rocks: Convex from mesh or Box; trees: Capsule with an Y offset of half its height). Grass gets none.
+3. Foliage you painted by hand: add a `ScatterCollisionEntry` to the collider's `shapes` with the Terrain3D mesh ID(s).
+4. Set `follow_target` to the player (empty = active camera). Make sure the player's collision mask includes `collision_layer` (default 1).
+5. Tick `debug_draw` (and `run_in_editor`) to see the shapes as orange wireframes.
+
+Notes: it never writes anything into the scene or terrain. It rebuilds by itself after a scatter finishes; after painting by hand tick `rebuild_now`. Instances of one mesh with nearly the same scale share a physics shape (`scale_step`). Per-instance scale is read along the instance's own axes. Terrain3D has native instance collision on its roadmap; when it ships, this node can be retired.
+
 ## Known limits (v1)
 - Hard overlap rules only (no soft density falloff yet). No chunk/streaming backend yet (baked path only).
 - Writes through Terrain3D's Variant-based instance storage; very dense cells cost main-thread time (budgeted per frame by `apply_budget_ms`).

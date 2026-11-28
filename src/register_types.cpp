@@ -6,6 +6,7 @@
 
 #include <godot_cpp/classes/editor_plugin_registration.hpp>
 
+#include "scatter_collider.h"
 #include "scatter_editor_plugin.h"
 #include "scatter_resources.h"
 #include "scatter_volume.h"
@@ -22,10 +23,13 @@ void initialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
 	}
 	if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) return;
 	GDREGISTER_CLASS(ScatterAvoidRule);
+	GDREGISTER_CLASS(ScatterCollisionShape);
+	GDREGISTER_CLASS(ScatterCollisionEntry);
 	GDREGISTER_CLASS(ScatterLayer);
 	GDREGISTER_CLASS(ScatterProfile);
 	GDREGISTER_CLASS(ScatterVolume);
 	GDREGISTER_CLASS(TerrainScatter);
+	GDREGISTER_CLASS(ScatterCollider);
 }
 
 void uninitialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {

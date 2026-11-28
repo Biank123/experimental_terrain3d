@@ -1,5 +1,6 @@
 #include "../src/core/scatter_core.h"
 #include "../src/core/scatter_record.h"
+#include "../src/core/collision_stream.h"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -256,6 +257,165 @@ int main() {
 		float rrh; size_t t3n;
 		run(-50.f, true, rrh, t3n, nb);
 		CHECK(t3n >= t2n, "raster mode: offset far below zero is safe");
+	}
+
+	// ------------------------------------------------------------ C1: collision streaming helpers
+	{
+		const float cs = 32.f;
+		std::set<std::pair<int, int>> none;
+		CellPlan p = plan_cells(100.f, 100.f, cs, 80.f, 16.f, none);
+		bool all_in = !p.load.empty(), sorted = true;
+		float prev = -1.f;
+		for (auto &c : p.load) {
+			float d = cell_distance(100.f, 100.f, c.first, c.second, cs);
+			if (d > 80.f) all_in = false;
+			if (d < prev) sorted = false;
+			prev = d;
+		}
+		CHECK(all_in, "collision plan: only cells within the stream radius are loaded");
+		CHECK(sorted && p.load.front() == std::make_pair(3, 3), "collision plan: nearest cell first (the one the follower stands in)");
+		CHECK(p.unload.empty(), "collision plan: nothing to unload when nothing is loaded");
+		int expect = 0;
+		for (int cz = -10; cz < 20; cz++) for (int cx = -10; cx < 20; cx++) if (cell_distance(100.f, 100.f, cx, cz, cs) <= 80.f) expect++;
+		CHECK((int)p.load.size() == expect, "collision plan: no cell inside the radius is missed");
+
+		std::set<std::pair<int, int>> loaded;
+		for (auto &c : p.load) loaded.insert(c);
+		CellPlan q = plan_cells(100.f + 10.f, 100.f, cs, 80.f, 16.f, loaded);
+		CHECK(q.unload.empty(), "collision plan: small move inside the hysteresis margin unloads nothing");
+		CellPlan far_ = plan_cells(100.f + 400.f, 100.f, cs, 80.f, 16.f, loaded);
+		CHECK(far_.unload.size() == loaded.size() && !far_.load.empty(), "collision plan: teleport unloads the old area and loads the new one");
+
+		std::set<std::pair<int, int>> cur, ever;
+		int churn = 0, first_loads = 0;
+		for (int step = 0; step < 400; step++) {
+			float x = 500.f + 6.f * std::sin(step * 0.7f);
+			CellPlan pl = plan_cells(x, 40.f, cs, 80.f, 16.f, cur);
+			churn += (int)pl.unload.size();
+			for (auto &c : pl.unload) cur.erase(c);
+			for (auto &c : pl.load) {
+				if (ever.count(c)) churn++;
+				else first_loads++;
+				ever.insert(c);
+				cur.insert(c);
+			}
+		}
+		CHECK(churn == 0 && first_loads > 0, "collision plan: jitter at the range edge never unloads or reloads a cell (hysteresis)");
+
+		{
+			const float yaw = 0.6f, tilt = 0.25f;
+			float cy = std::cos(yaw), sy = std::sin(yaw), ct = std::cos(tilt), st = std::sin(tilt);
+			float R[9] = { cy, 0.f, -sy, sy * st, ct, cy * st, sy * ct, -st, cy * ct };
+			float sxs = 1.7f, sys = 2.4f, szs = 1.7f;
+			float b[9];
+			for (int k = 0; k < 3; k++) { b[k] = R[k] * sxs; b[3 + k] = R[3 + k] * sys; b[6 + k] = R[6 + k] * szs; }
+			InstanceXform ix;
+			bool ok = decompose_basis(b, ix);
+			bool close = ok && std::fabs(ix.sx - sxs) < 1e-4f && std::fabs(ix.sy - sys) < 1e-4f && std::fabs(ix.sz - szs) < 1e-4f;
+			for (int k = 0; k < 9 && close; k++) close = std::fabs(ix.rot[k] - R[k]) < 1e-4f;
+			CHECK(close, "decompose: rotation and scale are recovered from a scaled, tilted basis");
+			float bad[9] = { 0, 0, 0, 0, 1, 0, 0, 0, 1 };
+			CHECK(!decompose_basis(bad, ix), "decompose: a degenerate basis is rejected");
+		}
+		{
+			bool bounded = true, mono = true;
+			int last = 0;
+			for (float s = 0.05f; s < 6.f; s += 0.013f) {
+				int qn = quantize_scale(s, 0.05f);
+				if (qn < last) mono = false;
+				last = qn;
+				if (std::fabs(qn * 0.05f - s) > 0.05f * 0.5f + 1e-4f) bounded = false;
+			}
+			CHECK(bounded && mono && quantize_scale(0.0001f, 0.05f) >= 1, "quantize: error at most half a step, monotonic, never 0");
+			std::set<int> uniq;
+			for (float s = 0.7f; s <= 2.2f; s += 0.001f) uniq.insert(quantize_scale(s, 0.05f));
+			CHECK(uniq.size() <= 32, "quantize: a typical scale range needs only about 30 shared shapes");
+		}
+		{
+			const float I[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+			std::vector<float> L;
+			append_shape_lines(L, SK_BOX, I, 10.f, 5.f, -3.f, 1.f, 2.f, 0.5f);
+			float mnx = 1e9f, mxx = -1e9f, mny = 1e9f, mxy = -1e9f;
+			for (size_t i = 0; i < L.size(); i += 3) { mnx = std::min(mnx, L[i]); mxx = std::max(mxx, L[i]); mny = std::min(mny, L[i + 1]); mxy = std::max(mxy, L[i + 1]); }
+			CHECK(L.size() == 12 * 6 && std::fabs(mnx - 9.f) < 1e-4f && std::fabs(mxx - 11.f) < 1e-4f && std::fabs(mny - 3.f) < 1e-4f && std::fabs(mxy - 7.f) < 1e-4f,
+					"debug lines: a box is 12 edges at the right place and size");
+			const float RY[9] = { 0, 0, -1, 0, 1, 0, 1, 0, 0 };
+			std::vector<float> L2;
+			append_shape_lines(L2, SK_BOX, RY, 0.f, 0.f, 0.f, 1.f, 1.f, 3.f);
+			float mxz = -1e9f, mxx2 = -1e9f;
+			for (size_t i = 0; i < L2.size(); i += 3) { mxx2 = std::max(mxx2, L2[i]); mxz = std::max(mxz, L2[i + 2]); }
+			CHECK(std::fabs(mxx2 - 3.f) < 1e-4f && std::fabs(mxz - 1.f) < 1e-4f, "debug lines: rotation is applied");
+			std::vector<float> L3, L4, L5;
+			append_shape_lines(L3, SK_SPHERE, I, 0, 0, 0, 2.f, 0, 0);
+			append_shape_lines(L4, SK_CAPSULE, I, 0, 0, 0, 0.5f, 3.f, 0);
+			append_shape_lines(L5, SK_CYLINDER, I, 0, 0, 0, 0.5f, 3.f, 0);
+			bool finite = true;
+			for (auto *v : { &L3, &L4, &L5 }) for (float f : *v) if (!std::isfinite(f)) finite = false;
+			float top = -1e9f;
+			for (size_t i = 1; i < L4.size(); i += 3) top = std::max(top, L4[i]);
+			CHECK(finite && !L3.empty() && !L4.empty() && !L5.empty() && std::fabs(top - 1.5f) < 1e-3f, "debug lines: sphere, capsule (top at half height) and cylinder are valid");
+		}
+
+		// 7) cell -> region/key mapping agrees with how Terrain3D itself files an instance (Terrain3DInstancer::_get_cell +
+		//    Terrain3DData::world_to_vgrid), for negative coordinates and vertex spacings other than 1
+		{
+			bool all_ok = true;
+			int checked = 0;
+			for (float vs : { 1.f, 0.5f, 2.f }) {
+				for (int rs : { 64, 256, 1024 }) {
+					for (int i = 0; i < 4000; i++) {
+						uint64_t h = splitmix64(i * 7919 + rs + (uint64_t)(vs * 100));
+						float x = (u01(h, 0) - 0.5f) * 6000.f, z = (u01(h, 1) - 0.5f) * 6000.f;
+						// Terrain3D: vgrid = floor(pos / vs); region = floor_div(vgrid, rs); pixel = posmod(vgrid, rs); cell = pixel / 32
+						int vx = (int)std::floor(x / vs), vz = (int)std::floor(z / vs);
+						int t_rx = floor_div_i(vx, rs), t_rz = floor_div_i(vz, rs);
+						int t_kx = pos_mod_i(vx, rs) / 32, t_kz = pos_mod_i(vz, rs) / 32;
+						// plugin: global cell from world position, then locate_cell
+						int cx = (int)std::floor(x / (32.f * vs)), cz = (int)std::floor(z / (32.f * vs));
+						CellLocation l = locate_cell(cx, cz, rs, vs);
+						if (l.rx != t_rx || l.rz != t_rz || l.kx != t_kx || l.kz != t_kz) all_ok = false;
+						// region-local position + origin reproduces the world position
+						float lx = x - l.origin_x, lz = z - l.origin_z;
+						if (lx < -0.001f || lz < -0.001f || lx > rs * vs + 0.001f || lz > rs * vs + 0.001f) all_ok = false;
+						checked++;
+					}
+				}
+			}
+			CHECK(all_ok && checked == 36000, "cell location: matches Terrain3D's region/cell filing (negative coords, spacing 0.5/1/2, region 64/256/1024)");
+		}
+	}
+
+	// "From scene": a sub-shape's basis times the instance scale, split into rotation + per-axis size
+	{
+		const float ident[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+		float rot[9], len[3];
+		bool ok = scale_sub_basis(ident, 2.f, 3.f, 4.f, rot, len);
+		bool rot_ident = true;
+		for (int i = 0; i < 9; i++) rot_ident = rot_ident && std::fabs(rot[i] - ident[i]) < 1e-5f;
+		CHECK(ok && rot_ident && std::fabs(len[0] - 2.f) < 1e-5f && std::fabs(len[1] - 3.f) < 1e-5f && std::fabs(len[2] - 4.f) < 1e-5f, "scene shape: axis-aligned sub-shape takes the instance scale per axis");
+
+		// sub-shape rotated 90 deg around Z (its local X points along world Y) with its own scale 0.5: non-uniform instance
+		// scale (1, 3, 1) must stretch the sub-shape's local X (world Y) by 3
+		const float rz[9] = { 0, 0.5f, 0, -0.5f, 0, 0, 0, 0, 0.5f };
+		ok = scale_sub_basis(rz, 1.f, 3.f, 1.f, rot, len);
+		CHECK(ok && std::fabs(len[0] - 1.5f) < 1e-5f && std::fabs(len[1] - 0.5f) < 1e-5f && std::fabs(len[2] - 0.5f) < 1e-5f, "scene shape: rotated sub-shape gets the instance scale along its own axes");
+		CHECK(std::fabs(rot[1] - 1.f) < 1e-5f && std::fabs(rot[3] + 1.f) < 1e-5f && std::fabs(rot[8] - 1.f) < 1e-5f, "scene shape: rotation keeps the sub-shape's orientation");
+
+		// random bases: the result is always a proper rotation (orthonormal, det +1)
+		bool all_rot = true;
+		for (int i = 0; i < 2000; i++) {
+			uint64_t h = splitmix64(i * 31 + 5);
+			float b[9];
+			for (int k = 0; k < 9; k++) b[k] = (u01(h, k) - 0.5f) * 4.f;
+			if (!scale_sub_basis(b, 0.5f + u01(h, 10), 0.5f + u01(h, 11), 0.5f + u01(h, 12), rot, len)) continue;
+			const float *x = rot, *y = rot + 3, *z = rot + 6;
+			auto dot = [](const float *a, const float *c) { return a[0] * c[0] + a[1] * c[1] + a[2] * c[2]; };
+			const float det = x[0] * (y[1] * z[2] - y[2] * z[1]) - x[1] * (y[0] * z[2] - y[2] * z[0]) + x[2] * (y[0] * z[1] - y[1] * z[0]);
+			if (std::fabs(dot(x, x) - 1) > 1e-3f || std::fabs(dot(y, y) - 1) > 1e-3f || std::fabs(dot(x, y)) > 1e-3f || std::fabs(det - 1) > 1e-3f) all_rot = false;
+		}
+		CHECK(all_rot, "scene shape: split always yields a proper rotation (2000 random bases)");
+		const float zero[9] = { 0, 0, 0, 0, 1, 0, 0, 0, 1 };
+		CHECK(!scale_sub_basis(zero, 1, 1, 1, rot, len), "scene shape: degenerate basis is rejected");
 	}
 
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);

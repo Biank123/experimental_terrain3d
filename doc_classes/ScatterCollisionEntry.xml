@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ScatterCollisionEntry" inherits="ScatterCollisionShape" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		A collision shape for specific Terrain3D mesh IDs.
+	</brief_description>
+	<description>
+		Used in [member ScatterCollider.shapes]. Same settings as [ScatterCollisionShape], plus the mesh IDs it applies to. Use it for foliage you painted by hand, or to override the shape of a scatter layer that uses the same mesh ID.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="mesh_ids" type="PackedInt32Array" setter="set_mesh_ids" getter="get_mesh_ids" default="PackedInt32Array()">
+			The Terrain3D mesh asset slot numbers this shape applies to. Several IDs share the same settings.
+		</member>
+	</members>
+</class>
