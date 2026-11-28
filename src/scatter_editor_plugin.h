@@ -1,17 +1,22 @@
 #pragma once
 
 #include <godot_cpp/classes/button.hpp>
+#include <godot_cpp/classes/camera3d.hpp>
+#include <godot_cpp/classes/input_event.hpp>
 #include <godot_cpp/classes/confirmation_dialog.hpp>
 #include <godot_cpp/classes/editor_plugin.hpp>
 #include <godot_cpp/classes/editor_undo_redo_manager.hpp>
 #include <godot_cpp/classes/h_box_container.hpp>
 #include <godot_cpp/classes/label.hpp>
 #include <godot_cpp/classes/progress_bar.hpp>
+#include <godot_cpp/classes/spin_box.hpp>
+#include <godot_cpp/variant/transform3d.hpp>
 #include <godot_cpp/variant/string.hpp>
 
 using namespace godot;
 
 class TerrainScatter;
+class ScatterOutlineEditor;
 
 // Phase 0: editor-side infrastructure. Registered at the EDITOR initialization level (see register_types.cpp), so it is
 // available as soon as the extension loads in the editor; there is nothing to enable in Project Settings > Plugins.
@@ -33,6 +38,17 @@ private:
 	ConfirmationDialog *overwrite_dialog = nullptr; // B6: "this would overwrite hand-painted instances"
 	uint64_t overwrite_target_id = 0;
 
+	// B2: outline editor for the selected ScatterVolume, and its part of the toolbar (only shown for a volume)
+	ScatterOutlineEditor *outline = nullptr;
+	HBoxContainer *outline_box = nullptr;
+	Button *outline_toggle = nullptr;
+	Button *smooth_button = nullptr;
+	Button *delete_point_button = nullptr;
+	SpinBox *circle_radius = nullptr;
+	Button *circle_button = nullptr;
+	Transform3D last_cam_xf[4]; // redraw the overlay when an editor camera moves
+	uint64_t edited_volume_id = 0;
+
 	uint64_t target_id = 0; // instance id of the active TerrainScatter (0 = none); never a raw pointer, nodes can be freed
 	String last_status;
 	float status_timer = 0.f;
@@ -41,6 +57,12 @@ private:
 	void on_scatter_pressed();
 	void on_cancel_pressed();
 	void on_overwrite_confirmed();
+	void on_outline_toggled(bool p_pressed);
+	void on_smooth_pressed();
+	void on_delete_point_pressed();
+	void on_circle_pressed();
+	void refresh_outline_toolbar();
+	Camera3D *camera_for_overlay(Control *p_overlay) const;
 	String compute_status() const;
 	void refresh_toolbar(bool p_force);
 
@@ -63,8 +85,11 @@ public:
 	void _process(double p_delta) override;
 	String _get_plugin_name() const override { return "Terrain3D Scatter"; }
 	bool _handles(Object *p_object) const override;
+	int32_t _forward_3d_gui_input(Camera3D *p_viewport_camera, const Ref<InputEvent> &p_event) override;
+	void _forward_3d_draw_over_viewport(Control *p_viewport_control) override;
 	void _edit(Object *p_object) override;
 	void _make_visible(bool p_visible) override;
 
 	ScatterEditorPlugin() {}
+	~ScatterEditorPlugin();
 };

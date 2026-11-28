@@ -60,12 +60,34 @@ Without the dropdown (a rule inside a layer that is not in any profile yet) `lay
 - `src/core/scatter_record.h`: engine-independent record of what the scatter wrote (B6, also tested).
 - `src/terrain_scatter.*`: node, snapshotting, threading, Terrain3D write-back.
 - `src/scatter_editor_plugin.*`: editor-only plugin (toolbar, selection tracking, undo/redo access), registered at the editor init level.
+- `src/scatter_outline_editor.*`: B2 viewport outline editor (input, drawing, undo), owned by the editor plugin.
+- `src/core/outline_edit.h`: engine-independent outline geometry for B2 (also tested).
 - `src/scatter_resources.*`: ScatterProfile / ScatterLayer / ScatterAvoidRule.
 
 ## Editor plugin (Phase 0)
 The extension now registers an editor plugin by itself when it loads inside the editor. Nothing to enable in Project Settings > Plugins, and it is never loaded in a running game or export.
 Select a `TerrainScatter` (or a `ScatterVolume`, which controls the TerrainScatter that uses it) and a small toolbar appears in the 3D editor menu bar: **Pause updates** (same as the `pause_updates` property, kept in sync), **Scatter all**, and a status text (`Paused`, `Scattering...`, `Preview shown, full density pending`, `Done: N instances in X ms`). While a run is going the toolbar also shows a progress bar and a **Cancel** button, and the status reads `Scattering 412 / 1,024 cells`. Cancel stops queued and running work; cells already written stay (the terrain can be left partly scattered, use **Scatter all** to finish). Scripts can use `get_progress_done_cells()`, `get_progress_total_cells()`, `cancel_run()` and the `scatter_cancelled` signal. The orange gizmo icon from the plan is not built yet.
 `ScatterVolume` is still a `Path3D` (Godot's normal curve gizmo), so scenes saved with earlier builds keep working.
+
+## Editing the outline in the viewport (B2)
+Select a `ScatterVolume` and its outline is drawn on the terrain surface (sampled about every metre): thick and green for a scattering volume, red for a hole, grey when disabled, with a soft fill and a thin inner line where `edge_falloff` begins. Handles have a constant size on screen, so they stay easy to hit at any distance, and they sit on the terrain, so they are never hidden underground. A live estimate (`~8,400 instances · 8 points`) is shown under the shape.
+
+| Action | How |
+|---|---|
+| Move a point | Drag it. It follows the terrain under the mouse |
+| Add a point | Shift+click. The point goes on the nearest edge, where you clicked |
+| Delete a point | Alt+click it, or select it and press **Delete point** (refused below 3 points) |
+| Smooth / sharp | Double-click the point, or **Make smooth / Make sharp** in the toolbar. Circles are smooth points, squares are sharp |
+| Move the whole shape | Drag the centre cross |
+| Resize | Drag the diamond, or Ctrl+wheel with the mouse over the shape |
+| Reset to circle | Toolbar: radius field + **Reset to circle** (around the volume's origin) |
+| Cancel a drag | Esc or right-click while dragging |
+
+Every edit is one undo step (Ctrl+Z). Off the terrain (over a hole, outside regions) points move on a flat plane at the volume's average height. **Edit outline** in the toolbar turns the editor off, for example to use only Godot's tools.
+
+Godot's own Path3D editor also edits the volume, because it is a `Path3D`, and both receive the same mouse events. The bindings above were chosen to avoid its bindings: Godot's **Ctrl+click** adds a point on a flat plane (not on the terrain), and Godot's **right-click** on a point deletes it without the 3-point limit. Both still work, but prefer the bindings above. Godot's tangent handles (the small dots beside a point) still bend the curve. Keep the Path3D toolbar on its Select tool; in its Create or Delete tool, Godot acts on plain clicks too. The **Delete** key is not used, because in Godot it deletes the selected node before the viewport sees the key.
+
+The estimate is area times the summed density of the enabled layers, so filters, noise, falloff and overlap rules make the real number lower.
 
 ## Warnings
 `TerrainScatter` and `ScatterVolume` show a yellow warning icon in the scene tree (hover it for the text) when: `terrain_path` is not a Terrain3D node, there is no volume (and `whole_terrain_without_volumes` is off), only negative or disabled volumes exist, no profile is assigned, a volume has fewer than 3 curve points, a volume is not a child of a TerrainScatter, or a volume has no TerrainScatter at all. The icons refresh about once per second. This is not the live status line from the plan (A2).
@@ -122,6 +144,8 @@ Terrain3D draws instances on the GPU, so the player walks through them. `Scatter
 4. Set `follow_target` to the player (empty = active camera). Make sure the player's collision mask includes `collision_layer` (default 1).
 5. Tick `debug_draw` (and `run_in_editor`) to see the shapes as orange wireframes.
 
+**Using the collision you already made (From scene):** set the shape's `shape_type` to **From scene**. Every enabled `CollisionShape3D` in the mesh's scene is copied onto each instance, with its position, rotation and scale. That scene is the `scene_file` of the Terrain3D mesh asset (the .tscn you dropped into Terrain3D), or set `scene` to use another one. Supported shapes are box, sphere, capsule, cylinder, convex and concave; shapes under an `Area3D` are skipped. After editing the scene's shapes, tick `rebuild_now`. Concave shapes cost much more memory than convex ones.
+
 Notes: it never writes anything into the scene or terrain. It rebuilds by itself after a scatter finishes; after painting by hand tick `rebuild_now`. Instances of one mesh with nearly the same scale share a physics shape (`scale_step`). Per-instance scale is read along the instance's own axes. Terrain3D has native instance collision on its roadmap; when it ships, this node can be retired.
 
 ## Known limits (v1)
@@ -130,5 +154,5 @@ Notes: it never writes anything into the scene or terrain. It rebuilds by itself
 - Assumes the Terrain3D node sits at the world origin.
 
 ## Shape
-A new volume starts as a smooth closed circle (10 m) with its points placed on the terrain surface. Set `shape_radius` and tick `reset_shape_now` to rebuild it (also draped). Drag the point handles to move them and the tangent handles to bend the curve.
+A new volume starts as a smooth closed circle (10 m) with its points placed on the terrain surface. Set `shape_radius` and tick `reset_shape_now` to rebuild it (also draped). Edit it in the viewport (see "Editing the outline in the viewport (B2)" above); Godot's tangent handles still bend the curve.
 Tick `drape_now` to put all current points back on the terrain surface (keeps X/Z, adds 0.15 m lift), for example after sculpting or for volumes made before this feature. It does not follow the terrain by itself, and it does not re-scatter, because the outline in X/Z does not change. The node must stay upright (no tilt) for draping; the node's own height does not matter for scattering.

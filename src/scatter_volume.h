@@ -59,6 +59,13 @@ public:
 	void reset_to_circle(float p_radius, int p_points = 8);
 	// A5: moves every curve point onto the terrain surface (plus a small lift). Returns false if any point could not be placed.
 	bool drape_on_terrain();
+	// B2: the curve's points as [positions, in handles, out handles] (local space). The outline editor stores these
+	// before and after every edit for undo/redo. set_curve_data re-scatters once, not once per point.
+	Array get_curve_data() const;
+	void set_curve_data(const Array &p_data);
+	// B2: rough number of instances this volume will hold (area times the summed density of the enabled layers of its
+	// profile, or of the TerrainScatter's profile). Ignores filters and overlap rules. 0 for negative or disabled volumes.
+	double estimate_instance_count() const;
 	void set_baked_bounds(const AABB &b) { baked_bounds = b; }
 	AABB get_baked_bounds() const { return baked_bounds; }
 

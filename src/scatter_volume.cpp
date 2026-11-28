@@ -143,6 +143,70 @@ bool ScatterVolume::drape_on_terrain() {
 	return all_ok;
 }
 
+Array ScatterVolume::get_curve_data() const {
+	PackedVector3Array pos, in, out;
+	Ref<Curve3D> c = get_curve();
+	if (c.is_valid()) {
+		for (int i = 0; i < c->get_point_count(); i++) {
+			pos.push_back(c->get_point_position(i));
+			in.push_back(c->get_point_in(i));
+			out.push_back(c->get_point_out(i));
+		}
+	}
+	Array a;
+	a.push_back(pos);
+	a.push_back(in);
+	a.push_back(out);
+	return a;
+}
+
+void ScatterVolume::set_curve_data(const Array &p_data) {
+	if (p_data.size() < 3) return;
+	const PackedVector3Array pos = p_data[0], in = p_data[1], out = p_data[2];
+	Ref<Curve3D> c = get_curve();
+	if (c.is_null()) {
+		c.instantiate();
+		set_curve(c);
+	}
+	const bool was = suppress_notify;
+	suppress_notify = true;
+	if (c->get_point_count() != pos.size()) {
+		c->clear_points();
+		for (int i = 0; i < pos.size(); i++) c->add_point(pos[i], i < in.size() ? in[i] : Vector3(), i < out.size() ? out[i] : Vector3());
+	} else {
+		for (int i = 0; i < pos.size(); i++) {
+			c->set_point_position(i, pos[i]);
+			c->set_point_in(i, i < in.size() ? in[i] : Vector3());
+			c->set_point_out(i, i < out.size() ? out[i] : Vector3());
+		}
+	}
+	if (!c->is_closed()) c->set_closed(true);
+	suppress_notify = was;
+	notify_changed();
+}
+
+double ScatterVolume::estimate_instance_count() const {
+	if (!enabled || negative) return 0.0;
+	Ref<ScatterProfile> p = profile;
+	if (p.is_null()) {
+		if (TerrainScatter *ts = get_scatter()) p = ts->get_profile();
+	}
+	if (p.is_null()) return 0.0;
+	double density = 0.0;
+	Array ls = p->get_layers();
+	for (int i = 0; i < ls.size(); i++) {
+		Ref<ScatterLayer> l = ls[i];
+		if (l.is_valid() && l->get_enabled() && l->get_mesh_ids().size() > 0) density += l->get_density();
+	}
+	const PackedVector2Array poly = get_polygon_xz();
+	double area = 0.0;
+	for (int i = 0; i < poly.size(); i++) {
+		const Vector2 a = poly[i], b = poly[(i + 1) % poly.size()];
+		area += (double)a.x * b.y - (double)b.x * a.y;
+	}
+	return std::fabs(area * 0.5) * density;
+}
+
 PackedVector2Array ScatterVolume::get_polygon_xz() const {
 	PackedVector2Array out;
 	Ref<Curve3D> c = get_curve();
@@ -187,6 +251,9 @@ void ScatterVolume::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("drape_on_terrain"), &ScatterVolume::drape_on_terrain);
 	ClassDB::bind_method(D_METHOD("reset_to_circle", "radius", "points"), &ScatterVolume::reset_to_circle, DEFVAL(8));
 	ClassDB::bind_method(D_METHOD("get_polygon_xz"), &ScatterVolume::get_polygon_xz);
+	ClassDB::bind_method(D_METHOD("get_curve_data"), &ScatterVolume::get_curve_data);
+	ClassDB::bind_method(D_METHOD("set_curve_data", "data"), &ScatterVolume::set_curve_data);
+	ClassDB::bind_method(D_METHOD("estimate_instance_count"), &ScatterVolume::estimate_instance_count);
 	ClassDB::bind_method(D_METHOD("get_bounds"), &ScatterVolume::get_bounds);
 
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "enabled"), "set_enabled", "get_enabled");

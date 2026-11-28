@@ -1,11 +1,14 @@
 #include "scatter_editor_plugin.h"
 
+#include <godot_cpp/classes/camera3d.hpp>
 #include <godot_cpp/classes/editor_interface.hpp>
+#include <godot_cpp/classes/sub_viewport.hpp>
 #include <godot_cpp/classes/v_separator.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/callable_method_pointer.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include "scatter_outline_editor.h"
 #include "scatter_volume.h"
 #include "terrain_scatter.h"
 
@@ -24,6 +27,11 @@ static String with_commas(int64_t p_value) {
 }
 
 void ScatterEditorPlugin::_bind_methods() {}
+
+ScatterEditorPlugin::~ScatterEditorPlugin() {
+	delete outline;
+	outline = nullptr;
+}
 
 TerrainScatter *ScatterEditorPlugin::get_target() const {
 	if (target_id == 0) return nullptr;
@@ -72,6 +80,44 @@ void ScatterEditorPlugin::_enter_tree() {
 	status_label = memnew(Label);
 	toolbar->add_child(status_label);
 
+	// B2: outline editing, only while a ScatterVolume is selected
+	outline = new ScatterOutlineEditor(this);
+	outline_box = memnew(HBoxContainer);
+	outline_box->add_child(memnew(VSeparator));
+	outline_toggle = memnew(Button);
+	outline_toggle->set_text("Edit outline");
+	outline_toggle->set_toggle_mode(true);
+	outline_toggle->set_pressed_no_signal(true);
+	outline_toggle->set_tooltip_text("Edit the volume's outline in the viewport: drag points (they follow the terrain), Shift+click to add, Alt+click to delete, double-click for smooth/sharp, drag the centre to move, drag the diamond or Ctrl+wheel to resize. Turn off to use only Godot's Path3D tools.");
+	outline_toggle->connect("toggled", callable_mp(this, &ScatterEditorPlugin::on_outline_toggled));
+	outline_box->add_child(outline_toggle);
+	smooth_button = memnew(Button);
+	smooth_button->set_text("Smooth");
+	smooth_button->set_tooltip_text("Toggle the selected point between smooth (curved) and sharp (corner). Same as double-clicking it.");
+	smooth_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_smooth_pressed));
+	outline_box->add_child(smooth_button);
+	delete_point_button = memnew(Button);
+	delete_point_button->set_text("Delete point");
+	delete_point_button->set_tooltip_text("Delete the selected point (a volume keeps at least 3). Same as Alt+clicking it.");
+	delete_point_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_delete_point_pressed));
+	outline_box->add_child(delete_point_button);
+	circle_radius = memnew(SpinBox);
+	circle_radius->set_min(0.5);
+	circle_radius->set_max(5000.0);
+	circle_radius->set_step(0.5);
+	circle_radius->set_allow_greater(true);
+	circle_radius->set_suffix("m");
+	circle_radius->set_value(10.0);
+	circle_radius->set_tooltip_text("Radius for Reset to circle.");
+	outline_box->add_child(circle_radius);
+	circle_button = memnew(Button);
+	circle_button->set_text("Reset to circle");
+	circle_button->set_tooltip_text("Replace the outline with a smooth circle of this radius around the volume's origin, draped on the terrain (undoable).");
+	circle_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_circle_pressed));
+	outline_box->add_child(circle_button);
+	outline_box->hide();
+	toolbar->add_child(outline_box);
+
 	overwrite_dialog = memnew(ConfirmationDialog);
 	overwrite_dialog->set_title("Overwrite hand-painted instances?");
 	overwrite_dialog->set_ok_button_text("Overwrite");
@@ -96,7 +142,15 @@ void ScatterEditorPlugin::_exit_tree() {
 		progress_bar = nullptr;
 		cancel_button = nullptr;
 		status_label = nullptr;
+		outline_box = nullptr;
+		outline_toggle = nullptr;
+		smooth_button = nullptr;
+		delete_point_button = nullptr;
+		circle_radius = nullptr;
+		circle_button = nullptr;
 	}
+	if (outline) outline->set_volume(nullptr);
+	edited_volume_id = 0;
 	if (overwrite_dialog) {
 		overwrite_dialog->queue_free();
 		overwrite_dialog = nullptr;
@@ -112,6 +166,11 @@ bool ScatterEditorPlugin::_handles(Object *p_object) const {
 
 void ScatterEditorPlugin::_edit(Object *p_object) {
 	target_id = 0;
+	ScatterVolume *vol = Object::cast_to<ScatterVolume>(p_object);
+	edited_volume_id = vol ? vol->get_instance_id() : 0;
+	if (outline) outline->set_volume(vol);
+	if (vol && circle_radius) circle_radius->set_value(vol->get_shape_radius());
+	refresh_outline_toolbar();
 	if (TerrainScatter *ts = Object::cast_to<TerrainScatter>(p_object)) {
 		target_id = ts->get_instance_id();
 	} else if (ScatterVolume *v = Object::cast_to<ScatterVolume>(p_object)) {
@@ -123,7 +182,77 @@ void ScatterEditorPlugin::_edit(Object *p_object) {
 
 void ScatterEditorPlugin::_make_visible(bool p_visible) {
 	if (toolbar) toolbar->set_visible(p_visible);
+	if (!p_visible) {
+		edited_volume_id = 0;
+		if (outline) outline->set_volume(nullptr);
+		refresh_outline_toolbar();
+	}
 	if (p_visible) refresh_toolbar(true);
+}
+
+// ------------------------------------------------------------------ B2 outline editor
+int32_t ScatterEditorPlugin::_forward_3d_gui_input(Camera3D *p_viewport_camera, const Ref<InputEvent> &p_event) {
+	if (!outline || edited_volume_id == 0) return AFTER_GUI_INPUT_PASS;
+	const int32_t r = outline->gui_input(p_viewport_camera, p_event);
+	if (r == AFTER_GUI_INPUT_STOP) refresh_outline_toolbar();
+	return r;
+}
+
+// The overlay control of an editor viewport and its SubViewport share a parent (Node3DEditorViewport), which tells
+// which camera to project with when the 3D view is split.
+Camera3D *ScatterEditorPlugin::camera_for_overlay(Control *p_overlay) const {
+	EditorInterface *ei = EditorInterface::get_singleton();
+	if (!ei || !p_overlay) return nullptr;
+	Camera3D *first = nullptr;
+	for (int i = 0; i < 4; i++) {
+		SubViewport *sv = ei->get_editor_viewport_3d(i);
+		if (!sv) continue;
+		Camera3D *cam = sv->get_camera_3d();
+		if (!first) first = cam;
+		Node *container = sv->get_parent();
+		Node *owner_view = container ? container->get_parent() : nullptr;
+		if (owner_view && owner_view->is_ancestor_of(p_overlay)) return cam;
+	}
+	return first;
+}
+
+void ScatterEditorPlugin::_forward_3d_draw_over_viewport(Control *p_viewport_control) {
+	if (!outline || edited_volume_id == 0) return;
+	outline->draw(p_viewport_control, camera_for_overlay(p_viewport_control));
+}
+
+void ScatterEditorPlugin::on_outline_toggled(bool p_pressed) {
+	if (outline) outline->set_enabled(p_pressed);
+	refresh_outline_toolbar();
+}
+
+void ScatterEditorPlugin::on_smooth_pressed() {
+	if (outline) outline->toggle_smooth_selected();
+	refresh_outline_toolbar();
+}
+
+void ScatterEditorPlugin::on_delete_point_pressed() {
+	if (outline) outline->delete_selected();
+	refresh_outline_toolbar();
+}
+
+void ScatterEditorPlugin::on_circle_pressed() {
+	if (outline && circle_radius) outline->reset_to_circle((float)circle_radius->get_value());
+	refresh_outline_toolbar();
+}
+
+void ScatterEditorPlugin::refresh_outline_toolbar() {
+	if (!outline_box) return;
+	const bool has_volume = edited_volume_id != 0 && outline && outline->get_volume();
+	outline_box->set_visible(has_volume);
+	if (!has_volume) return;
+	const bool on = outline->is_enabled();
+	const bool has_point = on && outline->get_selected_point() >= 0;
+	smooth_button->set_disabled(!has_point);
+	smooth_button->set_text(has_point && outline->selected_is_smooth() ? "Make sharp" : "Make smooth");
+	delete_point_button->set_disabled(!has_point);
+	circle_button->set_disabled(!on);
+	circle_radius->set_editable(on);
 }
 
 void ScatterEditorPlugin::on_pause_toggled(bool p_pressed) {
@@ -208,8 +337,30 @@ void ScatterEditorPlugin::refresh_toolbar(bool p_force) {
 
 void ScatterEditorPlugin::_process(double p_delta) {
 	if (!toolbar || !toolbar->is_visible()) return;
+	if (outline && edited_volume_id != 0) {
+		outline->tick(p_delta);
+		// keep the overlay glued to the terrain while the camera moves
+		if (EditorInterface *ei = EditorInterface::get_singleton()) {
+			bool moved = false;
+			for (int i = 0; i < 4; i++) {
+				SubViewport *sv = ei->get_editor_viewport_3d(i);
+				Camera3D *cam = sv ? sv->get_camera_3d() : nullptr;
+				if (!cam) continue;
+				const Transform3D xf = cam->get_global_transform();
+				if (xf != last_cam_xf[i]) {
+					last_cam_xf[i] = xf;
+					moved = true;
+				}
+			}
+			if (moved) update_overlays();
+		}
+	}
 	status_timer -= (float)p_delta;
 	if (status_timer > 0.f) return;
 	status_timer = 0.1f; // fast enough for a smooth progress bar, slow enough to cost nothing
 	refresh_toolbar(false);
+	if (edited_volume_id != 0) {
+		refresh_outline_toolbar();
+		update_overlays(); // picks up inspector edits (falloff, negative, profile density) and undo/redo
+	}
 }

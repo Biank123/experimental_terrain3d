@@ -5,6 +5,7 @@
 	</brief_description>
 	<description>
 		Add as a child of a [TerrainScatter] node. A volume elsewhere in the scene also works: it is used by the first [TerrainScatter] in the scene, and a warning icon says so. With no [TerrainScatter] in the scene it does nothing and shows a warning. The curve is always treated as closed and is evaluated in world X and Z; its height does not matter. Positive volumes scatter inside the shape, negative volumes cut holes. A new volume starts as a smooth 10 m circle. You need at least 3 curve points.
+		[b]Editing in the viewport:[/b] select the volume and edit its outline with the mouse. Drag a point to move it (it follows the terrain surface), Shift+click to add a point on the nearest edge, Alt+click a point to delete it (refused below 3 points), double-click a point to switch between smooth and sharp, drag the centre cross to move the whole shape, and drag the diamond or use Ctrl+wheel over the shape to resize it. Every edit can be undone. The toolbar has Edit outline (turn the editor off), Make smooth/sharp, Delete point and Reset to circle. Godot's own Path3D handles stay available for bending tangents.
 	</description>
 	<tutorials>
 	</tutorials>
@@ -33,6 +34,25 @@
 			<return type="AABB" />
 			<description>
 			Returns the bounding box of the outline in world space. Only X and Z are meaningful; empty if the curve has fewer than 3 points.
+			</description>
+		</method>
+		<method name="get_curve_data" qualifiers="const">
+			<return type="Array" />
+			<description>
+				The curve's points as [code][positions, in handles, out handles][/code], three [PackedVector3Array]s in this node's local space. The viewport editor stores this before and after each edit for undo and redo.
+			</description>
+		</method>
+		<method name="set_curve_data">
+			<return type="void" />
+			<param index="0" name="data" type="Array" />
+			<description>
+				Replaces the curve's points with data from [method get_curve_data]. The curve stays closed, and the scatter updates once, not once per point.
+			</description>
+		</method>
+		<method name="estimate_instance_count" qualifiers="const">
+			<return type="float" />
+			<description>
+				A rough number of instances this volume will hold: its area times the summed density of the enabled layers (that have mesh IDs) of its profile, or of the [TerrainScatter]'s profile. Filters, noise, edge falloff and overlap rules are ignored, so the real count is usually lower. 0 for negative or disabled volumes. Shown under the shape in the viewport.
 			</description>
 		</method>
 	</methods>

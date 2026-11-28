@@ -1,0 +1,704 @@
+#include "scatter_outline_editor.h"
+
+#include <cmath>
+
+#include <godot_cpp/classes/curve3d.hpp>
+#include <godot_cpp/classes/editor_plugin.hpp>
+#include <godot_cpp/classes/editor_undo_redo_manager.hpp>
+#include <godot_cpp/classes/font.hpp>
+#include <godot_cpp/classes/geometry2d.hpp>
+#include <godot_cpp/classes/input_event_key.hpp>
+#include <godot_cpp/classes/input_event_mouse_button.hpp>
+#include <godot_cpp/classes/input_event_mouse_motion.hpp>
+#include <godot_cpp/variant/packed_vector2_array.hpp>
+#include <godot_cpp/variant/packed_vector3_array.hpp>
+#include <godot_cpp/variant/transform3d.hpp>
+#include <godot_cpp/variant/typed_array.hpp>
+#include <godot_cpp/variant/utility_functions.hpp>
+
+#include "core/outline_edit.h"
+#include "scatter_editor_plugin.h"
+#include "scatter_volume.h"
+#include "terrain_scatter.h"
+
+using namespace godot;
+
+static constexpr float LIFT = 0.15f; // same lift as ScatterVolume::drape_on_terrain, so points never sink into the ground
+static constexpr float PICK_PX = 12.f; // handle pick radius in screen pixels
+static constexpr float HANDLE_PX = 7.f; // drawn handle radius (constant on screen, so it "scales with camera distance")
+static constexpr float WHEEL_STEP = 1.08f;
+static constexpr float MIN_RADIUS = 0.5f;
+static constexpr int STOP = EditorPlugin::AFTER_GUI_INPUT_STOP;
+static constexpr int PASS = EditorPlugin::AFTER_GUI_INPUT_PASS;
+
+static String with_commas(int64_t p_value) {
+	String digits = String::num_int64(p_value < 0 ? -p_value : p_value);
+	String out;
+	const int n = digits.length();
+	for (int i = 0; i < n; i++) {
+		if (i > 0 && (n - i) % 3 == 0) out += ",";
+		out += digits.substr(i, 1);
+	}
+	return (p_value < 0 ? String("-") : String()) + out;
+}
+
+static bool to_screen(Camera3D *p_cam, const Vector3 &p_world, Vector2 &r_out) {
+	if (p_cam->is_position_behind(p_world)) return false;
+	r_out = p_cam->unproject_position(p_world);
+	return true;
+}
+
+static Vector3 bezier(const Vector3 &p0, const Vector3 &p1, const Vector3 &p2, const Vector3 &p3, float t) {
+	const float u = 1.f - t;
+	return p0 * (u * u * u) + p1 * (3.f * u * u * t) + p2 * (3.f * u * t * t) + p3 * (t * t * t);
+}
+
+// ------------------------------------------------------------------ state
+void ScatterOutlineEditor::set_volume(ScatterVolume *p_volume) {
+	const uint64_t id = p_volume ? p_volume->get_instance_id() : 0;
+	if (id == volume_id) return;
+	if (dragging) end_drag(true);
+	volume_id = id;
+	hover_kind = HIT_NONE;
+	hover_index = -1;
+	selected = -1;
+	redraw();
+}
+
+ScatterVolume *ScatterOutlineEditor::get_volume() const {
+	if (volume_id == 0) return nullptr;
+	return Object::cast_to<ScatterVolume>(UtilityFunctions::instance_from_id((int64_t)volume_id));
+}
+
+void ScatterOutlineEditor::set_enabled(bool p_enabled) {
+	if (enabled == p_enabled) return;
+	if (dragging) end_drag(true);
+	enabled = p_enabled;
+	hover_kind = HIT_NONE;
+	redraw();
+}
+
+void ScatterOutlineEditor::redraw() const {
+	if (plugin) plugin->update_overlays();
+}
+
+void ScatterOutlineEditor::set_message(const String &p_text) {
+	message = p_text;
+	message_timer = 4.f;
+	redraw();
+}
+
+void ScatterOutlineEditor::tick(double p_delta) {
+	if (message_timer <= 0.f) return;
+	message_timer -= (float)p_delta;
+	if (message_timer <= 0.f) {
+		message = String();
+		redraw();
+	}
+}
+
+// ------------------------------------------------------------------ geometry
+float ScatterOutlineEditor::draped_y(float p_x, float p_z, float p_fallback) const {
+	ScatterVolume *v = get_volume();
+	TerrainScatter *ts = v ? v->get_scatter() : nullptr;
+	const float h = ts ? ts->get_terrain_height(Vector3(p_x, 0.f, p_z)) : NAN;
+	return std::isfinite(h) ? h + LIFT : p_fallback;
+}
+
+// Where the mouse ray meets the terrain. Off the terrain (or without one) it meets the horizontal plane at the
+// volume's average point height instead, so editing still works over holes and outside regions.
+bool ScatterOutlineEditor::ray_hit(Camera3D *p_camera, const Vector2 &p_mouse, Vector3 &r_hit) const {
+	ScatterVolume *v = get_volume();
+	if (!v || !p_camera) return false;
+	const Vector3 o = p_camera->project_ray_origin(p_mouse);
+	const Vector3 d = p_camera->project_ray_normal(p_mouse);
+	TerrainScatter *ts = v->get_scatter();
+	Object *terrain = ts ? ts->get_terrain_object() : nullptr;
+	if (terrain && terrain->has_method("get_intersection")) {
+		Variant hv = terrain->call("get_intersection", o, d, false);
+		if (hv.get_type() == Variant::VECTOR3) {
+			const Vector3 h = hv;
+			if (std::isfinite(h.x) && std::isfinite(h.y) && std::isfinite(h.z) && h.x < 3.0e38f) {
+				r_hit = h;
+				return true;
+			}
+		}
+	}
+	float plane_y = v->get_global_position().y;
+	Ref<Curve3D> c = v->get_curve();
+	if (c.is_valid() && c->get_point_count() > 0) {
+		const Transform3D xf = v->get_global_transform();
+		float sum = 0.f;
+		for (int i = 0; i < c->get_point_count(); i++) sum += xf.xform(c->get_point_position(i)).y;
+		plane_y = sum / c->get_point_count();
+	}
+	if (std::fabs(d.y) < 1e-6f) return false;
+	const float t = (plane_y - o.y) / d.y;
+	if (t < 0.f) return false;
+	r_hit = o + d * t;
+	return true;
+}
+
+void ScatterOutlineEditor::centre_and_radius(Vector2 &r_centre, float &r_radius) const {
+	r_centre = Vector2();
+	r_radius = 0.f;
+	ScatterVolume *v = get_volume();
+	if (!v) return;
+	const PackedVector2Array poly = v->get_polygon_xz();
+	std::vector<sc::P2> pts;
+	pts.reserve(poly.size());
+	for (int i = 0; i < poly.size(); i++) pts.emplace_back(poly[i].x, poly[i].y);
+	if (pts.empty()) return;
+	const sc::P2 c = sc::polygon_centroid(pts);
+	r_centre = Vector2(c.x, c.z);
+	for (const sc::P2 &p : pts) r_radius = Math::max(r_radius, std::hypot(p.x - c.x, p.z - c.z));
+}
+
+Vector3 ScatterOutlineEditor::centre_world() const {
+	Vector2 c;
+	float r;
+	centre_and_radius(c, r);
+	ScatterVolume *v = get_volume();
+	const float fallback = v ? v->get_global_position().y : 0.f;
+	return Vector3(c.x, draped_y(c.x, c.y, fallback), c.y);
+}
+
+Vector3 ScatterOutlineEditor::radius_world() const {
+	Vector2 c;
+	float r;
+	centre_and_radius(c, r);
+	ScatterVolume *v = get_volume();
+	const float fallback = v ? v->get_global_position().y : 0.f;
+	return Vector3(c.x + r, draped_y(c.x + r, c.y, fallback), c.y);
+}
+
+ScatterOutlineEditor::HitKind ScatterOutlineEditor::pick(Camera3D *p_camera, const Vector2 &p_mouse, int &r_index) const {
+	r_index = -1;
+	ScatterVolume *v = get_volume();
+	if (!v || !p_camera) return HIT_NONE;
+	Ref<Curve3D> c = v->get_curve();
+	if (c.is_null()) return HIT_NONE;
+	const Transform3D xf = v->get_global_transform();
+	float best = PICK_PX;
+	for (int i = 0; i < c->get_point_count(); i++) {
+		Vector2 s;
+		if (!to_screen(p_camera, xf.xform(c->get_point_position(i)), s)) continue;
+		const float d = s.distance_to(p_mouse);
+		if (d < best) {
+			best = d;
+			r_index = i;
+		}
+	}
+	if (r_index >= 0) return HIT_POINT;
+	if (c->get_point_count() < 3) return HIT_NONE;
+	Vector2 s;
+	if (to_screen(p_camera, centre_world(), s) && s.distance_to(p_mouse) < PICK_PX) return HIT_CENTER;
+	if (to_screen(p_camera, radius_world(), s) && s.distance_to(p_mouse) < PICK_PX) return HIT_RADIUS;
+	return HIT_NONE;
+}
+
+bool ScatterOutlineEditor::mouse_inside_shape(Camera3D *p_camera, const Vector2 &p_mouse) const {
+	ScatterVolume *v = get_volume();
+	Vector3 hit;
+	if (!v || !ray_hit(p_camera, p_mouse, hit)) return false;
+	const PackedVector2Array poly = v->get_polygon_xz();
+	std::vector<sc::P2> pts;
+	for (int i = 0; i < poly.size(); i++) pts.emplace_back(poly[i].x, poly[i].y);
+	return sc::point_in_polygon(pts, sc::P2(hit.x, hit.z));
+}
+
+bool ScatterOutlineEditor::point_is_smooth(int p_index) const {
+	ScatterVolume *v = get_volume();
+	Ref<Curve3D> c = v ? v->get_curve() : Ref<Curve3D>();
+	if (c.is_null() || p_index < 0 || p_index >= c->get_point_count()) return false;
+	return c->get_point_in(p_index).length_squared() > 1e-8f || c->get_point_out(p_index).length_squared() > 1e-8f;
+}
+
+bool ScatterOutlineEditor::selected_is_smooth() const {
+	return point_is_smooth(selected);
+}
+
+// ------------------------------------------------------------------ undo
+void ScatterOutlineEditor::commit(const String &p_name, const Array &p_before, const Array &p_after, UndoRedo::MergeMode p_merge) {
+	ScatterVolume *v = get_volume();
+	if (!v || p_before == p_after) return;
+	EditorUndoRedoManager *ur = plugin ? plugin->get_undo_redo_manager() : nullptr;
+	if (!ur) return; // the edit stays, it just cannot be undone
+	ur->create_action(p_name, p_merge, v);
+	ur->add_do_method(v, "set_curve_data", p_after);
+	ur->add_undo_method(v, "set_curve_data", p_before);
+	ur->commit_action(false); // already applied
+}
+
+// ------------------------------------------------------------------ edits
+void ScatterOutlineEditor::begin_drag(HitKind p_kind, int p_index, const Vector3 &p_hit) {
+	ScatterVolume *v = get_volume();
+	if (!v) return;
+	Ref<Curve3D> c = v->get_curve();
+	if (c.is_null()) return;
+	dragging = true;
+	drag_kind = p_kind;
+	drag_index = p_index;
+	drag_before = v->get_curve_data();
+	drag_start_hit = p_hit;
+	const Transform3D xf = v->get_global_transform();
+	drag_start_world.clear();
+	drag_start_in.clear();
+	drag_start_out.clear();
+	for (int i = 0; i < c->get_point_count(); i++) {
+		drag_start_world.push_back(xf.xform(c->get_point_position(i)));
+		drag_start_in.push_back(c->get_point_in(i));
+		drag_start_out.push_back(c->get_point_out(i));
+	}
+	centre_and_radius(drag_centre, drag_start_radius);
+}
+
+void ScatterOutlineEditor::update_drag(const Vector3 &p_hit) {
+	ScatterVolume *v = get_volume();
+	if (!v || !dragging) return;
+	const Transform3D inv = v->get_global_transform().affine_inverse();
+	const int n = (int)drag_start_world.size();
+	PackedVector3Array pos, in, out;
+	pos.resize(n);
+	in.resize(n);
+	out.resize(n);
+	float f = 1.f;
+	if (drag_kind == HIT_RADIUS) {
+		f = sc::radius_drag_factor(sc::P2(drag_centre.x, drag_centre.y), sc::P2(drag_start_hit.x, drag_start_hit.z), sc::P2(p_hit.x, p_hit.z), drag_start_radius, MIN_RADIUS);
+	}
+	for (int i = 0; i < n; i++) {
+		Vector3 w = drag_start_world[i];
+		Vector3 hi = drag_start_in[i], ho = drag_start_out[i];
+		if (drag_kind == HIT_POINT && i == drag_index) {
+			w = Vector3(p_hit.x, 0.f, p_hit.z);
+		} else if (drag_kind == HIT_CENTER) {
+			w.x += p_hit.x - drag_start_hit.x;
+			w.z += p_hit.z - drag_start_hit.z;
+		} else if (drag_kind == HIT_RADIUS) {
+			w.x = drag_centre.x + (w.x - drag_centre.x) * f;
+			w.z = drag_centre.y + (w.z - drag_centre.y) * f;
+			hi *= f;
+			ho *= f;
+		}
+		const bool moved = drag_kind != HIT_POINT || i == drag_index;
+		if (moved) w.y = draped_y(w.x, w.z, drag_kind == HIT_POINT ? p_hit.y + LIFT : drag_start_world[i].y);
+		pos.set(i, inv.xform(w));
+		in.set(i, hi);
+		out.set(i, ho);
+	}
+	Array data;
+	data.push_back(pos);
+	data.push_back(in);
+	data.push_back(out);
+	v->set_curve_data(data);
+	redraw();
+}
+
+void ScatterOutlineEditor::end_drag(bool p_commit) {
+	if (!dragging) return;
+	dragging = false;
+	ScatterVolume *v = get_volume();
+	if (!v) return;
+	if (!p_commit) {
+		v->set_curve_data(drag_before);
+		redraw();
+		return;
+	}
+	static const char *names[] = { "", "Move scatter volume point", "Move scatter volume", "Resize scatter volume" };
+	commit(names[drag_kind], drag_before, v->get_curve_data());
+	redraw();
+}
+
+void ScatterOutlineEditor::insert_point(const Vector3 &p_hit) {
+	ScatterVolume *v = get_volume();
+	if (!v) return;
+	Ref<Curve3D> c = v->get_curve();
+	if (c.is_null()) return;
+	const Array before = v->get_curve_data();
+	const PackedVector3Array pos0 = before[0], in0 = before[1], out0 = before[2];
+	const int n = pos0.size();
+	const Transform3D xf = v->get_global_transform();
+	const Transform3D inv = xf.affine_inverse();
+	int insert_at = n; // fewer than 2 points: just append
+	if (n >= 2) {
+		std::vector<std::vector<sc::P2>> segs(n);
+		for (int i = 0; i < n; i++) {
+			const int j = (i + 1) % n;
+			const Vector3 p0 = pos0[i], p3 = pos0[j];
+			const Vector3 p1 = p0 + out0[i], p2 = p3 + in0[j];
+			for (int s = 0; s <= 12; s++) {
+				const Vector3 w = xf.xform(bezier(p0, p1, p2, p3, s / 12.f));
+				segs[i].emplace_back(w.x, w.z);
+			}
+		}
+		insert_at = sc::nearest_segment(segs, sc::P2(p_hit.x, p_hit.z)) + 1;
+	}
+	const Vector3 w(p_hit.x, draped_y(p_hit.x, p_hit.z, p_hit.y + LIFT), p_hit.z);
+	const Vector3 local = inv.xform(w);
+	Vector3 tin, tout;
+	if (n >= 2) {
+		const int prev = (insert_at - 1 + n) % n, next = insert_at % n;
+		const bool smooth = out0[prev].length_squared() > 1e-8f || in0[next].length_squared() > 1e-8f;
+		if (smooth) {
+			const Vector3 a = pos0[prev], b = pos0[next];
+			const sc::P2 t = sc::smooth_tangent(sc::P2(a.x, a.z), sc::P2(b.x, b.z));
+			tout = Vector3(t.x, 0.f, t.z);
+			tin = -tout;
+		}
+	}
+	PackedVector3Array pos = pos0, in = in0, out = out0;
+	pos.insert(insert_at, local);
+	in.insert(insert_at, tin);
+	out.insert(insert_at, tout);
+	Array after;
+	after.push_back(pos);
+	after.push_back(in);
+	after.push_back(out);
+	v->set_curve_data(after);
+	selected = insert_at;
+	commit("Add scatter volume point", before, after);
+	redraw();
+}
+
+void ScatterOutlineEditor::delete_point(int p_index) {
+	ScatterVolume *v = get_volume();
+	if (!v) return;
+	const Array before = v->get_curve_data();
+	PackedVector3Array pos = before[0], in = before[1], out = before[2];
+	if (p_index < 0 || p_index >= pos.size()) return;
+	if (pos.size() <= 3) {
+		set_message("A volume needs at least 3 points, so this point cannot be deleted.");
+		return;
+	}
+	pos.remove_at(p_index);
+	in.remove_at(p_index);
+	out.remove_at(p_index);
+	Array after;
+	after.push_back(pos);
+	after.push_back(in);
+	after.push_back(out);
+	v->set_curve_data(after);
+	selected = -1;
+	hover_kind = HIT_NONE;
+	commit("Delete scatter volume point", before, after);
+	redraw();
+}
+
+void ScatterOutlineEditor::toggle_smooth(int p_index) {
+	ScatterVolume *v = get_volume();
+	if (!v) return;
+	const Array before = v->get_curve_data();
+	const PackedVector3Array pos = before[0];
+	PackedVector3Array in = before[1], out = before[2];
+	const int n = pos.size();
+	if (p_index < 0 || p_index >= n) return;
+	if (point_is_smooth(p_index)) {
+		in.set(p_index, Vector3());
+		out.set(p_index, Vector3());
+	} else {
+		const Vector3 a = pos[(p_index - 1 + n) % n], b = pos[(p_index + 1) % n];
+		const sc::P2 t = sc::smooth_tangent(sc::P2(a.x, a.z), sc::P2(b.x, b.z));
+		out.set(p_index, Vector3(t.x, 0.f, t.z));
+		in.set(p_index, Vector3(-t.x, 0.f, -t.z));
+	}
+	Array after;
+	after.push_back(pos);
+	after.push_back(in);
+	after.push_back(out);
+	v->set_curve_data(after);
+	commit(point_is_smooth(p_index) ? "Make scatter volume point smooth" : "Make scatter volume point sharp", before, after);
+	redraw();
+}
+
+void ScatterOutlineEditor::scale_about_centre(float p_factor) {
+	ScatterVolume *v = get_volume();
+	if (!v) return;
+	Vector2 ctr;
+	float r;
+	centre_and_radius(ctr, r);
+	if (r * p_factor < MIN_RADIUS) return;
+	const Array before = v->get_curve_data();
+	PackedVector3Array pos = before[0], in = before[1], out = before[2];
+	const Transform3D xf = v->get_global_transform();
+	const Transform3D inv = xf.affine_inverse();
+	for (int i = 0; i < pos.size(); i++) {
+		Vector3 w = xf.xform(pos[i]);
+		w.x = ctr.x + (w.x - ctr.x) * p_factor;
+		w.z = ctr.y + (w.z - ctr.y) * p_factor;
+		w.y = draped_y(w.x, w.z, w.y);
+		pos.set(i, inv.xform(w));
+		in.set(i, in[i] * p_factor);
+		out.set(i, out[i] * p_factor);
+	}
+	Array after;
+	after.push_back(pos);
+	after.push_back(in);
+	after.push_back(out);
+	v->set_curve_data(after);
+	commit("Resize scatter volume", before, after, UndoRedo::MERGE_ENDS); // one undo step per wheel gesture
+	redraw();
+}
+
+void ScatterOutlineEditor::toggle_smooth_selected() {
+	if (selected >= 0) toggle_smooth(selected);
+}
+
+void ScatterOutlineEditor::delete_selected() {
+	if (selected >= 0) delete_point(selected);
+}
+
+void ScatterOutlineEditor::reset_to_circle(float p_radius) {
+	ScatterVolume *v = get_volume();
+	if (!v) return;
+	const Array before = v->get_curve_data();
+	const float old_radius = v->get_shape_radius();
+	v->set_shape_radius(p_radius);
+	v->reset_to_circle(v->get_shape_radius());
+	const Array after = v->get_curve_data();
+	selected = -1;
+	EditorUndoRedoManager *ur = plugin ? plugin->get_undo_redo_manager() : nullptr;
+	if (ur) {
+		ur->create_action("Reset scatter volume to circle", UndoRedo::MERGE_DISABLE, v);
+		ur->add_do_method(v, "set_shape_radius", v->get_shape_radius());
+		ur->add_do_method(v, "set_curve_data", after);
+		ur->add_undo_method(v, "set_shape_radius", old_radius);
+		ur->add_undo_method(v, "set_curve_data", before);
+		ur->commit_action(false);
+	}
+	redraw();
+}
+
+// ------------------------------------------------------------------ input
+int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent> &p_event) {
+	ScatterVolume *v = get_volume();
+	if (!enabled || !v || !p_camera || p_event.is_null()) return PASS;
+
+	Ref<InputEventKey> key = p_event;
+	if (key.is_valid()) {
+		if (dragging && key->is_pressed() && key->get_keycode() == KEY_ESCAPE) {
+			end_drag(false);
+			return STOP;
+		}
+		return PASS;
+	}
+
+	Ref<InputEventMouseMotion> mm = p_event;
+	if (mm.is_valid()) {
+		if (dragging) {
+			if (!(mm->get_button_mask().has_flag(MOUSE_BUTTON_MASK_LEFT))) { // the release happened outside the viewport
+				end_drag(true);
+				return PASS;
+			}
+			Vector3 hit;
+			if (ray_hit(p_camera, mm->get_position(), hit)) update_drag(hit);
+			return STOP;
+		}
+		int idx = -1;
+		const HitKind k = pick(p_camera, mm->get_position(), idx);
+		if (k != hover_kind || idx != hover_index) {
+			hover_kind = k;
+			hover_index = idx;
+			redraw();
+		}
+		return PASS;
+	}
+
+	Ref<InputEventMouseButton> mb = p_event;
+	if (mb.is_null()) return PASS;
+	const MouseButton button = mb->get_button_index();
+	const Vector2 mp = mb->get_position();
+
+	if (dragging) {
+		if (button == MOUSE_BUTTON_LEFT && !mb->is_pressed()) {
+			end_drag(true);
+			return STOP;
+		}
+		if (button == MOUSE_BUTTON_RIGHT && mb->is_pressed()) {
+			end_drag(false);
+			return STOP;
+		}
+		return STOP;
+	}
+
+	// Ctrl+wheel over the shape: resize in steps
+	if ((button == MOUSE_BUTTON_WHEEL_UP || button == MOUSE_BUTTON_WHEEL_DOWN) && mb->is_command_or_control_pressed()) {
+		if (!mb->is_pressed() || !mouse_inside_shape(p_camera, mp)) return PASS;
+		scale_about_centre(button == MOUSE_BUTTON_WHEEL_UP ? WHEEL_STEP : 1.f / WHEEL_STEP);
+		return STOP;
+	}
+
+	if (button != MOUSE_BUTTON_LEFT || !mb->is_pressed()) return PASS;
+	// Ctrl+click is Godot's Path3D "add point" (on a flat plane); leave it alone so both editors never act on one click.
+	if (mb->is_command_or_control_pressed()) return PASS;
+
+	int idx = -1;
+	const HitKind k = pick(p_camera, mp, idx);
+
+	if (mb->is_alt_pressed()) {
+		if (k != HIT_POINT) return PASS;
+		delete_point(idx);
+		return STOP;
+	}
+	if (mb->is_shift_pressed()) {
+		Vector3 hit;
+		if (!ray_hit(p_camera, mp, hit)) return PASS;
+		insert_point(hit);
+		return STOP;
+	}
+	if (k == HIT_POINT && mb->is_double_click()) {
+		selected = idx;
+		toggle_smooth(idx);
+		return STOP;
+	}
+	if (k == HIT_NONE) return PASS; // normal viewport click (selection, Path3D tangent handles, ...)
+	Vector3 hit;
+	if (!ray_hit(p_camera, mp, hit)) return PASS;
+	if (k == HIT_POINT) selected = idx;
+	begin_drag(k, idx, hit);
+	redraw();
+	return STOP;
+}
+
+// ------------------------------------------------------------------ drawing
+namespace {
+struct Pen {
+	Control *ov;
+	Camera3D *cam;
+	// Draws a world-space closed polyline, split where it goes behind the camera.
+	void closed_line(const std::vector<Vector3> &p_world, const Color &p_color, float p_width, bool p_shadow) const {
+		if (p_world.size() < 2) return;
+		PackedVector2Array run;
+		auto flush = [&]() {
+			if (run.size() >= 2) {
+				if (p_shadow) ov->draw_polyline(run, Color(0, 0, 0, 0.55f), p_width + 2.5f, true);
+				ov->draw_polyline(run, p_color, p_width, true);
+			}
+			run.clear();
+		};
+		for (size_t i = 0; i <= p_world.size(); i++) {
+			Vector2 s;
+			if (to_screen(cam, p_world[i % p_world.size()], s)) run.push_back(s);
+			else flush();
+		}
+		flush();
+	}
+};
+} // namespace
+
+void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
+	ScatterVolume *v = get_volume();
+	if (!enabled || !v || !p_overlay || !p_camera || !v->is_inside_tree()) return;
+	Ref<Curve3D> c = v->get_curve();
+	if (c.is_null()) return;
+	const Transform3D xf = v->get_global_transform();
+	const float fallback_y = xf.origin.y;
+	const Pen pen{ p_overlay, p_camera };
+
+	const Color base = !v->get_enabled() ? Color(0.62f, 0.62f, 0.62f) : (v->get_negative() ? Color(0.95f, 0.33f, 0.28f) : Color(0.35f, 0.88f, 0.45f));
+
+	// outline draped on the terrain, sampled about every metre
+	const PackedVector2Array poly = v->get_polygon_xz();
+	std::vector<sc::P2> pts;
+	pts.reserve(poly.size());
+	for (int i = 0; i < poly.size(); i++) pts.emplace_back(poly[i].x, poly[i].y);
+	if (pts.size() >= 3) {
+		const std::vector<sc::P2> samples = sc::resample_closed(pts, 1.f, 1500);
+		std::vector<Vector3> world;
+		world.reserve(samples.size());
+		bool all_front = true;
+		for (const sc::P2 &s : samples) {
+			const Vector3 w(s.x, draped_y(s.x, s.z, fallback_y), s.z);
+			world.push_back(w);
+			if (p_camera->is_position_behind(w)) all_front = false;
+		}
+
+		// soft fill (only when the whole outline is in front of the camera and projects to a valid polygon)
+		if (all_front) {
+			PackedVector2Array screen;
+			const size_t step = std::max<size_t>(1, world.size() / 300);
+			for (size_t i = 0; i < world.size(); i += step) screen.push_back(p_camera->unproject_position(world[i]));
+			if (screen.size() >= 3 && !Geometry2D::get_singleton()->triangulate_polygon(screen).is_empty()) {
+				p_overlay->draw_colored_polygon(screen, Color(base.r, base.g, base.b, 0.10f));
+			}
+		}
+		pen.closed_line(world, base, 3.f, true);
+
+		// where edge_falloff begins
+		if (v->get_edge_falloff() > 0.f && !v->get_negative()) {
+			TypedArray<PackedVector2Array> inner = Geometry2D::get_singleton()->offset_polygon(poly, -v->get_edge_falloff(), Geometry2D::JOIN_ROUND);
+			for (int k = 0; k < inner.size(); k++) {
+				const PackedVector2Array ring = inner[k];
+				std::vector<sc::P2> rp;
+				for (int i = 0; i < ring.size(); i++) rp.emplace_back(ring[i].x, ring[i].y);
+				std::vector<Vector3> rw;
+				for (const sc::P2 &s : sc::resample_closed(rp, 1.f, 1000)) rw.emplace_back(s.x, draped_y(s.x, s.z, fallback_y), s.z);
+				pen.closed_line(rw, Color(base.r, base.g, base.b, 0.55f), 1.5f, false);
+			}
+		}
+	}
+
+	// point handles: circle = smooth, square = sharp
+	for (int i = 0; i < c->get_point_count(); i++) {
+		Vector2 s;
+		if (!to_screen(p_camera, xf.xform(c->get_point_position(i)), s)) continue;
+		const bool hot = (hover_kind == HIT_POINT && hover_index == i) || (dragging && drag_kind == HIT_POINT && drag_index == i);
+		const float r = hot ? HANDLE_PX + 2.f : HANDLE_PX;
+		const Color fill = (i == selected) ? Color(1.f, 0.85f, 0.2f) : (hot ? Color(1, 1, 1) : base);
+		if (point_is_smooth(i)) {
+			p_overlay->draw_circle(s, r + 1.5f, Color(0, 0, 0, 0.7f), true, -1.f, true);
+			p_overlay->draw_circle(s, r, fill, true, -1.f, true);
+		} else {
+			p_overlay->draw_rect(Rect2(s - Vector2(r + 1.5f, r + 1.5f), Vector2(2.f * r + 3.f, 2.f * r + 3.f)), Color(0, 0, 0, 0.7f));
+			p_overlay->draw_rect(Rect2(s - Vector2(r, r), Vector2(2.f * r, 2.f * r)), fill);
+		}
+	}
+
+	Ref<Font> font = p_overlay->get_theme_default_font();
+	const int fsize = p_overlay->get_theme_default_font_size();
+	auto text = [&](const Vector2 &p_pos, const String &p_text, HorizontalAlignment p_align, float p_width, const Color &p_col) {
+		if (font.is_null()) return;
+		p_overlay->draw_string_outline(font, p_pos, p_text, p_align, p_width, fsize, 4, Color(0, 0, 0, 0.8f));
+		p_overlay->draw_string(font, p_pos, p_text, p_align, p_width, fsize, p_col);
+	};
+
+	if (c->get_point_count() >= 3) {
+		// centre (move) and radius (resize) handles
+		Vector2 s;
+		const bool centre_hot = hover_kind == HIT_CENTER || (dragging && drag_kind == HIT_CENTER);
+		if (to_screen(p_camera, centre_world(), s)) {
+			const float r = centre_hot ? 10.f : 8.f;
+			const Color col = centre_hot ? Color(1, 1, 1) : base;
+			p_overlay->draw_circle(s, r + 1.5f, Color(0, 0, 0, 0.7f), true, -1.f, true);
+			p_overlay->draw_circle(s, r, col, false, 2.f, true);
+			p_overlay->draw_line(s - Vector2(r + 4.f, 0), s + Vector2(r + 4.f, 0), col, 2.f, true);
+			p_overlay->draw_line(s - Vector2(0, r + 4.f), s + Vector2(0, r + 4.f), col, 2.f, true);
+			// live instance estimate under the shape
+			String label;
+			if (!v->get_enabled()) label = "disabled";
+			else if (v->get_negative()) label = "hole";
+			else label = String("~") + with_commas((int64_t)std::llround(v->estimate_instance_count())) + " instances";
+			label += String("  ·  ") + String::num_int64(c->get_point_count()) + " points";
+			text(s + Vector2(-200.f, 30.f), label, HORIZONTAL_ALIGNMENT_CENTER, 400.f, Color(1, 1, 1));
+		}
+		const bool radius_hot = hover_kind == HIT_RADIUS || (dragging && drag_kind == HIT_RADIUS);
+		if (to_screen(p_camera, radius_world(), s)) {
+			const float r = radius_hot ? 10.f : 8.f;
+			PackedVector2Array diamond;
+			diamond.push_back(s + Vector2(0, -r));
+			diamond.push_back(s + Vector2(r, 0));
+			diamond.push_back(s + Vector2(0, r));
+			diamond.push_back(s + Vector2(-r, 0));
+			PackedVector2Array outline = diamond;
+			outline.push_back(diamond[0]);
+			p_overlay->draw_colored_polygon(diamond, radius_hot ? Color(1, 1, 1) : base);
+			p_overlay->draw_polyline(outline, Color(0, 0, 0, 0.7f), 1.5f, true);
+		}
+	}
+
+	// help line (and the last refusal message) in the bottom-left corner
+	const Vector2 size = p_overlay->get_size();
+	const float line = (float)fsize + 6.f;
+	text(Vector2(12.f, size.y - 12.f), "Drag: move point / centre / radius knob   Shift+click: add point   Alt+click: delete point   Double-click: smooth/sharp   Ctrl+wheel: resize",
+			HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(1, 1, 1, 0.85f));
+	if (!message.is_empty()) text(Vector2(12.f, size.y - 12.f - line), message, HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(1.f, 0.7f, 0.35f));
+}

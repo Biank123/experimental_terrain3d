@@ -1,6 +1,7 @@
 #include "../src/core/scatter_core.h"
 #include "../src/core/scatter_record.h"
 #include "../src/core/collision_stream.h"
+#include "../src/core/outline_edit.h"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -416,6 +417,50 @@ int main() {
 		CHECK(all_rot, "scene shape: split always yields a proper rotation (2000 random bases)");
 		const float zero[9] = { 0, 0, 0, 0, 1, 0, 0, 0, 1 };
 		CHECK(!scale_sub_basis(zero, 1, 1, 1, rot, len), "scene shape: degenerate basis is rejected");
+	}
+
+	// B2: outline editor geometry
+	{
+		const std::vector<P2> sq = { P2(0, 0), P2(10, 0), P2(10, 10), P2(0, 10) };
+		CHECK(std::fabs(polygon_area(sq) - 100.f) < 1e-3f, "outline: square area");
+		std::vector<P2> rev(sq.rbegin(), sq.rend());
+		CHECK(std::fabs(polygon_area(rev) - 100.f) < 1e-3f, "outline: area ignores winding");
+		const P2 c = polygon_centroid(sq);
+		CHECK(std::fabs(c.x - 5.f) < 1e-4f && std::fabs(c.z - 5.f) < 1e-4f, "outline: centroid of square");
+		// L shape: centroid is the area-weighted one, not the mean of the corners
+		const std::vector<P2> L = { P2(0, 0), P2(20, 0), P2(20, 10), P2(10, 10), P2(10, 20), P2(0, 20) };
+		const P2 lc = polygon_centroid(L);
+		CHECK(std::fabs(lc.x - 25.f / 3.f) < 1e-3f && std::fabs(lc.z - 25.f / 3.f) < 1e-3f, "outline: area centroid of an L shape");
+		const std::vector<P2> flat = { P2(0, 0), P2(2, 0), P2(4, 0) };
+		const P2 fc = polygon_centroid(flat);
+		CHECK(std::fabs(fc.x - 2.f) < 1e-4f && std::fabs(fc.z) < 1e-4f, "outline: degenerate polygon falls back to the mean");
+		CHECK(point_in_polygon(sq, P2(5, 5)) && !point_in_polygon(sq, P2(15, 5)) && !point_in_polygon(sq, P2(-1, -1)), "outline: point in polygon");
+		CHECK(point_in_polygon(L, P2(5, 15)) && !point_in_polygon(L, P2(15, 15)), "outline: point in concave polygon");
+
+		// insertion goes on the closest edge, including the closing edge (last point -> first)
+		std::vector<std::vector<P2>> segs;
+		for (size_t i = 0; i < sq.size(); i++) segs.push_back({ sq[i], sq[(i + 1) % sq.size()] });
+		float d = 0.f;
+		CHECK(nearest_segment(segs, P2(5, -1), &d) == 0 && std::fabs(d - 1.f) < 1e-4f, "outline: nearest edge (bottom)");
+		CHECK(nearest_segment(segs, P2(11, 5)) == 1, "outline: nearest edge (right)");
+		CHECK(nearest_segment(segs, P2(-2, 4)) == 3, "outline: nearest edge is the closing edge");
+		CHECK(nearest_segment({}, P2(0, 0)) == -1, "outline: no edges");
+
+		// resampling: about 1 m spacing, corners kept, capped count for long outlines
+		const std::vector<P2> rs = resample_closed(sq, 1.f, 1000);
+		CHECK(rs.size() == 40 && std::fabs(rs[10].x - 10.f) < 1e-4f && std::fabs(rs[10].z) < 1e-4f, "outline: resample every metre keeps corners");
+		const std::vector<P2> big = { P2(0, 0), P2(10000, 0), P2(10000, 10000), P2(0, 10000) };
+		CHECK(resample_closed(big, 1.f, 1500).size() <= 1504, "outline: resample is capped for long outlines");
+
+		// radius drag
+		const float f2 = radius_drag_factor(P2(0, 0), P2(5, 0), P2(10, 0), 5.f, 0.5f);
+		CHECK(std::fabs(f2 - 2.f) < 1e-4f, "outline: radius drag doubles size");
+		const float fmin = radius_drag_factor(P2(0, 0), P2(5, 0), P2(0.01f, 0), 5.f, 0.5f);
+		CHECK(std::fabs(fmin - 0.1f) < 1e-4f, "outline: radius drag never shrinks below the minimum radius");
+		CHECK(radius_drag_factor(P2(0, 0), P2(0, 0), P2(3, 0), 5.f, 0.5f) == 1.f, "outline: radius drag started on the centre does nothing");
+
+		const P2 t = smooth_tangent(P2(0, 0), P2(6, 12));
+		CHECK(std::fabs(t.x - 1.f) < 1e-5f && std::fabs(t.z - 2.f) < 1e-5f, "outline: smooth tangent");
 	}
 
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
