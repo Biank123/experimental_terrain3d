@@ -121,6 +121,7 @@ void TerrainScatter::_ready() {
 	connect_volumes();
 	resync_watchers();
 	track_volumes();
+	track_owned_ids(); // baseline: what this scene already owns
 	volumes_initialized = true;
 	refresh_all_warnings();
 	if (scatter_on_ready && !Engine::get_singleton()->is_editor_hint()) {
@@ -447,8 +448,32 @@ void TerrainScatter::resync_watchers() {
 
 // Any profile / layer / avoid-rule / whole-terrain change lands here. Layers or rules may have been added or
 // removed, so the watch list is rebuilt first, then everything the volumes cover is queued again.
+std::set<int> TerrainScatter::current_owned_ids() const {
+	std::vector<int> ids;
+	collect_owned_ids(profile, ids);
+	if (is_inside_tree()) {
+		for (ScatterVolume *v : find_volumes()) collect_owned_ids(v->get_profile(), ids);
+	}
+	return std::set<int>(ids.begin(), ids.end());
+}
+
+void TerrainScatter::track_owned_ids() {
+	const std::set<int> now = current_owned_ids();
+	if (owned_ids_known) {
+		for (int id : last_owned_ids) {
+			if (!now.count(id)) {
+				extra_clear_ids.insert(id);
+				if (debug_log) UtilityFunctions::print("TerrainScatter: mesh id ", id, " is no longer used by any layer; its scattered instances are cleared.");
+			}
+		}
+	}
+	last_owned_ids = now;
+	owned_ids_known = true;
+}
+
 void TerrainScatter::on_settings_changed() {
 	if (!is_inside_tree()) return; // property loading before the node enters the tree
+	if (auto_update) track_owned_ids(); // with auto_update off nothing re-scatters, so nothing could be cleared yet
 	resync_watchers();
 	if (!auto_update) return;
 	mark_dirty_all("settings changed");

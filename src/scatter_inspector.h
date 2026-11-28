@@ -3,6 +3,9 @@
 #include <vector>
 
 #include <godot_cpp/classes/button.hpp>
+#include <godot_cpp/classes/check_box.hpp>
+#include <godot_cpp/classes/confirmation_dialog.hpp>
+#include <godot_cpp/classes/h_box_container.hpp>
 #include <godot_cpp/classes/editor_inspector_plugin.hpp>
 #include <godot_cpp/classes/editor_property.hpp>
 #include <godot_cpp/classes/h_flow_container.hpp>
@@ -16,6 +19,7 @@ using namespace godot;
 
 class ScatterLayer;
 class ScatterAvoidRule;
+class ScatterProfile;
 
 // B5b: friendlier inspector for ScatterLayer and ScatterAvoidRule (editor only, registered by ScatterEditorPlugin).
 //   - mesh_ids, allowed_textures and forbidden_textures become clickable thumbnail grids of the Terrain3D assets
@@ -56,6 +60,7 @@ private:
 	void refresh(bool p_force_rebuild);
 	void rebuild_buttons(Object *p_assets, int p_count);
 	void on_toggled(bool p_pressed, int p_id);
+	void show_selected(int p_id, bool p_selected); // makes the selection obvious: accent border, tint, others dimmed
 	void on_ids_submitted(const String &p_text);
 	void on_ids_focus_exited();
 
@@ -88,6 +93,89 @@ protected:
 public:
 	void setup(Object *p_object, const String &p_key);
 	ScatterInlineWarning();
+};
+
+// B5c: one row of the layer list. Rows can be dragged onto each other to reorder; a row (or the footer) also accepts
+// ScatterLayer files dragged from the FileSystem dock.
+class ScatterLayerRow : public HBoxContainer {
+	GDCLASS(ScatterLayerRow, HBoxContainer);
+
+public:
+	uint64_t list_id = 0; // the ScatterLayerList this row belongs to
+	int index = 0; // display index; the footer uses index = row count
+	String drag_label;
+
+protected:
+	static void _bind_methods() {}
+
+public:
+	Variant _get_drag_data(const Vector2 &p_at_position) override;
+	bool _can_drop_data(const Vector2 &p_at_position, const Variant &p_data) const override;
+	void _drop_data(const Vector2 &p_at_position, const Variant &p_data) override;
+};
+
+// B5c: replaces the raw `layers` array of a ScatterProfile with a list in placement order (top row is placed first):
+// enable, solo, rename, reorder (drag or arrows), edit, duplicate, remove, add, and preset buttons. Reordering rewrites
+// the priorities (top = highest), so priority numbers no longer need to be typed. Every action is one undo step.
+class ScatterLayerList : public EditorProperty {
+	GDCLASS(ScatterLayerList, EditorProperty);
+
+private:
+	struct RowUi {
+		ScatterLayerRow *row = nullptr;
+		CheckBox *enabled = nullptr;
+		Button *solo = nullptr;
+		LineEdit *name = nullptr;
+		Label *summary = nullptr;
+		Button *up = nullptr;
+		Button *down = nullptr;
+	};
+	VBoxContainer *root = nullptr;
+	VBoxContainer *rows_box = nullptr;
+	ScatterLayerRow *footer = nullptr;
+	Label *empty_label = nullptr;
+	ConfirmationDialog *preset_dialog = nullptr;
+	String pending_preset;
+	std::vector<RowUi> rows;
+	std::vector<uint64_t> row_ids; // layer instance ids in display order (structure signature)
+	bool needs_refresh = true;
+	float poll_timer = 0.f;
+
+	Ref<ScatterProfile> get_profile();
+	std::vector<Ref<ScatterLayer>> display_layers(); // placement order
+	void rebuild_rows(const std::vector<Ref<ScatterLayer>> &p_layers);
+	void update_rows(const std::vector<Ref<ScatterLayer>> &p_layers);
+	void refresh();
+	Ref<Texture2D> icon(const char *p_name) const;
+	Button *make_button(const char *p_icon, const String &p_fallback, const String &p_tooltip);
+
+	// edits (each one undo step)
+	void commit_rows(const String &p_action, const std::vector<Ref<ScatterLayer>> &p_rows);
+	void set_layer_property(int p_index, const StringName &p_property, const Variant &p_value, const String &p_action);
+	void on_enabled_toggled(bool p_on, int p_index);
+	void on_solo_toggled(bool p_on, int p_index);
+	void on_name_submitted(const String &p_text, int p_index);
+	void on_name_focus_exited(int p_index);
+	void on_up(int p_index);
+	void on_down(int p_index);
+	void on_edit(int p_index);
+	void on_duplicate(int p_index);
+	void on_remove(int p_index);
+	void on_add();
+	void on_preset(const String &p_name);
+	void on_preset_confirmed();
+	void apply_preset(const String &p_name);
+
+protected:
+	static void _bind_methods();
+	void _notification(int p_what);
+
+public:
+	// called by rows (drag and drop)
+	void move_row(int p_from, int p_to);
+	void insert_layer_files(const PackedStringArray &p_paths, int p_at);
+	void _update_property() override;
+	ScatterLayerList();
 };
 
 class ScatterInspectorPlugin : public EditorInspectorPlugin {

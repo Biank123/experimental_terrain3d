@@ -104,6 +104,12 @@ private:
 	std::map<uint64_t, VolumeRecord> volume_records;
 	bool volumes_initialized = false;
 	std::set<int> extra_clear_ids; // mesh ids of removed volumes, cleared on the next run
+	// B5c: mesh ids owned at the last settings change. An id that drops out (layer removed, preset replaced the layers,
+	// id taken out of mesh_ids) goes into extra_clear_ids, so its scattered instances are cleared instead of left behind.
+	std::set<int> last_owned_ids;
+	bool owned_ids_known = false;
+	std::set<int> current_owned_ids() const;
+	void track_owned_ids();
 
 	// B6: safety. Editor only; at runtime none of this is used.
 	// - record: what the scatter wrote (per mesh id and 32 m cell), saved as a text file next to the terrain data. It is how

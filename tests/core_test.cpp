@@ -2,6 +2,7 @@
 #include "../src/core/scatter_record.h"
 #include "../src/core/collision_stream.h"
 #include "../src/core/outline_edit.h"
+#include "../src/core/layer_order.h"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -461,6 +462,37 @@ int main() {
 
 		const P2 t = smooth_tangent(P2(0, 0), P2(6, 12));
 		CHECK(std::fabs(t.x - 1.f) < 1e-5f && std::fabs(t.z - 2.f) < 1e-5f, "outline: smooth tangent");
+	}
+
+	// B5c: layer list and presets
+	{
+		const std::vector<int> ord = placement_order({ 0, 30, 10, 30 });
+		CHECK(ord.size() == 4 && ord[0] == 1 && ord[1] == 3 && ord[2] == 2 && ord[3] == 0, "layers: placement order is priority high first, ties keep list order");
+		const std::vector<int> pr = priorities_for_rows(3);
+		CHECK(pr.size() == 3 && pr[0] == 30 && pr[1] == 20 && pr[2] == 10, "layers: row priorities descend from the top");
+		CHECK(placement_order(pr) == std::vector<int>({ 0, 1, 2 }), "layers: rewritten priorities reproduce the row order");
+		CHECK(priorities_for_rows(0).empty(), "layers: no rows, no priorities");
+
+		std::vector<int> v = { 0, 1, 2, 3 };
+		CHECK(move_item(v, 0, 4) && v == std::vector<int>({ 1, 2, 3, 0 }), "layers: move first to end");
+		v = { 0, 1, 2, 3 };
+		CHECK(move_item(v, 3, 0) && v == std::vector<int>({ 3, 0, 1, 2 }), "layers: move last to top");
+		v = { 0, 1, 2, 3 };
+		CHECK(move_item(v, 1, 3) && v == std::vector<int>({ 0, 2, 1, 3 }), "layers: move down by one (drop before the next-but-one)");
+		v = { 0, 1, 2, 3 };
+		CHECK(move_item(v, 2, 2) && v == std::vector<int>({ 0, 1, 2, 3 }), "layers: drop on itself changes nothing");
+		CHECK(!move_item(v, 5, 0) && !move_item(v, 0, 9) && v == std::vector<int>({ 0, 1, 2, 3 }), "layers: out of range move is refused");
+
+		CHECK(unique_name("Grass", { "Rocks" }) == "Grass", "layers: free name kept");
+		CHECK(unique_name("Grass", { "Grass", "Grass 2" }) == "Grass 3", "layers: taken name gets a number");
+
+		const std::vector<std::string> meshes = { "Pine_Tree_A", "BIG ROCK", "grass_tuft", "Boulder01", "rock_small", "Fern" };
+		const std::vector<std::vector<int>> m = match_meshes(meshes, { { "boulder" }, { "rock", "stone" }, { "tree", "pine" }, { "grass" }, { "cactus" } });
+		CHECK(m.size() == 5 && m[0] == std::vector<int>({ 3 }), "presets: boulder layer gets the boulder mesh");
+		CHECK(m[1] == std::vector<int>({ 1, 4 }), "presets: rock layer gets every rock mesh, case-insensitive");
+		CHECK(m[2] == std::vector<int>({ 0 }) && m[3] == std::vector<int>({ 2 }) && m[4].empty(), "presets: tree and grass matched, no cactus mesh = empty");
+		const std::vector<std::vector<int>> m2 = match_meshes({ "rock_boulder" }, { { "boulder" }, { "rock" } });
+		CHECK(m2[0] == std::vector<int>({ 0 }) && m2[1].empty(), "presets: a mesh goes to one layer only (the first that matches)");
 	}
 
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);

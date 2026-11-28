@@ -4,6 +4,10 @@
 #include <set>
 
 #include <godot_cpp/classes/editor_interface.hpp>
+#include <godot_cpp/classes/editor_undo_redo_manager.hpp>
+#include <godot_cpp/classes/resource_loader.hpp>
+#include <godot_cpp/classes/style_box_flat.hpp>
+#include <godot_cpp/classes/undo_redo.hpp>
 #include <godot_cpp/classes/texture2d.hpp>
 #include <godot_cpp/classes/theme.hpp>
 #include <godot_cpp/core/class_db.hpp>
@@ -11,6 +15,7 @@
 #include <godot_cpp/variant/typed_array.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include "core/layer_order.h"
 #include "scatter_editor_plugin.h"
 #include "scatter_resources.h"
 #include "terrain_scatter.h"
@@ -237,11 +242,17 @@ ScatterAssetPicker::ScatterAssetPicker() {
 	flow = memnew(HFlowContainer);
 	box->add_child(flow);
 	ids_edit = memnew(LineEdit);
-	ids_edit->set_placeholder("IDs, e.g. 0, 3");
+	ids_edit->set_placeholder("none, e.g. 0, 3");
 	ids_edit->set_tooltip_text("The selected IDs. You can also type them here (comma separated) and press Enter.");
+	ids_edit->set_h_size_flags(Control::SIZE_EXPAND_FILL);
 	ids_edit->connect("text_submitted", callable_mp(this, &ScatterAssetPicker::on_ids_submitted));
 	ids_edit->connect("focus_exited", callable_mp(this, &ScatterAssetPicker::on_ids_focus_exited));
-	box->add_child(ids_edit);
+	HBoxContainer *ids_row = memnew(HBoxContainer);
+	Label *ids_label = memnew(Label);
+	ids_label->set_text("Selected IDs:");
+	ids_row->add_child(ids_label);
+	ids_row->add_child(ids_edit);
+	box->add_child(ids_row);
 	add_child(box);
 	set_bottom_editor(box);
 	add_focusable(ids_edit);
@@ -261,16 +272,47 @@ void ScatterAssetPicker::apply(const PackedInt32Array &p_value) {
 	emit_changed(get_edited_property(), p_value);
 }
 
+// Selected look: a thick border and a tint in the editor's accent colour; unselected buttons are dimmed.
+static Ref<StyleBoxFlat> selected_style() {
+	Color accent(0.44f, 0.73f, 0.98f);
+	if (EditorInterface *ei = EditorInterface::get_singleton()) {
+		Ref<Theme> th = ei->get_editor_theme();
+		if (th.is_valid() && th->has_color("accent_color", "Editor")) accent = th->get_color("accent_color", "Editor");
+	}
+	Ref<StyleBoxFlat> sb;
+	sb.instantiate();
+	sb->set_bg_color(Color(accent.r, accent.g, accent.b, 0.3f));
+	sb->set_border_color(accent);
+	sb->set_border_width_all(3);
+	sb->set_corner_radius_all(4);
+	sb->set_content_margin_all(4);
+	return sb;
+}
+
+void ScatterAssetPicker::show_selected(int p_id, bool p_selected) {
+	if (p_id < 0 || p_id >= (int)buttons.size()) return;
+	Button *b = buttons[p_id];
+	b->set_pressed_no_signal(p_selected);
+	b->set_modulate(p_selected ? Color(1, 1, 1) : Color(0.6f, 0.6f, 0.6f));
+}
+
 void ScatterAssetPicker::rebuild_buttons(Object *p_assets, int p_count) {
 	for (Button *b : buttons) b->queue_free();
 	buttons.clear();
 	const bool mesh = kind == KIND_MESH;
+	const Ref<StyleBoxFlat> sel = selected_style();
 	for (int id = 0; id < p_count; id++) {
 		const Ref<Resource> a = asset_at(p_assets, kind, id);
 		const String name = asset_name(a, kind, id);
 		Button *b = memnew(Button);
 		b->set_toggle_mode(true);
-		b->set_text(String::num_int64(id) + " " + name);
+		// Terrain3D's default names are "Mesh 0", "Texture 3"...: then the id is already in the name
+		const String default_name = String(mesh ? "Mesh " : "Texture ") + String::num_int64(id);
+		b->set_text(name == default_name ? name : String::num_int64(id) + " " + name);
+		b->add_theme_stylebox_override("pressed", sel);
+		b->add_theme_stylebox_override("hover_pressed", sel);
+		b->add_theme_color_override("font_pressed_color", Color(1, 1, 1));
+		b->add_theme_color_override("font_hover_pressed_color", Color(1, 1, 1));
 		b->set_tooltip_text(String(mesh ? "Mesh " : "Texture ") + String::num_int64(id) + ": " + name + "\nClick to add or remove it.");
 		b->set_clip_text(true);
 		b->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_ELLIPSIS);
@@ -304,7 +346,7 @@ void ScatterAssetPicker::refresh(bool p_force_rebuild) {
 	}
 
 	const PackedInt32Array value = current_value();
-	for (int id = 0; id < (int)buttons.size(); id++) buttons[id]->set_pressed_no_signal(value.has(id));
+	for (int id = 0; id < (int)buttons.size(); id++) show_selected(id, value.has(id));
 
 	const bool mesh = kind == KIND_MESH;
 	if (!assets) {
@@ -341,6 +383,7 @@ void ScatterAssetPicker::_notification(int p_what) {
 }
 
 void ScatterAssetPicker::on_toggled(bool p_pressed, int p_id) {
+	show_selected(p_id, p_pressed); // immediate feedback; the inspector confirms it on its next update
 	PackedInt32Array v = current_value();
 	if (p_pressed) {
 		if (!v.has(p_id)) v.push_back(p_id);
@@ -373,16 +416,22 @@ void ScatterAssetPicker::on_ids_focus_exited() {
 
 // ------------------------------------------------------------------ inspector plugin
 bool ScatterInspectorPlugin::_can_handle(Object *p_object) const {
-	return Object::cast_to<ScatterLayer>(p_object) || Object::cast_to<ScatterAvoidRule>(p_object);
+	return Object::cast_to<ScatterLayer>(p_object) || Object::cast_to<ScatterAvoidRule>(p_object) || Object::cast_to<ScatterProfile>(p_object);
 }
 
 void ScatterInspectorPlugin::_parse_begin(Object *p_object) {
+	if (Object::cast_to<ScatterProfile>(p_object)) return;
 	ScatterInlineWarning *w = memnew(ScatterInlineWarning);
 	w->setup(p_object, ""); // warnings about the layer or rule as a whole
 	add_custom_control(w);
 }
 
 bool ScatterInspectorPlugin::_parse_property(Object *p_object, Variant::Type p_type, const String &p_name, PropertyHint p_hint_type, const String &p_hint_string, BitField<PropertyUsageFlags> p_usage_flags, bool p_wide) {
+	if (Object::cast_to<ScatterProfile>(p_object)) {
+		if (p_name != "layers") return false;
+		add_property_editor(p_name, memnew(ScatterLayerList)); // B5c
+		return true;
+	}
 	if (!Object::cast_to<ScatterLayer>(p_object)) return false;
 	static const char *warned[] = { "mesh_ids", "scale_max", "slope_max_degrees", "height_max", "allowed_textures", "forbidden_textures", "noise_threshold", "avoid" };
 	for (const char *k : warned) {
@@ -400,4 +449,477 @@ bool ScatterInspectorPlugin::_parse_property(Object *p_object, Variant::Type p_t
 		return true;
 	}
 	return false;
+}
+
+// ------------------------------------------------------------------ B5c layer list
+static ScatterLayerList *list_from_id(uint64_t p_id) {
+	return p_id ? Object::cast_to<ScatterLayerList>(UtilityFunctions::instance_from_id((int64_t)p_id)) : nullptr;
+}
+
+Variant ScatterLayerRow::_get_drag_data(const Vector2 &p_at_position) {
+	ScatterLayerList *list = list_from_id(list_id);
+	if (!list || drag_label.is_empty()) return Variant(); // the footer cannot be dragged
+	Dictionary d;
+	d["type"] = "scatter_layer_row";
+	d["list"] = (int64_t)list_id;
+	d["index"] = index;
+	Label *preview = memnew(Label);
+	preview->set_text(drag_label);
+	set_drag_preview(preview);
+	return d;
+}
+
+bool ScatterLayerRow::_can_drop_data(const Vector2 &p_at_position, const Variant &p_data) const {
+	if (p_data.get_type() != Variant::DICTIONARY) return false;
+	const Dictionary d = p_data;
+	const String type = d.get("type", "");
+	if (type == "scatter_layer_row") return (int64_t)d.get("list", 0) == (int64_t)list_id;
+	if (type == "files") {
+		const PackedStringArray files = d.get("files", PackedStringArray());
+		for (int i = 0; i < files.size(); i++) {
+			const String ext = files[i].get_extension().to_lower();
+			if (ext == "tres" || ext == "res") return true;
+		}
+	}
+	return false;
+}
+
+void ScatterLayerRow::_drop_data(const Vector2 &p_at_position, const Variant &p_data) {
+	ScatterLayerList *list = list_from_id(list_id);
+	if (!list) return;
+	const Dictionary d = p_data;
+	// dropping on the lower half of a row puts it below that row
+	const int at = index + ((drag_label.is_empty() || p_at_position.y < get_size().y * 0.5f) ? 0 : 1);
+	if (String(d.get("type", "")) == "scatter_layer_row") {
+		list->call_deferred("move_row", (int)d.get("index", 0), at);
+	} else {
+		list->call_deferred("insert_layer_files", d.get("files", PackedStringArray()), at);
+	}
+}
+
+void ScatterLayerList::_bind_methods() {
+	// called deferred from ScatterLayerRow::_drop_data, so they must be bound
+	ClassDB::bind_method(D_METHOD("move_row", "from", "to"), &ScatterLayerList::move_row);
+	ClassDB::bind_method(D_METHOD("insert_layer_files", "paths", "at"), &ScatterLayerList::insert_layer_files);
+}
+
+ScatterLayerList::ScatterLayerList() {
+	root = memnew(VBoxContainer);
+
+	HFlowContainer *presets = memnew(HFlowContainer);
+	Label *pl = memnew(Label);
+	pl->set_text("Preset:");
+	pl->set_tooltip_text("Replace the layers with a starting point. Meshes are guessed from the terrain's mesh names; layers without a match get none (a warning says so). Undo with Ctrl+Z.");
+	pl->set_mouse_filter(Control::MOUSE_FILTER_PASS);
+	presets->add_child(pl);
+	const PackedStringArray names = ScatterProfile::get_preset_names();
+	for (int i = 0; i < names.size(); i++) {
+		Button *b = memnew(Button);
+		b->set_text(names[i]);
+		b->set_tooltip_text(String("Replace the layers with the ") + names[i] + " preset. Undo with Ctrl+Z.");
+		b->connect("pressed", callable_mp(this, &ScatterLayerList::on_preset).bind(names[i]));
+		presets->add_child(b);
+	}
+	root->add_child(presets);
+
+	empty_label = memnew(Label);
+	empty_label->set_text("No layers yet. Add one, pick a preset, or drop ScatterLayer files here.");
+	empty_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	empty_label->set_custom_minimum_size(Vector2(50, 0));
+	root->add_child(empty_label);
+
+	rows_box = memnew(VBoxContainer);
+	root->add_child(rows_box);
+
+	footer = memnew(ScatterLayerRow);
+	footer->set_mouse_filter(Control::MOUSE_FILTER_STOP); // drop target for "move to the end" and for layer files
+	Button *add = memnew(Button);
+	add->set_text("Add layer");
+	add->set_tooltip_text("Add a new layer at the bottom (placed last). Drop ScatterLayer files on the list to add saved layers.");
+	add->connect("pressed", callable_mp(this, &ScatterLayerList::on_add));
+	footer->add_child(add);
+	Label *hint = memnew(Label);
+	hint->set_text("Top is placed first. Drag rows to reorder.");
+	hint->add_theme_color_override("font_color", Color(0.7f, 0.7f, 0.7f));
+	footer->add_child(hint);
+	root->add_child(footer);
+
+	preset_dialog = memnew(ConfirmationDialog);
+	preset_dialog->set_title("Replace layers?");
+	preset_dialog->set_ok_button_text("Replace");
+	preset_dialog->connect("confirmed", callable_mp(this, &ScatterLayerList::on_preset_confirmed));
+	root->add_child(preset_dialog);
+
+	add_child(root);
+	set_bottom_editor(root);
+}
+
+Ref<ScatterProfile> ScatterLayerList::get_profile() {
+	return Ref<ScatterProfile>(Object::cast_to<ScatterProfile>(get_edited_object()));
+}
+
+std::vector<Ref<ScatterLayer>> ScatterLayerList::display_layers() {
+	std::vector<Ref<ScatterLayer>> all;
+	Ref<ScatterProfile> p = get_profile();
+	if (p.is_null()) return all;
+	Array ls = p->get_layers();
+	std::vector<int> prio;
+	for (int i = 0; i < ls.size(); i++) {
+		Ref<ScatterLayer> l = ls[i];
+		if (l.is_null()) continue; // empty array slots are dropped on the next edit
+		all.push_back(l);
+		prio.push_back(l->get_priority());
+	}
+	std::vector<Ref<ScatterLayer>> out;
+	for (int i : sc::placement_order(prio)) out.push_back(all[i]);
+	return out;
+}
+
+Ref<Texture2D> ScatterLayerList::icon(const char *p_name) const {
+	EditorInterface *ei = EditorInterface::get_singleton();
+	Ref<Theme> th = ei ? ei->get_editor_theme() : Ref<Theme>();
+	if (th.is_null() || !th->has_icon(p_name, "EditorIcons")) return Ref<Texture2D>();
+	return th->get_icon(p_name, "EditorIcons");
+}
+
+Button *ScatterLayerList::make_button(const char *p_icon, const String &p_fallback, const String &p_tooltip) {
+	Button *b = memnew(Button);
+	Ref<Texture2D> ic = icon(p_icon);
+	if (ic.is_valid()) b->set_button_icon(ic);
+	else b->set_text(p_fallback);
+	b->set_flat(true);
+	b->set_tooltip_text(p_tooltip);
+	return b;
+}
+
+void ScatterLayerList::rebuild_rows(const std::vector<Ref<ScatterLayer>> &p_layers) {
+	for (RowUi &r : rows) {
+		// a focused name field fires focus_exited when it is freed; its row index would then point at a new row
+		for (const Dictionary &c : r.name->get_signal_connection_list("focus_exited")) {
+			const Callable cb = c["callable"];
+			if (cb.get_object() == this) r.name->disconnect("focus_exited", cb);
+		}
+		r.row->queue_free();
+	}
+	rows.clear();
+	row_ids.clear();
+	const uint64_t self = get_instance_id();
+	for (int i = 0; i < (int)p_layers.size(); i++) {
+		RowUi r;
+		r.row = memnew(ScatterLayerRow);
+		r.row->list_id = self;
+		r.row->index = i;
+		r.row->set_tooltip_text("Drag to reorder. Top is placed first.");
+		r.row->set_mouse_filter(Control::MOUSE_FILTER_STOP); // drags that start on the grip or the summary land here
+
+		Ref<Texture2D> grip = icon("TripleBar");
+		if (grip.is_valid()) {
+			Button *g = memnew(Button);
+			g->set_button_icon(grip);
+			g->set_flat(true);
+			g->set_mouse_filter(Control::MOUSE_FILTER_PASS); // drags go to the row
+			g->set_focus_mode(Control::FOCUS_NONE);
+			g->set_tooltip_text("Drag to reorder. Top is placed first.");
+			r.row->add_child(g);
+		}
+		r.enabled = memnew(CheckBox);
+		r.enabled->set_tooltip_text("Enabled");
+		r.enabled->connect("toggled", callable_mp(this, &ScatterLayerList::on_enabled_toggled).bind(i));
+		r.row->add_child(r.enabled);
+		r.solo = memnew(Button);
+		r.solo->set_text("Solo");
+		r.solo->set_toggle_mode(true);
+		r.solo->set_tooltip_text("Show only soloed layers in the editor (not saved, ignored in the game). Turn off before saving the terrain.");
+		r.solo->connect("toggled", callable_mp(this, &ScatterLayerList::on_solo_toggled).bind(i));
+		r.row->add_child(r.solo);
+		r.name = memnew(LineEdit);
+		r.name->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+		r.name->set_custom_minimum_size(Vector2(80, 0));
+		r.name->set_tooltip_text("Layer name (avoid rules that point at the old name are renamed too).");
+		r.name->connect("text_submitted", callable_mp(this, &ScatterLayerList::on_name_submitted).bind(i));
+		r.name->connect("focus_exited", callable_mp(this, &ScatterLayerList::on_name_focus_exited).bind(i));
+		r.row->add_child(r.name);
+		r.summary = memnew(Label);
+		r.summary->set_mouse_filter(Control::MOUSE_FILTER_PASS);
+		r.row->add_child(r.summary);
+		r.up = make_button("MoveUp", "Up", "Move up (placed earlier)");
+		r.up->connect("pressed", callable_mp(this, &ScatterLayerList::on_up).bind(i));
+		r.row->add_child(r.up);
+		r.down = make_button("MoveDown", "Down", "Move down (placed later)");
+		r.down->connect("pressed", callable_mp(this, &ScatterLayerList::on_down).bind(i));
+		r.row->add_child(r.down);
+		Button *edit = make_button("Edit", "Edit", "Edit all settings of this layer");
+		edit->connect("pressed", callable_mp(this, &ScatterLayerList::on_edit).bind(i));
+		r.row->add_child(edit);
+		Button *dup = make_button("Duplicate", "Copy", "Duplicate (the copy starts without meshes, so two layers never own the same mesh)");
+		dup->connect("pressed", callable_mp(this, &ScatterLayerList::on_duplicate).bind(i));
+		r.row->add_child(dup);
+		Button *rem = make_button("Remove", "X", "Remove this layer (its scattered instances are cleared; Ctrl+Z brings it back)");
+		rem->connect("pressed", callable_mp(this, &ScatterLayerList::on_remove).bind(i));
+		r.row->add_child(rem);
+
+		rows_box->add_child(r.row);
+		rows.push_back(r);
+		row_ids.push_back(p_layers[i]->get_instance_id());
+	}
+	footer->list_id = self;
+	footer->index = (int)p_layers.size();
+}
+
+void ScatterLayerList::update_rows(const std::vector<Ref<ScatterLayer>> &p_layers) {
+	Object *assets = scatter_find_terrain_assets();
+	for (int i = 0; i < (int)rows.size() && i < (int)p_layers.size(); i++) {
+		const Ref<ScatterLayer> &l = p_layers[i];
+		RowUi &r = rows[i];
+		r.row->drag_label = l->get_layer_name().is_empty() ? String("(unnamed)") : l->get_layer_name();
+		r.enabled->set_pressed_no_signal(l->get_enabled());
+		r.solo->set_pressed_no_signal(l->get_solo());
+		if (!r.name->has_focus() && r.name->get_text() != l->get_layer_name()) r.name->set_text(l->get_layer_name());
+		r.up->set_disabled(i == 0);
+		r.down->set_disabled(i == (int)p_layers.size() - 1);
+
+		const int n = l->get_mesh_ids().size();
+		String s = n == 0 ? String("no mesh") : (String::num_int64(n) + (n == 1 ? " mesh" : " meshes"));
+		s += String("  ") + String::num(l->get_density(), 3) + "/m2";
+		const std::vector<ScatterWarning> w = scatter_layer_warnings(l.ptr(), assets);
+		String tip = String("Priority ") + String::num_int64(l->get_priority()) + " (set from the row order)";
+		if (!w.empty()) {
+			s += String("  ") + String::num_int64((int64_t)w.size()) + (w.size() == 1 ? " warning" : " warnings");
+			for (const ScatterWarning &x : w) tip += String("\n- ") + x.text;
+		}
+		if (r.summary->get_text() != s) r.summary->set_text(s);
+		r.summary->set_tooltip_text(tip);
+		r.summary->add_theme_color_override("font_color", w.empty() ? Color(0.75f, 0.75f, 0.75f) : Color(1.f, 0.68f, 0.3f));
+	}
+	empty_label->set_visible(p_layers.empty());
+}
+
+void ScatterLayerList::refresh() {
+	const std::vector<Ref<ScatterLayer>> layers = display_layers();
+	std::vector<uint64_t> ids;
+	for (const Ref<ScatterLayer> &l : layers) ids.push_back(l->get_instance_id());
+	if (ids != row_ids) rebuild_rows(layers); // structure changed (add, remove, reorder, undo)
+	update_rows(layers);
+}
+
+void ScatterLayerList::_update_property() {
+	needs_refresh = true; // rebuilt in _process, never inside a button or drop callback
+}
+
+void ScatterLayerList::_notification(int p_what) {
+	if (p_what == NOTIFICATION_READY) {
+		set_process(true);
+		refresh();
+		needs_refresh = false;
+	}
+	if (p_what == NOTIFICATION_PROCESS) {
+		poll_timer -= (float)get_process_delta_time();
+		if (!needs_refresh && poll_timer > 0.f) return;
+		poll_timer = 0.3f; // also picks up edits made inside a layer's own inspector and undo/redo
+		needs_refresh = false;
+		refresh();
+	}
+}
+
+// ---- edits
+void ScatterLayerList::commit_rows(const String &p_action, const std::vector<Ref<ScatterLayer>> &p_rows) {
+	Ref<ScatterProfile> p = get_profile();
+	ScatterEditorPlugin *pl = ScatterEditorPlugin::get_singleton();
+	if (p.is_null()) return;
+	const Array old_layers = p->get_layers().duplicate(); // the profile keeps its own array; keep a copy for undo
+	Array new_layers;
+	for (const Ref<ScatterLayer> &l : p_rows) new_layers.push_back(l);
+	const std::vector<int> prio = sc::priorities_for_rows((int)p_rows.size());
+	EditorUndoRedoManager *ur = pl ? pl->get_undo_redo_manager() : nullptr;
+	if (!ur) { // no undo available: apply directly
+		for (size_t i = 0; i < p_rows.size(); i++) p_rows[i]->set_priority(prio[i]);
+		p->set_layers(new_layers);
+		needs_refresh = true;
+		return;
+	}
+	ur->create_action(p_action, UndoRedo::MERGE_DISABLE, p.ptr());
+	for (size_t i = 0; i < p_rows.size(); i++) ur->add_do_method(p_rows[i].ptr(), "set_priority", prio[i]);
+	ur->add_do_method(p.ptr(), "set_layers", new_layers);
+	for (int i = 0; i < old_layers.size(); i++) {
+		Ref<ScatterLayer> l = old_layers[i];
+		if (l.is_valid()) ur->add_undo_method(l.ptr(), "set_priority", l->get_priority());
+	}
+	ur->add_undo_method(p.ptr(), "set_layers", old_layers);
+	ur->commit_action();
+	needs_refresh = true;
+}
+
+void ScatterLayerList::set_layer_property(int p_index, const StringName &p_property, const Variant &p_value, const String &p_action) {
+	const std::vector<Ref<ScatterLayer>> layers = display_layers();
+	if (p_index < 0 || p_index >= (int)layers.size()) return;
+	const Ref<ScatterLayer> l = layers[p_index];
+	const Variant old = l->get(p_property);
+	if (old == p_value) return;
+	ScatterEditorPlugin *pl = ScatterEditorPlugin::get_singleton();
+	EditorUndoRedoManager *ur = pl ? pl->get_undo_redo_manager() : nullptr;
+	if (!ur) {
+		l->set(p_property, p_value);
+	} else {
+		ur->create_action(p_action, UndoRedo::MERGE_DISABLE, l.ptr());
+		ur->add_do_property(l.ptr(), p_property, p_value);
+		ur->add_undo_property(l.ptr(), p_property, old);
+		ur->commit_action();
+	}
+	needs_refresh = true;
+}
+
+void ScatterLayerList::on_enabled_toggled(bool p_on, int p_index) {
+	set_layer_property(p_index, "enabled", p_on, p_on ? "Enable scatter layer" : "Disable scatter layer");
+}
+
+void ScatterLayerList::on_solo_toggled(bool p_on, int p_index) {
+	set_layer_property(p_index, "solo", p_on, p_on ? "Solo scatter layer" : "Unsolo scatter layer");
+}
+
+void ScatterLayerList::on_name_submitted(const String &p_text, int p_index) {
+	const std::vector<Ref<ScatterLayer>> layers = display_layers();
+	if (p_index < 0 || p_index >= (int)layers.size()) return;
+	const Ref<ScatterLayer> l = layers[p_index];
+	const String old_name = l->get_layer_name();
+	String name = p_text.strip_edges();
+	if (name.is_empty() || name == old_name) {
+		rows[p_index].name->set_text(old_name);
+		return;
+	}
+	std::set<std::string> taken;
+	for (const Ref<ScatterLayer> &o : layers) {
+		if (o != l) taken.insert(std::string(o->get_layer_name().utf8().get_data()));
+	}
+	name = String(sc::unique_name(std::string(name.utf8().get_data()), taken).c_str());
+	ScatterEditorPlugin *pl = ScatterEditorPlugin::get_singleton();
+	EditorUndoRedoManager *ur = pl ? pl->get_undo_redo_manager() : nullptr;
+	if (!ur) {
+		l->set_layer_name(name);
+		needs_refresh = true;
+		return;
+	}
+	ur->create_action("Rename scatter layer", UndoRedo::MERGE_DISABLE, l.ptr());
+	ur->add_do_method(l.ptr(), "set_layer_name", name);
+	ur->add_undo_method(l.ptr(), "set_layer_name", old_name);
+	// avoid rules that pointed at the old name follow the rename
+	for (const Ref<ScatterLayer> &o : layers) {
+		Array av = o->get_avoid();
+		for (int k = 0; k < av.size(); k++) {
+			Ref<ScatterAvoidRule> r = av[k];
+			if (r.is_valid() && r->get_layer_name() == old_name) {
+				ur->add_do_method(r.ptr(), "set_layer_name", name);
+				ur->add_undo_method(r.ptr(), "set_layer_name", old_name);
+			}
+		}
+	}
+	ur->commit_action();
+	rows[p_index].name->set_text(name);
+	needs_refresh = true;
+}
+
+void ScatterLayerList::on_name_focus_exited(int p_index) {
+	if (p_index >= 0 && p_index < (int)rows.size()) on_name_submitted(rows[p_index].name->get_text(), p_index);
+}
+
+void ScatterLayerList::move_row(int p_from, int p_to) {
+	std::vector<Ref<ScatterLayer>> layers = display_layers();
+	std::vector<Ref<ScatterLayer>> before = layers;
+	if (!sc::move_item(layers, p_from, p_to)) return;
+	bool same = true;
+	for (size_t i = 0; i < layers.size(); i++) same = same && layers[i] == before[i];
+	if (same) return;
+	commit_rows("Reorder scatter layers", layers);
+}
+
+void ScatterLayerList::on_up(int p_index) {
+	move_row(p_index, p_index - 1);
+}
+
+void ScatterLayerList::on_down(int p_index) {
+	move_row(p_index, p_index + 2);
+}
+
+void ScatterLayerList::on_edit(int p_index) {
+	const std::vector<Ref<ScatterLayer>> layers = display_layers();
+	if (p_index < 0 || p_index >= (int)layers.size()) return;
+	// Deferred: edit_resource rebuilds the inspector right away, which deletes this list and the button that is still
+	// inside its "pressed" signal. Calling it directly crashed the editor.
+	if (EditorInterface *ei = EditorInterface::get_singleton()) ei->call_deferred("edit_resource", layers[p_index]);
+}
+
+static std::set<std::string> layer_names(const std::vector<Ref<ScatterLayer>> &p_layers) {
+	std::set<std::string> out;
+	for (const Ref<ScatterLayer> &l : p_layers) out.insert(std::string(l->get_layer_name().utf8().get_data()));
+	return out;
+}
+
+void ScatterLayerList::on_duplicate(int p_index) {
+	std::vector<Ref<ScatterLayer>> layers = display_layers();
+	if (p_index < 0 || p_index >= (int)layers.size()) return;
+	Ref<ScatterLayer> copy = layers[p_index]->duplicate_deep(); // also copies the avoid rules and the collision shape
+	if (copy.is_null()) return;
+	copy->set_layer_name(String(sc::unique_name(std::string(layers[p_index]->get_layer_name().utf8().get_data()), layer_names(layers)).c_str()));
+	copy->set_mesh_ids(PackedInt32Array()); // one mesh is owned by one layer
+	copy->set_solo(false);
+	layers.insert(layers.begin() + p_index + 1, copy);
+	commit_rows("Duplicate scatter layer", layers);
+}
+
+void ScatterLayerList::on_remove(int p_index) {
+	std::vector<Ref<ScatterLayer>> layers = display_layers();
+	if (p_index < 0 || p_index >= (int)layers.size()) return;
+	layers.erase(layers.begin() + p_index);
+	commit_rows("Remove scatter layer", layers);
+}
+
+void ScatterLayerList::on_add() {
+	std::vector<Ref<ScatterLayer>> layers = display_layers();
+	Ref<ScatterLayer> l;
+	l.instantiate();
+	l->set_layer_name(String(sc::unique_name("Layer", layer_names(layers)).c_str()));
+	l->set_seed((int)layers.size() + 1);
+	layers.push_back(l);
+	commit_rows("Add scatter layer", layers);
+}
+
+void ScatterLayerList::insert_layer_files(const PackedStringArray &p_paths, int p_at) {
+	std::vector<Ref<ScatterLayer>> layers = display_layers();
+	p_at = std::max(0, std::min(p_at, (int)layers.size()));
+	int added = 0;
+	for (int i = 0; i < p_paths.size(); i++) {
+		Ref<ScatterLayer> l = ResourceLoader::get_singleton()->load(p_paths[i]);
+		if (l.is_null()) continue;
+		bool present = false;
+		for (const Ref<ScatterLayer> &o : layers) present = present || o == l;
+		if (present) continue; // the same layer resource twice would scatter twice
+		layers.insert(layers.begin() + p_at + added, l);
+		added++;
+	}
+	if (added > 0) commit_rows(added == 1 ? "Add scatter layer" : "Add scatter layers", layers);
+}
+
+void ScatterLayerList::on_preset(const String &p_name) {
+	if (display_layers().empty()) {
+		apply_preset(p_name);
+		return;
+	}
+	pending_preset = p_name;
+	preset_dialog->set_text(String("Replace the ") + String::num_int64((int64_t)display_layers().size()) + " layer(s) of this profile with the " + p_name +
+			" preset?\n\nThe old layers' scattered instances are cleared. Ctrl+Z brings the old layers back.");
+	preset_dialog->popup_centered();
+}
+
+void ScatterLayerList::on_preset_confirmed() {
+	if (!pending_preset.is_empty()) apply_preset(pending_preset);
+	pending_preset = String();
+}
+
+void ScatterLayerList::apply_preset(const String &p_name) {
+	const Array ls = ScatterProfile::make_preset_layers(p_name, scatter_find_terrain_assets());
+	std::vector<Ref<ScatterLayer>> layers;
+	for (int i = 0; i < ls.size(); i++) {
+		Ref<ScatterLayer> l = ls[i];
+		if (l.is_valid()) layers.push_back(l);
+	}
+	if (!layers.empty()) commit_rows(String("Apply scatter preset: ") + p_name, layers);
 }

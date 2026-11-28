@@ -8,12 +8,43 @@
 	</description>
 	<tutorials>
 	</tutorials>
+	<methods>
+		<method name="get_preset_names" qualifiers="static">
+			<return type="PackedStringArray" />
+			<description>
+				The built-in presets: Meadow, Forest, Rocky Slope, Desert and Beach.
+			</description>
+		</method>
+		<method name="make_preset_layers" qualifiers="static">
+			<return type="Array" />
+			<param index="0" name="name" type="String" />
+			<param index="1" name="assets" type="Object" default="null" />
+			<description>
+				New [ScatterLayer]s for a preset, in placement order with priorities set, and smaller layers avoiding bigger ones. When [param assets] (a Terrain3DAssets) is given, meshes are guessed from the mesh names (for example a mesh called "Pine_A" goes to Trees). Each mesh goes to one layer only; layers without a match get no mesh. Returns an empty array for an unknown name.
+			</description>
+		</method>
+		<method name="apply_preset">
+			<return type="void" />
+			<param index="0" name="name" type="String" />
+			<param index="1" name="assets" type="Object" default="null" />
+			<description>
+				Replaces [member layers] with [method make_preset_layers]. In the editor, the preset buttons do the same with undo.
+			</description>
+		</method>
+		<method name="has_solo" qualifiers="const">
+			<return type="bool" />
+			<description>
+				True when an enabled layer has [member ScatterLayer.solo] on.
+			</description>
+		</method>
+	</methods>
 	<members>
 		<member name="global_seed" type="int" setter="set_global_seed" getter="get_global_seed" default="1337">
 			Change this to get a different random arrangement. The same seed always gives the same result.
 		</member>
 		<member name="layers" type="Array" setter="set_layers" getter="get_layers" default="[]">
 			The kinds of objects to scatter ([ScatterLayer]). Layers with a higher [member ScatterLayer.priority] are placed first.
+			In the inspector this is a list in placement order: the top row is placed first. Drag rows (or use the arrows) to reorder; that rewrites the priorities (top = highest, in steps of 10). Each row has enabled, solo, the name (renaming also updates avoid rules that point at it), edit, duplicate (the copy starts without meshes) and remove. [b]Add layer[/b] adds one at the bottom, ScatterLayer files dropped from the FileSystem dock are inserted where you drop them, and the preset buttons replace the layers with a starting point. Removing a layer clears its scattered instances. Every action can be undone.
 		</member>
 	</members>
 </class>

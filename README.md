@@ -53,6 +53,12 @@ The rules only see what the scatter places in the same profile; objects you pain
 
 Without the dropdown (a rule inside a layer that is not in any profile yet) `layer_name` is a plain text box.
 
+## Layer list, presets and grouping (B5c)
+- **Layer list:** a profile's `layers` is a list in placement order: the top row is placed first. Drag a row (by its grip or its summary) onto another to reorder, or use the arrows. Reordering rewrites the priorities (top = highest, steps of 10), so you no longer type priority numbers. Each row has: enabled, **Solo**, the name (renaming also renames avoid rules that point at it; a taken name gets a number), a summary (meshes, density, and the number of warnings, orange; hover for the list), up/down, **Edit** (opens all the layer's settings), **Duplicate** (the copy starts without meshes, so two layers never own the same mesh) and **Remove**. **Add layer** adds one at the bottom. ScatterLayer `.tres` files dropped from the FileSystem dock are inserted where you drop them. Every action is one Ctrl+Z step.
+- **Presets:** Meadow, Forest, Rocky Slope, Desert, Beach. A preset replaces the layers (asks first if there are any; Ctrl+Z restores them) with 4 or 5 layers in sensible order: big things first, smaller layers avoid bigger ones, dense layers use the exclusion raster, ground cover comes in noise patches. Meshes are guessed from the terrain's mesh names (a mesh named "Pine_A" goes to Trees, "rock_small" to Rocks); each mesh goes to one layer only, and a layer with no match gets none (its row shows a warning). Scripts: `ScatterProfile.get_preset_names()`, `make_preset_layers(name, assets)`, `apply_preset(name, assets)`.
+- **Grouping:** a layer's inspector shows its most-used fields first (enabled, solo, name, meshes), then folding groups in plain language: **How many** (density, spacing), **Where** (slope, height, textures, noise patches), **Looks** (scale, rotation, tilt, align, sink, colour), **Rules** (priority, footprint, avoid), **Collision**, and **Advanced** (seed, exclusion raster, raster resolution, noise octaves). Saved scenes are not affected; properties are stored by name.
+- **Removed layers are cleaned up:** removing a layer, or replacing the layers with a preset, clears the old layers' scattered instances inside the volumes (also when a mesh id is taken out of `mesh_ids`). Undo brings the layers back and scatters them again.
+
 ## Friendlier layer inspector (B5b)
 - **Mesh picker:** `mesh_ids` is a grid of the terrain's meshes (name, plus a thumbnail once Terrain3D has made one). Click a mesh to add or remove it; several selected = random variants. The text field under the grid still takes typed IDs (`0, 3`). The grid follows the terrain of the selected TerrainScatter (otherwise the first Terrain3D in the scene) and picks up meshes added in the Terrain3D dock within a second.
 - **Texture picker:** `allowed_textures` and `forbidden_textures` work the same way, with the terrain's textures.
@@ -67,7 +73,8 @@ Without the dropdown (a rule inside a layer that is not in any profile yet) `lay
 - `src/terrain_scatter.*`: node, snapshotting, threading, Terrain3D write-back.
 - `src/scatter_editor_plugin.*`: editor-only plugin (toolbar, selection tracking, undo/redo access), registered at the editor init level.
 - `src/scatter_outline_editor.*`: B2 viewport outline editor (input, drawing, undo), owned by the editor plugin.
-- `src/scatter_inspector.*`: B5b inspector plugin (mesh and texture pickers, inline warnings).
+- `src/scatter_inspector.*`: B5b/B5c inspector plugin (mesh and texture pickers, inline warnings, layer list).
+- `src/scatter_presets.cpp`: B5c profile presets. `src/core/layer_order.h`: engine-independent layer ordering and preset mesh matching (tested).
 - `src/core/outline_edit.h`: engine-independent outline geometry for B2 (also tested).
 - `src/scatter_resources.*`: ScatterProfile / ScatterLayer / ScatterAvoidRule.
 
@@ -121,7 +128,7 @@ Nothing is cleared when you move or re-parent the node, switch scenes, close the
 - **Low-density preview (B3):** while you drag a slider or a volume handle (changes less than ~0.35 s apart, at least 3 in a row), cells are generated at `preview_density` (default 0.25 of the normal density). When changes stop for `preview_settle_seconds` (default 0.6 s) the previewed cells are redone at full density. Turn it off with `preview_while_dragging`. Preview placement is not a thinned copy of the final result (the candidate grid changes with density), so objects will move slightly when the full pass lands. Terrain sculpting and painting are not previewed.
 - `is_preview_active()` tells a script whether a full-density pass is still pending.
 - `debug_log` prints every auto-update trigger (reason, volumes, dirty cells) and every finished run.
-- Changing a layer's `mesh_ids` does not clear the instances of the old mesh id (it is no longer owned). Use `clear_all_now` first.
+- Taking a mesh id out of every layer (removing it from `mesh_ids`, removing the layer, replacing the layers with a preset) clears that id's scattered instances on the next update (B5c), inside the volumes. With `auto_update` off this happens on the next change after you turn it back on; use `clear_all_now` to clear right away.
 
 ## Transform handedness (F1, flipped normals fix)
 Scattered objects used to show flipped normals (inside-out shading, back faces visible, lighting wrong). Cause: the generator built a mirrored transform basis (z axis = up x right instead of right x up, determinant -1), and a mirrored basis reverses triangle winding. Every instance is now written with a proper right-handed, orthonormal-direction basis (x = right, y = up, z = right x up), scale still applied per axis (always positive).
