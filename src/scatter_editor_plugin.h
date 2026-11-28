@@ -1,0 +1,70 @@
+#pragma once
+
+#include <godot_cpp/classes/button.hpp>
+#include <godot_cpp/classes/confirmation_dialog.hpp>
+#include <godot_cpp/classes/editor_plugin.hpp>
+#include <godot_cpp/classes/editor_undo_redo_manager.hpp>
+#include <godot_cpp/classes/h_box_container.hpp>
+#include <godot_cpp/classes/label.hpp>
+#include <godot_cpp/classes/progress_bar.hpp>
+#include <godot_cpp/variant/string.hpp>
+
+using namespace godot;
+
+class TerrainScatter;
+
+// Phase 0: editor-side infrastructure. Registered at the EDITOR initialization level (see register_types.cpp), so it is
+// available as soon as the extension loads in the editor; there is nothing to enable in Project Settings > Plugins.
+// It tracks which TerrainScatter the user is working on (selected node, or the TerrainScatter that uses the selected
+// ScatterVolume) and shows a small toolbar in the 3D editor menu bar while one is selected.
+// Later items (A2 progress bar, B1 auto-setup, B2 curve editor, B5 inspector) hang off this class.
+class ScatterEditorPlugin : public EditorPlugin {
+	GDCLASS(ScatterEditorPlugin, EditorPlugin);
+
+private:
+	static inline ScatterEditorPlugin *singleton = nullptr;
+
+	HBoxContainer *toolbar = nullptr;
+	Button *pause_button = nullptr;
+	Button *scatter_button = nullptr;
+	ProgressBar *progress_bar = nullptr; // A2: only visible while a run is going
+	Button *cancel_button = nullptr;
+	Label *status_label = nullptr;
+	ConfirmationDialog *overwrite_dialog = nullptr; // B6: "this would overwrite hand-painted instances"
+	uint64_t overwrite_target_id = 0;
+
+	uint64_t target_id = 0; // instance id of the active TerrainScatter (0 = none); never a raw pointer, nodes can be freed
+	String last_status;
+	float status_timer = 0.f;
+
+	void on_pause_toggled(bool p_pressed);
+	void on_scatter_pressed();
+	void on_cancel_pressed();
+	void on_overwrite_confirmed();
+	String compute_status() const;
+	void refresh_toolbar(bool p_force);
+
+protected:
+	static void _bind_methods();
+
+public:
+	static ScatterEditorPlugin *get_singleton() { return singleton; }
+
+	// The TerrainScatter the toolbar currently controls, or null.
+	TerrainScatter *get_target() const;
+	// B6: asks before Scatter all overwrites instances the scatter did not write. If you confirm, the dialog calls
+	// TerrainScatter::scatter_all_overwriting(). Nothing has been queued or changed when this is called.
+	void ask_overwrite(TerrainScatter *p_target, int64_t p_cells, int64_t p_instances);
+	// For later items: every editor action that changes the scene should go through this so it can be undone.
+	EditorUndoRedoManager *get_undo_redo_manager() { return get_undo_redo(); }
+
+	void _enter_tree() override;
+	void _exit_tree() override;
+	void _process(double p_delta) override;
+	String _get_plugin_name() const override { return "Terrain3D Scatter"; }
+	bool _handles(Object *p_object) const override;
+	void _edit(Object *p_object) override;
+	void _make_visible(bool p_visible) override;
+
+	ScatterEditorPlugin() {}
+};

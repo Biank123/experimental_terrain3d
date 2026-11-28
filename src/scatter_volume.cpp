@@ -1,0 +1,203 @@
+#include "scatter_volume.h"
+
+#include <cmath>
+
+#include <godot_cpp/classes/scene_tree.hpp>
+#include <godot_cpp/core/class_db.hpp>
+#include <godot_cpp/variant/typed_array.hpp>
+#include <godot_cpp/variant/utility_functions.hpp>
+
+#include "terrain_scatter.h"
+#include <godot_cpp/core/math.hpp>
+#include <godot_cpp/variant/callable_method_pointer.hpp>
+#include <godot_cpp/variant/transform3d.hpp>
+
+using namespace godot;
+
+static constexpr float DRAPE_LIFT = 0.15f; // metres above the surface so the outline is never z-fighting with the ground
+
+void ScatterVolume::notify_changed() {
+	if (suppress_notify) return;
+	refresh_warnings();
+	if (is_inside_tree()) emit_signal("volume_changed");
+}
+
+void ScatterVolume::on_curve_changed() {
+	notify_changed();
+}
+
+void ScatterVolume::_ready() {
+	add_to_group(sc_groups::volumes); // lets a TerrainScatter find this volume even when it is not a child of it
+	set_notify_transform(true);
+	if (get_curve().is_null()) {
+		reset_to_circle(shape_radius); // new node: smooth closed circle you can drag
+		call_deferred("drape_on_terrain"); // terrain data may not be ready yet during the first _ready, so try once more
+	} else if (!get_curve()->is_closed()) {
+		get_curve()->set_closed(true);
+	}
+	if (!is_connected("curve_changed", callable_mp(this, &ScatterVolume::on_curve_changed))) {
+		connect("curve_changed", callable_mp(this, &ScatterVolume::on_curve_changed));
+	}
+	refresh_warnings();
+}
+
+TerrainScatter *ScatterVolume::get_scatter() const {
+	for (Node *n = get_parent(); n; n = n->get_parent()) {
+		if (TerrainScatter *ts = Object::cast_to<TerrainScatter>(n)) return ts;
+	}
+	if (!is_inside_tree()) return nullptr;
+	SceneTree *tree = get_tree();
+	if (!tree) return nullptr;
+	TypedArray<Node> nodes = tree->get_nodes_in_group(sc_groups::nodes);
+	for (int i = 0; i < nodes.size(); i++) {
+		Object *o = nodes[i];
+		TerrainScatter *ts = Object::cast_to<TerrainScatter>(o);
+		if (ts && ts->is_inside_tree()) return ts; // first one in tree order
+	}
+	return nullptr;
+}
+
+// Yellow warning icon in the scene tree (hover for the text). Needs no editor plugin.
+PackedStringArray ScatterVolume::_get_configuration_warnings() const {
+	PackedStringArray w;
+	TerrainScatter *ts = get_scatter();
+	if (!ts) {
+		w.push_back("No TerrainScatter node found in this scene, so this volume does nothing. Add a TerrainScatter node.");
+	} else {
+		bool is_child = false;
+		for (Node *n = get_parent(); n; n = n->get_parent()) {
+			if (Object::cast_to<TerrainScatter>(n)) {
+				is_child = true;
+				break;
+			}
+		}
+		if (!is_child) w.push_back(String("This volume is not a child of a TerrainScatter. It is used by '") + String(ts->get_name()) + String("' because that is the first TerrainScatter in the scene. Move it under the node you want to use."));
+	}
+	Ref<Curve3D> c = get_curve();
+	if (c.is_null() || c->get_point_count() < 3) w.push_back("The curve needs at least 3 points. Nothing is scattered by this volume until it has them.");
+	return w;
+}
+
+void ScatterVolume::refresh_warnings() {
+	if (!is_inside_tree()) return;
+	String key = String("|").join(_get_configuration_warnings());
+	if (key == last_warning_key) return;
+	last_warning_key = key;
+	update_configuration_warnings();
+}
+
+void ScatterVolume::_notification(int p_what) {
+	if (p_what == NOTIFICATION_TRANSFORM_CHANGED) notify_changed();
+}
+
+// Smooth closed circle made of bezier points (handle length = 4/3 * tan(pi / 2N) * r gives a near-perfect circle).
+void ScatterVolume::reset_to_circle(float p_radius, int p_points) {
+	if (p_points < 3) p_points = 3;
+	Ref<Curve3D> c = get_curve();
+	if (c.is_null()) {
+		c.instantiate();
+		set_curve(c);
+	}
+	suppress_notify = true;
+	c->clear_points();
+	const float k = (4.f / 3.f) * Math::tan(3.14159265f / (2.f * p_points)) * p_radius;
+	for (int i = 0; i < p_points; i++) {
+		float a = 6.2831853f * i / p_points;
+		Vector3 pos(p_radius * Math::cos(a), 0.f, p_radius * Math::sin(a));
+		Vector3 out(-Math::sin(a) * k, 0.f, Math::cos(a) * k);
+		c->add_point(pos, -out, out);
+	}
+	c->set_closed(true);
+	drape_on_terrain(); // A5: never leave the new points at height 0 when the terrain is known
+	suppress_notify = false;
+	notify_changed();
+}
+
+// A5: puts every curve point on the terrain surface (world height from Terrain3D), keeping its X/Z. Does not trigger a re-scatter,
+// because the outline in X/Z does not change. Skipped for points over a hole or outside any region (height unknown).
+bool ScatterVolume::drape_on_terrain() {
+	Ref<Curve3D> c = get_curve();
+	if (c.is_null() || c->get_point_count() == 0 || !is_inside_tree()) return false;
+	TerrainScatter *ts = get_scatter();
+	if (!ts) return false;
+	const Transform3D xf = get_global_transform();
+	const Vector3 up = xf.basis.get_column(1);
+	if (std::fabs(up.x) > 1e-3f || std::fabs(up.z) > 1e-3f) {
+		UtilityFunctions::push_warning("ScatterVolume '", get_name(), "': node is tilted, so its curve cannot be draped without changing its shape. Keep the node upright.");
+		return false;
+	}
+	const Transform3D inv = xf.affine_inverse();
+	const bool was = suppress_notify;
+	suppress_notify = true;
+	bool all_ok = true;
+	for (int i = 0; i < c->get_point_count(); i++) {
+		const Vector3 g = xf.xform(c->get_point_position(i));
+		const float h = ts->get_terrain_height(g);
+		if (std::isnan(h)) {
+			all_ok = false;
+			continue;
+		}
+		c->set_point_position(i, inv.xform(Vector3(g.x, h + DRAPE_LIFT, g.z)));
+	}
+	suppress_notify = was;
+	return all_ok;
+}
+
+PackedVector2Array ScatterVolume::get_polygon_xz() const {
+	PackedVector2Array out;
+	Ref<Curve3D> c = get_curve();
+	if (c.is_null() || c->get_point_count() < 3) return out;
+	Transform3D xf = is_inside_tree() ? get_global_transform() : get_transform();
+	PackedVector3Array pts = c->tessellate();
+	for (int i = 0; i < pts.size(); i++) {
+		Vector3 w = xf.xform(pts[i]);
+		out.push_back(Vector2(w.x, w.z));
+	}
+	return out;
+}
+
+AABB ScatterVolume::get_bounds() const {
+	PackedVector2Array p = get_polygon_xz();
+	if (p.size() < 3) return AABB();
+	Vector2 mn = p[0], mx = p[0];
+	for (int i = 1; i < p.size(); i++) {
+		mn.x = Math::min(mn.x, p[i].x); mn.y = Math::min(mn.y, p[i].y);
+		mx.x = Math::max(mx.x, p[i].x); mx.y = Math::max(mx.y, p[i].y);
+	}
+	return AABB(Vector3(mn.x, 0, mn.y), Vector3(mx.x - mn.x, 1, mx.y - mn.y));
+}
+
+void ScatterVolume::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_enabled", "enabled"), &ScatterVolume::set_enabled);
+	ClassDB::bind_method(D_METHOD("get_enabled"), &ScatterVolume::get_enabled);
+	ClassDB::bind_method(D_METHOD("set_negative", "negative"), &ScatterVolume::set_negative);
+	ClassDB::bind_method(D_METHOD("get_negative"), &ScatterVolume::get_negative);
+	ClassDB::bind_method(D_METHOD("set_edge_falloff", "metres"), &ScatterVolume::set_edge_falloff);
+	ClassDB::bind_method(D_METHOD("get_edge_falloff"), &ScatterVolume::get_edge_falloff);
+	ClassDB::bind_method(D_METHOD("set_profile", "profile"), &ScatterVolume::set_profile);
+	ClassDB::bind_method(D_METHOD("get_profile"), &ScatterVolume::get_profile);
+	ClassDB::bind_method(D_METHOD("set_baked_bounds", "bounds"), &ScatterVolume::set_baked_bounds);
+	ClassDB::bind_method(D_METHOD("get_baked_bounds"), &ScatterVolume::get_baked_bounds);
+	ClassDB::bind_method(D_METHOD("set_shape_radius", "metres"), &ScatterVolume::set_shape_radius);
+	ClassDB::bind_method(D_METHOD("get_shape_radius"), &ScatterVolume::get_shape_radius);
+	ClassDB::bind_method(D_METHOD("set_btn_reset_shape", "pressed"), &ScatterVolume::set_btn_reset_shape);
+	ClassDB::bind_method(D_METHOD("get_btn_reset_shape"), &ScatterVolume::get_btn_reset_shape);
+	ClassDB::bind_method(D_METHOD("set_btn_drape", "pressed"), &ScatterVolume::set_btn_drape);
+	ClassDB::bind_method(D_METHOD("get_btn_drape"), &ScatterVolume::get_btn_drape);
+	ClassDB::bind_method(D_METHOD("drape_on_terrain"), &ScatterVolume::drape_on_terrain);
+	ClassDB::bind_method(D_METHOD("reset_to_circle", "radius", "points"), &ScatterVolume::reset_to_circle, DEFVAL(8));
+	ClassDB::bind_method(D_METHOD("get_polygon_xz"), &ScatterVolume::get_polygon_xz);
+	ClassDB::bind_method(D_METHOD("get_bounds"), &ScatterVolume::get_bounds);
+
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "enabled"), "set_enabled", "get_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "negative"), "set_negative", "get_negative");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "edge_falloff", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"), "set_edge_falloff", "get_edge_falloff");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "profile", PROPERTY_HINT_RESOURCE_TYPE, "ScatterProfile"), "set_profile", "get_profile");
+	ADD_GROUP("Shape", "");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "shape_radius", PROPERTY_HINT_RANGE, "0.5,500,0.5,or_greater,suffix:m"), "set_shape_radius", "get_shape_radius");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "reset_shape_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_reset_shape", "get_btn_reset_shape");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "drape_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_drape", "get_btn_drape");
+	ADD_PROPERTY(PropertyInfo(Variant::AABB, "baked_bounds", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_baked_bounds", "get_baked_bounds");
+
+	ADD_SIGNAL(MethodInfo("volume_changed"));
+}

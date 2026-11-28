@@ -1,0 +1,562 @@
+// Engine-independent scatter core. No Godot types: plain C++17, thread-safe per job.
+// Every random decision is a pure function of (global grid index, layer seed), so any cell
+// can be generated independently and neighbouring cells always agree (no seams, no ordering).
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <tuple>
+#include <unordered_map>
+#include <vector>
+
+namespace sc {
+
+// ---------------------------------------------------------------- hashing / rng
+inline uint64_t splitmix64(uint64_t x) {
+	x += 0x9E3779B97F4A7C15ull;
+	x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+	x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+	return x ^ (x >> 31);
+}
+inline uint64_t hash_i(uint64_t seed, int64_t a, int64_t b, uint64_t salt = 0) {
+	uint64_t h = splitmix64(seed ^ (salt * 0xD6E8FEB86659FD93ull));
+	h = splitmix64(h ^ (uint64_t)a);
+	h = splitmix64(h ^ ((uint64_t)b * 0xA24BAED4963EE407ull));
+	return h;
+}
+// Uniform [0,1) from a hash and a stream index.
+inline float u01(uint64_t h, uint32_t stream) {
+	uint64_t v = splitmix64(h + stream * 0x9E3779B97F4A7C15ull);
+	return float(v >> 40) * (1.0f / 16777216.0f);
+}
+
+inline float smoothstep(float a, float b, float x) {
+	if (b <= a) return x >= b ? 1.f : 0.f;
+	float t = std::min(1.f, std::max(0.f, (x - a) / (b - a)));
+	return t * t * (3.f - 2.f * t);
+}
+
+// Hash-based value noise, FBM. Cheap, seedable, deterministic.
+inline float value_noise(uint64_t seed, float x, float y) {
+	int ix = (int)std::floor(x), iy = (int)std::floor(y);
+	float fx = x - ix, fy = y - iy;
+	float sx = fx * fx * (3.f - 2.f * fx), sy = fy * fy * (3.f - 2.f * fy);
+	auto v = [&](int a, int b) { return u01(hash_i(seed, a, b), 0); };
+	float a = v(ix, iy), b = v(ix + 1, iy), c = v(ix, iy + 1), d = v(ix + 1, iy + 1);
+	float ab = a + (b - a) * sx, cd = c + (d - c) * sx;
+	return ab + (cd - ab) * sy;
+}
+inline float fbm(uint64_t seed, float x, float y, int octaves) {
+	float sum = 0.f, amp = 0.5f, norm = 0.f;
+	for (int i = 0; i < octaves; i++) {
+		sum += amp * value_noise(seed + i * 101, x, y);
+		norm += amp;
+		x *= 2.f;
+		y *= 2.f;
+		amp *= 0.5f;
+	}
+	return sum / norm;
+}
+
+// ---------------------------------------------------------------- terrain access
+// A read-only view over Terrain3D region maps. Pointers must outlive the view.
+struct RegionView {
+	const float *height = nullptr; // region_size^2 floats (row-major, y*size+x)
+	const uint32_t *control = nullptr; // region_size^2 packed control words (may be null)
+};
+
+struct TerrainView {
+	int region_size = 256;
+	float vertex_spacing = 1.f;
+	std::unordered_map<uint64_t, RegionView> regions; // key = pack(rx, ry)
+
+	static uint64_t key(int rx, int ry) { return ((uint64_t)(uint32_t)rx << 32) | (uint32_t)ry; }
+	static int floor_div(int a, int b) { int q = a / b; return (a % b != 0 && ((a < 0) != (b < 0))) ? q - 1 : q; }
+	static int posmod(int a, int b) { int m = a % b; return m < 0 ? m + b : m; }
+
+	void add_region(int rx, int ry, const float *h, const uint32_t *c) { regions[key(rx, ry)] = { h, c }; }
+
+	// Cached last-region lookup (per thread: TerrainView::Cursor).
+	struct Cursor {
+		int rx = INT32_MIN, ry = INT32_MIN;
+		const RegionView *rv = nullptr;
+	};
+
+	const RegionView *region_at(int vx, int vy, int &px, int &py, Cursor &cur) const {
+		int rx = floor_div(vx, region_size), ry = floor_div(vy, region_size);
+		px = posmod(vx, region_size);
+		py = posmod(vy, region_size);
+		if (rx != cur.rx || ry != cur.ry) {
+			auto it = regions.find(key(rx, ry));
+			cur.rx = rx;
+			cur.ry = ry;
+			cur.rv = it == regions.end() ? nullptr : &it->second;
+		}
+		return cur.rv;
+	}
+
+	bool vertex_height(int vx, int vy, float &h, Cursor &cur) const {
+		int px, py;
+		const RegionView *rv = region_at(vx, vy, px, py, cur);
+		if (!rv || !rv->height) return false;
+		h = rv->height[py * region_size + px];
+		if (std::isnan(h)) return false;
+		if (rv->control && ((rv->control[py * region_size + px] >> 2) & 1u)) return false; // hole
+		return true;
+	}
+};
+
+struct TerrainSample {
+	float y = 0.f;
+	float nx = 0.f, ny = 1.f, nz = 0.f;
+	int base = 0, overlay = 0;
+	float blend = 0.f; // 0..1 (overlay weight)
+};
+
+// Bilinear height, slope normal from the quad, nearest control pixel. No raycasts.
+inline bool sample_terrain(const TerrainView &t, float x, float z, TerrainSample &out, TerrainView::Cursor &cur) {
+	const float vs = t.vertex_spacing;
+	float gx = x / vs, gz = z / vs;
+	int vx = (int)std::floor(gx), vz = (int)std::floor(gz);
+	float fx = gx - vx, fz = gz - vz;
+	float h00, h10, h01, h11;
+	if (!t.vertex_height(vx, vz, h00, cur) || !t.vertex_height(vx + 1, vz, h10, cur) ||
+			!t.vertex_height(vx, vz + 1, h01, cur) || !t.vertex_height(vx + 1, vz + 1, h11, cur))
+		return false;
+	float h0 = h00 + (h10 - h00) * fx, h1 = h01 + (h11 - h01) * fx;
+	out.y = h0 + (h1 - h0) * fz;
+	// Gradient of the bilinear patch at (fx, fz)
+	float dhdx = ((h10 - h00) * (1.f - fz) + (h11 - h01) * fz) / vs;
+	float dhdz = ((h01 - h00) * (1.f - fx) + (h11 - h10) * fx) / vs;
+	float inv = 1.f / std::sqrt(dhdx * dhdx + 1.f + dhdz * dhdz);
+	out.nx = -dhdx * inv;
+	out.ny = inv;
+	out.nz = -dhdz * inv;
+	// Control: nearest vertex
+	int cx = (int)std::floor(gx + 0.5f), cz = (int)std::floor(gz + 0.5f);
+	int px, py;
+	const RegionView *rv = t.region_at(cx, cz, px, py, cur);
+	out.base = out.overlay = 0;
+	out.blend = 0.f;
+	if (rv && rv->control) {
+		uint32_t c = rv->control[py * t.region_size + px];
+		out.base = (c >> 27) & 0x1F;
+		out.overlay = (c >> 22) & 0x1F;
+		out.blend = float((c >> 14) & 0xFF) / 255.f;
+	}
+	return true;
+}
+
+
+// ---------------------------------------------------------------- polygon masks
+// Rasterised closed polygon (even-odd). Weight 1 inside, fading to 0 towards the edge over `falloff` metres.
+// O(1) lookups, so millions of candidates can be tested cheaply.
+struct Mask {
+	float x0 = 0.f, z0 = 0.f, res = 1.f;
+	int w = 0, h = 0;
+	std::vector<uint8_t> v;
+	bool intersects(float ax0, float az0, float ax1, float az1) const {
+		return !(ax1 <= x0 || ax0 >= x0 + w * res || az1 <= z0 || az0 >= z0 + h * res);
+	}
+	float sample(float x, float z) const {
+		int i = (int)std::floor((x - x0) / res), j = (int)std::floor((z - z0) / res);
+		if (i < 0 || j < 0 || i >= w || j >= h) return 0.f;
+		return v[(size_t)j * w + i] * (1.f / 255.f);
+	}
+};
+
+inline std::shared_ptr<Mask> build_mask(const std::vector<std::pair<float, float>> &poly, float falloff, float min_res = 0.5f) {
+	if (poly.size() < 3) return nullptr;
+	float minx = 1e30f, maxx = -1e30f, minz = 1e30f, maxz = -1e30f;
+	for (auto &p : poly) {
+		minx = std::min(minx, p.first); maxx = std::max(maxx, p.first);
+		minz = std::min(minz, p.second); maxz = std::max(maxz, p.second);
+	}
+	auto m = std::make_shared<Mask>();
+	m->res = std::max(min_res, std::max(maxx - minx, maxz - minz) / 2048.f);
+	m->x0 = minx - m->res;
+	m->z0 = minz - m->res;
+	m->w = (int)std::ceil((maxx - minx) / m->res) + 3;
+	m->h = (int)std::ceil((maxz - minz) / m->res) + 3;
+	const int W = m->w, H = m->h;
+	std::vector<uint8_t> in((size_t)W * H, 0);
+	std::vector<float> xs;
+	for (int j = 0; j < H; j++) {
+		float zc = m->z0 + (j + 0.5f) * m->res;
+		xs.clear();
+		for (size_t k = 0; k < poly.size(); k++) {
+			const auto &a = poly[k], &b = poly[(k + 1) % poly.size()];
+			if ((a.second <= zc && b.second > zc) || (b.second <= zc && a.second > zc))
+				xs.push_back(a.first + (zc - a.second) / (b.second - a.second) * (b.first - a.first));
+		}
+		std::sort(xs.begin(), xs.end());
+		for (size_t k = 0; k + 1 < xs.size(); k += 2) {
+			int i0 = std::max(0, (int)std::ceil((xs[k] - m->x0) / m->res - 0.5f));
+			int i1 = std::min(W - 1, (int)std::floor((xs[k + 1] - m->x0) / m->res - 0.5f));
+			for (int i = i0; i <= i1; i++) in[(size_t)j * W + i] = 1;
+		}
+	}
+	m->v.assign((size_t)W * H, 0);
+	if (falloff <= 0.f) {
+		for (size_t i = 0; i < in.size(); i++) m->v[i] = in[i] ? 255 : 0;
+		return m;
+	}
+	// two-pass chamfer distance to the nearest outside texel
+	const float INF = 1e9f, D = 1.4142f;
+	std::vector<float> d((size_t)W * H);
+	for (size_t i = 0; i < d.size(); i++) d[i] = in[i] ? INF : 0.f;
+	auto at = [&](int i, int j) -> float { return (i < 0 || j < 0 || i >= W || j >= H) ? 0.f : d[(size_t)j * W + i]; };
+	for (int j = 0; j < H; j++)
+		for (int i = 0; i < W; i++) {
+			float &c = d[(size_t)j * W + i];
+			if (c == 0.f) continue;
+			c = std::min({ c, at(i - 1, j) + 1.f, at(i, j - 1) + 1.f, at(i - 1, j - 1) + D, at(i + 1, j - 1) + D });
+		}
+	for (int j = H - 1; j >= 0; j--)
+		for (int i = W - 1; i >= 0; i--) {
+			float &c = d[(size_t)j * W + i];
+			if (c == 0.f) continue;
+			c = std::min({ c, at(i + 1, j) + 1.f, at(i, j + 1) + 1.f, at(i + 1, j + 1) + D, at(i - 1, j + 1) + D });
+		}
+	for (size_t i = 0; i < d.size(); i++) {
+		if (!in[i]) continue;
+		float dist = std::max(0.f, (d[i] - 0.5f) * m->res);
+		m->v[i] = (uint8_t)std::lround(smoothstep(0.f, falloff, dist) * 255.f);
+	}
+	return m;
+}
+
+// ---------------------------------------------------------------- layer params
+struct AvoidRule {
+	int layer = -1; // index into LayerSet::layers (must be higher priority = lower index)
+	// Overlap offset in metres, added to the two footprint radii. > 0 keeps a gap, 0 = just don't overlap,
+	// < 0 lets the footprints overlap by that much (the summed distance never drops below 0).
+	float distance = 0.f;
+};
+
+struct LayerParams {
+	std::string name;
+	std::vector<int> mesh_ids; // owned Terrain3D mesh asset ids (variants)
+	uint64_t seed = 0;
+
+	float density = 0.05f; // candidates per m^2 (one per jittered grid cell)
+	float min_spacing = 0.f; // same-layer blue-noise spacing; 0 = off
+	float footprint = 0.5f; // radius used for overlap rules (before scale)
+
+	float scale_min = 0.8f, scale_max = 1.2f;
+	float y_scale_variation = 0.f; // extra random stretch on Y, 0..1
+	float yaw_random = 1.f; // 0..1 of full circle
+	float tilt_max = 0.f; // radians of random tilt
+	float align_to_normal = 0.f; // 0..1
+	float sink = 0.f; // metres into the ground (scaled)
+	float color_variation = 0.f; // darkening 0..1
+
+	float slope_min = 0.f, slope_max = 90.f; // degrees
+	float height_min = -1e9f, height_max = 1e9f;
+	std::vector<int> allowed_tex; // empty = any
+	std::vector<int> forbidden_tex;
+	float tex_min_weight = 0.5f;
+
+	bool noise_enabled = false;
+	float noise_freq = 0.02f, noise_threshold = 0.5f, noise_softness = 0.1f;
+	int noise_octaves = 3;
+
+	std::vector<AvoidRule> avoid;
+	bool use_raster = false; // dense layers: O(1) exclusion lookups
+	float raster_res = 0.5f; // metres per texel
+
+	// derived
+	float max_radius() const { return footprint * scale_max; }
+};
+
+struct Instance {
+	float ox, oy, oz; // output origin (world, after sink)
+	float gx, gz; // ground position used for overlap tests
+	float b[9]; // basis columns: x(3) y(3) z(3), includes scale
+	float color; // brightness multiplier
+	int mesh_slot; // index into layer.mesh_ids
+	float r; // scaled footprint radius
+	float rank; // blue-noise rank
+};
+
+struct CellResult {
+	int cx = 0, cz = 0;
+	std::vector<std::vector<Instance>> per_layer; // [layer] -> instances emitted by this cell
+};
+
+struct Scene {
+	std::vector<LayerParams> layers; // sorted: index 0 = highest priority
+	const TerrainView *terrain = nullptr; // not owned
+	std::shared_ptr<const Mask> region; // optional: only scatter inside (null = everywhere)
+	std::vector<std::shared_ptr<const Mask>> holes; // optional: never scatter inside
+	float cell_size() const { return 32.f * terrain->vertex_spacing; }
+};
+
+// ---------------------------------------------------------------- generator
+class CellGenerator {
+public:
+	explicit CellGenerator(const Scene &p_scene) :
+			scene(p_scene) {}
+
+	// All instances emitted by cell (cx, cz) for every layer.
+	CellResult generate(int cx, int cz) {
+		CellResult res;
+		res.cx = cx;
+		res.cz = cz;
+		res.per_layer.resize(scene.layers.size());
+		if (scene.region) {
+			const float cs = scene.cell_size();
+			if (!scene.region->intersects(cx * cs, cz * cs, (cx + 1) * cs, (cz + 1) * cs)) return res; // untouched cell
+		}
+		for (size_t i = 0; i < scene.layers.size(); i++) {
+			res.per_layer[i] = placed((int)i, cx, cz); // copy out of memo
+		}
+		return res;
+	}
+
+private:
+	const Scene &scene;
+	TerrainView::Cursor cursor;
+	std::map<std::tuple<int, int, int>, std::vector<Instance>> memo;
+
+	struct Cand {
+		float x, z;
+		uint64_t h;
+		float rank;
+		TerrainSample ts;
+	};
+
+	// Candidates of a layer in [x0,x1) x [z0,z1) from the global jittered grid.
+	template <typename F>
+	void for_each_candidate(const LayerParams &L, float x0, float z0, float x1, float z1, F &&fn) {
+		float step = 1.f / std::sqrt(std::max(L.density, 1e-6f));
+		long long i0 = (long long)std::floor(x0 / step), i1 = (long long)std::floor(x1 / step);
+		long long j0 = (long long)std::floor(z0 / step), j1 = (long long)std::floor(z1 / step);
+		for (long long j = j0; j <= j1; j++) {
+			for (long long i = i0; i <= i1; i++) {
+				uint64_t h = hash_i(L.seed, i, j);
+				float x = (float(i) + u01(h, 0)) * step;
+				float z = (float(j) + u01(h, 1)) * step;
+				if (x < x0 || x >= x1 || z < z0 || z >= z1) continue;
+				fn(x, z, h);
+			}
+		}
+	}
+
+	bool terrain_ok(const LayerParams &L, float x, float z, uint64_t h, TerrainSample &ts) {
+		// volume mask first: cheap O(1), rejects most points outside the shape
+		float f = 1.f;
+		if (scene.region) {
+			f = scene.region->sample(x, z);
+			if (f <= 0.f) return false;
+		}
+		for (const auto &hm : scene.holes) {
+			f *= 1.f - hm->sample(x, z);
+			if (f <= 0.f) return false;
+		}
+		if (f < 1.f && u01(h, 11) >= f) return false; // soft edge: thin out density
+		if (!sample_terrain(*scene.terrain, x, z, ts, cursor)) return false;
+		if (ts.y < L.height_min || ts.y > L.height_max) return false;
+		float slope = std::acos(std::min(1.f, std::max(-1.f, ts.ny))) * (180.f / 3.14159265f);
+		if (slope < L.slope_min || slope > L.slope_max) return false;
+		if (!L.allowed_tex.empty() || !L.forbidden_tex.empty()) {
+			float wb = ts.base == ts.overlay ? 1.f : 1.f - ts.blend;
+			float wo = ts.base == ts.overlay ? 0.f : ts.blend;
+			auto weight = [&](int id) { return (ts.base == id ? wb : 0.f) + (ts.overlay == id ? wo : 0.f); };
+			for (int id : L.forbidden_tex)
+				if (weight(id) >= L.tex_min_weight * 0.5f) return false; // forbidden is stricter
+			if (!L.allowed_tex.empty()) {
+				bool ok = false;
+				for (int id : L.allowed_tex)
+					if (weight(id) >= L.tex_min_weight) { ok = true; break; }
+				if (!ok) return false;
+			}
+		}
+		if (L.noise_enabled) {
+			float n = fbm(L.seed ^ 0x6A09E667ull, x * L.noise_freq, z * L.noise_freq, L.noise_octaves);
+			float m = smoothstep(L.noise_threshold - L.noise_softness, L.noise_threshold + L.noise_softness, n);
+			if (u01(h, 2) >= m) return false;
+		}
+		return true;
+	}
+
+	// Instances of layer li emitted by cell (cx,cz). Memoised; recursion only goes to higher-priority layers.
+	const std::vector<Instance> &placed(int li, int cx, int cz) {
+		auto key = std::make_tuple(li, cx, cz);
+		auto it = memo.find(key);
+		if (it != memo.end()) return it->second;
+
+		const LayerParams &L = scene.layers[li];
+		const float cs = scene.cell_size();
+		const float x0 = cx * cs, z0 = cz * cs, x1 = x0 + cs, z1 = z0 + cs;
+
+		// 1) own candidates (+ neighbours within min_spacing for blue-noise ranking)
+		std::vector<Cand> own;
+		for_each_candidate(L, x0, z0, x1, z1, [&](float x, float z, uint64_t h) {
+			Cand c{ x, z, h, u01(h, 3), {} };
+			if (terrain_ok(L, x, z, h, c.ts)) own.push_back(c);
+		});
+
+		if (L.min_spacing > 0.f && !own.empty()) {
+			std::vector<Cand> near_;
+			const float m = L.min_spacing;
+			for_each_candidate(L, x0 - m, z0 - m, x1 + m, z1 + m, [&](float x, float z, uint64_t h) {
+				Cand c{ x, z, h, u01(h, 3), {} };
+				if (terrain_ok(L, x, z, h, c.ts)) near_.push_back(c);
+			});
+			const float m2 = m * m;
+			std::vector<Cand> kept;
+			for (const Cand &p : own) {
+				bool ok = true;
+				for (const Cand &q : near_) {
+					if (q.h == p.h) continue;
+					float dx = q.x - p.x, dz = q.z - p.z;
+					if (dx * dx + dz * dz < m2 && q.rank < p.rank) { ok = false; break; }
+				}
+				if (ok) kept.push_back(p);
+			}
+			own.swap(kept);
+		}
+
+		// 2) overlap rules against higher-priority layers
+		std::vector<Cand> accepted;
+		if (L.avoid.empty()) {
+			accepted.swap(own);
+		} else if (L.use_raster) {
+			accepted = filter_raster(L, own, x0, z0, x1, z1);
+		} else {
+			accepted = filter_exact(L, own, x0, z0, x1, z1);
+		}
+
+		// 3) finalize transforms
+		std::vector<Instance> out;
+		out.reserve(accepted.size());
+		for (const Cand &c : accepted) out.push_back(finalize(L, c));
+		return memo.emplace(key, std::move(out)).first->second;
+	}
+
+	// Collect obstacle instances of layer `ol` whose influence can reach the rect.
+	void obstacles_near(int ol, float x0, float z0, float x1, float z1, float reach, std::vector<const Instance *> &out) {
+		const float cs = scene.cell_size();
+		int ca = (int)std::floor((x0 - reach) / cs), cb = (int)std::floor((x1 + reach) / cs);
+		int da = (int)std::floor((z0 - reach) / cs), db = (int)std::floor((z1 + reach) / cs);
+		for (int dz = da; dz <= db; dz++)
+			for (int dx = ca; dx <= cb; dx++) {
+				const std::vector<Instance> &v = placed(ol, dx, dz);
+				for (const Instance &o : v) out.push_back(&o);
+			}
+	}
+
+	std::vector<Cand> filter_exact(const LayerParams &L, const std::vector<Cand> &in, float x0, float z0, float x1, float z1) {
+		std::vector<const Instance *> obs;
+		std::vector<std::pair<const Instance *, float>> list; // obstacle, extra distance
+		for (const AvoidRule &a : L.avoid) {
+			if (a.layer < 0 || a.layer >= (int)scene.layers.size()) continue;
+			float r = std::max(0.f, scene.layers[a.layer].max_radius() + a.distance + L.max_radius());
+			std::vector<const Instance *> tmp;
+			obstacles_near(a.layer, x0, z0, x1, z1, r, tmp);
+			for (auto *o : tmp) list.push_back({ o, a.distance });
+		}
+		std::vector<Cand> out;
+		for (const Cand &c : in) {
+			float rp = L.footprint * lerp_scale(L, c.h);
+			bool ok = true;
+			for (auto &pr : list) {
+				const Instance &o = *pr.first;
+				float dx = o.gx - c.x, dz = o.gz - c.z;
+				float rr = o.r + pr.second + rp;
+				if (rr <= 0.f) continue; // negative offset larger than both footprints: nothing can collide
+				if (dx * dx + dz * dz < rr * rr) { ok = false; break; }
+			}
+			if (ok) out.push_back(c);
+		}
+		return out;
+	}
+
+	std::vector<Cand> filter_raster(const LayerParams &L, const std::vector<Cand> &in, float x0, float z0, float x1, float z1) {
+		const float res = std::max(0.05f, L.raster_res);
+		const int n = (int)std::ceil((x1 - x0) / res);
+		std::vector<uint8_t> mask((size_t)n * n, 0);
+		for (const AvoidRule &a : L.avoid) {
+			if (a.layer < 0 || a.layer >= (int)scene.layers.size()) continue;
+			float reachMax = std::max(0.f, scene.layers[a.layer].max_radius() + a.distance + L.footprint);
+			std::vector<const Instance *> tmp;
+			obstacles_near(a.layer, x0, z0, x1, z1, reachMax, tmp);
+			for (const Instance *o : tmp) {
+				float R = o->r + a.distance + L.footprint;
+				if (R <= 0.f) continue; // negative offset larger than both footprints
+				int ia = std::max(0, (int)std::floor((o->gx - R - x0) / res));
+				int ib = std::min(n - 1, (int)std::floor((o->gx + R - x0) / res));
+				int ja = std::max(0, (int)std::floor((o->gz - R - z0) / res));
+				int jb = std::min(n - 1, (int)std::floor((o->gz + R - z0) / res));
+				float R2 = R * R;
+				for (int j = ja; j <= jb; j++) {
+					float tz = z0 + (j + 0.5f) * res - o->gz;
+					for (int i = ia; i <= ib; i++) {
+						float tx = x0 + (i + 0.5f) * res - o->gx;
+						if (tx * tx + tz * tz < R2) mask[(size_t)j * n + i] = 1;
+					}
+				}
+			}
+		}
+		std::vector<Cand> out;
+		out.reserve(in.size());
+		for (const Cand &c : in) {
+			int i = std::min(n - 1, std::max(0, (int)((c.x - x0) / res)));
+			int j = std::min(n - 1, std::max(0, (int)((c.z - z0) / res)));
+			if (!mask[(size_t)j * n + i]) out.push_back(c);
+		}
+		return out;
+	}
+
+	static float lerp_scale(const LayerParams &L, uint64_t h) { return L.scale_min + (L.scale_max - L.scale_min) * u01(h, 4); }
+
+	Instance finalize(const LayerParams &L, const Cand &c) {
+		Instance in{};
+		const float s = lerp_scale(L, c.h);
+		const float ys = s * (1.f + L.y_scale_variation * (u01(c.h, 5) * 2.f - 1.f));
+		// up vector: blend world-up with terrain normal, then random tilt
+		float ux = c.ts.nx * L.align_to_normal, uy = 1.f + (c.ts.ny - 1.f) * L.align_to_normal, uz = c.ts.nz * L.align_to_normal;
+		if (L.tilt_max > 0.f) {
+			float ta = L.tilt_max * u01(c.h, 6), td = 6.2831853f * u01(c.h, 7);
+			ux += std::sin(ta) * std::cos(td);
+			uz += std::sin(ta) * std::sin(td);
+		}
+		float ul = std::sqrt(ux * ux + uy * uy + uz * uz);
+		ux /= ul; uy /= ul; uz /= ul;
+		// right = normalize(cross(up, ref))
+		float rx, ry, rz;
+		if (std::fabs(uz) < 0.99f) { rx = uy; ry = -ux; rz = 0.f; /* up x (0,0,1) */ }
+		else { rx = 0.f; ry = uz; rz = -uy; /* up x (1,0,0) */ }
+		float rl = std::sqrt(rx * rx + ry * ry + rz * rz);
+		rx /= rl; ry /= rl; rz /= rl;
+		// forward = cross(right, up)
+		float fx = ry * uz - rz * uy, fy = rz * ux - rx * uz, fz = rx * uy - ry * ux;
+		// yaw around up
+		float yaw = 6.2831853f * L.yaw_random * u01(c.h, 8);
+		float cy = std::cos(yaw), sy = std::sin(yaw);
+		float r2x = rx * cy + fx * sy, r2y = ry * cy + fy * sy, r2z = rz * cy + fz * sy;
+		// z axis = x cross y = r2 cross up (right-handed, like Godot's Basis). The old code used up cross r2,
+		// which is the negated vector: the basis was mirrored (determinant < 0) and normals/winding came out flipped.
+		float f2x = r2y * uz - r2z * uy, f2y = r2z * ux - r2x * uz, f2z = r2x * uy - r2y * ux;
+		in.b[0] = r2x * s; in.b[1] = r2y * s; in.b[2] = r2z * s;
+		in.b[3] = ux * ys; in.b[4] = uy * ys; in.b[5] = uz * ys;
+		in.b[6] = f2x * s; in.b[7] = f2y * s; in.b[8] = f2z * s;
+		in.ox = c.x - ux * L.sink * s;
+		in.oy = c.ts.y - uy * L.sink * s;
+		in.oz = c.z - uz * L.sink * s;
+		in.r = L.footprint * s;
+		in.rank = c.rank;
+		in.color = 1.f - L.color_variation * u01(c.h, 9);
+		in.mesh_slot = L.mesh_ids.empty() ? 0 : (int)(u01(c.h, 10) * L.mesh_ids.size()) % (int)L.mesh_ids.size();
+		in.gx = c.x;
+		in.gz = c.z;
+		return in;
+	}
+};
+
+} // namespace sc

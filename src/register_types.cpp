@@ -1,0 +1,47 @@
+#include "register_types.h"
+
+#include <gdextension_interface.h>
+#include <godot_cpp/core/defs.hpp>
+#include <godot_cpp/godot.hpp>
+
+#include <godot_cpp/classes/editor_plugin_registration.hpp>
+
+#include "scatter_editor_plugin.h"
+#include "scatter_resources.h"
+#include "scatter_volume.h"
+#include "terrain_scatter.h"
+
+using namespace godot;
+
+void initialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
+	if (p_level == MODULE_INITIALIZATION_LEVEL_EDITOR) {
+		// Phase 0: editor-only classes. This level is only reached inside the editor, never in a game or export.
+		GDREGISTER_INTERNAL_CLASS(ScatterEditorPlugin);
+		EditorPlugins::add_by_type<ScatterEditorPlugin>();
+		return;
+	}
+	if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) return;
+	GDREGISTER_CLASS(ScatterAvoidRule);
+	GDREGISTER_CLASS(ScatterLayer);
+	GDREGISTER_CLASS(ScatterProfile);
+	GDREGISTER_CLASS(ScatterVolume);
+	GDREGISTER_CLASS(TerrainScatter);
+}
+
+void uninitialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
+	if (p_level == MODULE_INITIALIZATION_LEVEL_EDITOR) {
+		EditorPlugins::remove_by_type<ScatterEditorPlugin>();
+		return;
+	}
+	if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) return;
+}
+
+extern "C" {
+GDExtensionBool GDE_EXPORT terrain3d_scatter_init(GDExtensionInterfaceGetProcAddress p_get_proc_address, const GDExtensionClassLibraryPtr p_library, GDExtensionInitialization *r_initialization) {
+	GDExtensionBinding::InitObject init_obj(p_get_proc_address, p_library, r_initialization);
+	init_obj.register_initializer(initialize_terrain3d_scatter_module);
+	init_obj.register_terminator(uninitialize_terrain3d_scatter_module);
+	init_obj.set_minimum_library_initialization_level(MODULE_INITIALIZATION_LEVEL_SCENE);
+	return init_obj.init();
+}
+}

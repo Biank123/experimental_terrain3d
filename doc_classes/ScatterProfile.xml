@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ScatterProfile" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		A set of scatter layers with a shared random seed.
+	</brief_description>
+	<description>
+		Assign to [member TerrainScatter.profile] or [member ScatterVolume.profile]. Editing any value in the profile, its layers or their avoid rules re-scatters automatically.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="global_seed" type="int" setter="set_global_seed" getter="get_global_seed" default="1337">
+			Change this to get a different random arrangement. The same seed always gives the same result.
+		</member>
+		<member name="layers" type="Array" setter="set_layers" getter="get_layers" default="[]">
+			The kinds of objects to scatter ([ScatterLayer]). Layers with a higher [member ScatterLayer.priority] are placed first.
+		</member>
+	</members>
+</class>

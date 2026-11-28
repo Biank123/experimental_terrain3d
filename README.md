@@ -1,0 +1,123 @@
+# Terrain3D Scatter
+
+Fast procedural scattering for Terrain3D (built and checked against Godot 4.7.2 and Terrain3D v1.1.0), written in C++ (GDExtension).
+Reads Terrain3D's height/control maps directly (no raycasts), generates per 32 m cell on worker threads,
+and writes into Terrain3D's own instancer storage, so results are culled, LOD'd and saved with the terrain.
+
+## Build
+```
+git clone --depth 1 https://github.com/godotengine/godot-cpp.git
+# pick ONE platform: linux, windows or macos
+scons platform=linux target=template_debug   api_version=4.7
+scons platform=linux target=template_release api_version=4.7
+```
+Copy `project/addons/terrain3d_scatter` into your project's `addons/` (next to `terrain_3d`).
+
+## Use
+0. **Quick start (B1):** add a `TerrainScatter` node to a scene that contains a Terrain3D. It sets itself up: `terrain_path` points at the first Terrain3D, a starter profile (one layer, first mesh asset of the terrain) is assigned, and a 10 m circle `ScatterVolume` is added on the terrain (at the node's origin if that is over the terrain, otherwise in the middle of the first region). It happens once, as one undoable action (Ctrl+Z). Only freshly added nodes are set up; scenes you open are never changed. If the terrain has no mesh assets yet, add one in the Terrain3D asset dock and put its id into the starter layer's `mesh_ids`. **Reset to defaults:** tick `reset_to_defaults_now` to re-detect the terrain, replace the profile with the starter profile and reset the node's settings (volumes are kept; undoable).
+1. Add a `TerrainScatter` node, set `terrain_path` to your Terrain3D node (done for you when the node is new).
+2. Create a `ScatterProfile` with `ScatterLayer`s (see `example_setup.gd`).
+   `mesh_ids` are Terrain3D mesh asset slots. **Mesh IDs used by a layer are owned by the scatter**: their cells
+   are rewritten on every scatter, so don't hand-paint those IDs.
+3. Tick `scatter_all_now`. With `auto_update` on, the scatter now updates live: editing any profile, layer or avoid-rule
+   value (on the node's profile or on a volume's own profile) re-scatters everything under the volumes within about
+   150 ms, and sculpting/painting terrain re-scatters only nearby cells.
+4. Save the terrain (Terrain3D data). Scatter results are stored in region data; the game needs no scatter node
+   unless you want runtime generation (`scatter_on_ready`).
+
+## Volumes (limit where it scatters)
+Add `ScatterVolume` nodes as **children of the TerrainScatter node** (recommended). A volume placed anywhere else in the scene also works: it is used by the first TerrainScatter in the scene, and shows a warning icon telling you so. A volume with no TerrainScatter in the scene shows a warning icon and does nothing. It is a `Path3D`, so you edit the closed outline
+with Godot's normal curve gizmo (shape is always treated as closed, in world XZ).
+- No volumes: **nothing is scattered** (a warning is printed). To scatter the whole terrain on purpose, tick `whole_terrain_without_volumes` on the TerrainScatter node.
+- Positive volumes: scatter only inside the shape. Each can carry its own `profile`; empty = the node's profile.
+  `edge_falloff` (metres) thins density toward the border so patches don't end in a hard line.
+- `negative` volumes cut holes (only used together with a positive volume, or with `whole_terrain_without_volumes`) (clearings, paths, buildings). Hard edge.
+- Cells outside every volume are skipped entirely, so cost follows the volume's area, not the terrain's.
+- Moving, reshaping or toggling a volume re-scatters its old and new footprint only (debounced).
+- Several volumes overlapping the same cell are merged before writing, so they can share mesh IDs.
+- Limits: overlap `avoid` rules work within one volume's profile, not across different volumes. Deleting a volume
+  node in the editor clears its footprint (see below); at runtime, or after reloading the editor, use `clear_area()` / `clear_all()`.
+
+## Rules
+- Higher `priority` is placed first. A layer may `avoid` only higher-priority layers (ScatterAvoidRule: layer_name + distance).
+- Dense layers (grass): enable `use_exclusion_raster`.
+
+## Keeping objects apart (avoid rules, B5a)
+Example: no grass inside big rocks.
+1. Give the rock layer a **higher `priority`** than the grass layer (big things first).
+2. Make the rock layer's footprint match the rock: set `footprint_radius` (about half the rock's width) or tick **`footprint_from_mesh`** to read it from the mesh's bounding box (the widest of its `mesh_ids`; `footprint_radius` is then ignored).
+3. On the grass layer, add an entry to `avoid`. In the new rule, pick the rock layer from the **`layer_name` dropdown** (it lists only layers the grass may avoid, and follows renames and priority changes; you can still type a name).
+4. Set the rule's **`distance`**, the overlap offset in metres: `0` = footprints just don't overlap, above 0 keeps an extra gap, **below 0 lets the grass overlap the rock's edge by that much** (a far negative value switches the rule off). Footprints scale with each instance, so a 2x rock keeps 2x the clearance.
+5. For dense layers like grass, turn on `use_exclusion_raster` (fast lookups; slightly less exact at edges, `raster_resolution` trades speed for precision).
+The rules only see what the scatter places in the same profile; objects you painted by hand with the Terrain3D tool are not avoided.
+
+Without the dropdown (a rule inside a layer that is not in any profile yet) `layer_name` is a plain text box.
+- Per-layer filters: slope, height, texture id + weight, noise mask. Transform: scale, yaw, tilt, align to normal, sink, color variation.
+
+## Layout
+- `doc_classes/*.xml`: inspector tooltips and help pages.
+- `src/core/scatter_core.h`: engine-independent generator (tested by `tests/core_test.cpp`).
+- `src/core/scatter_record.h`: engine-independent record of what the scatter wrote (B6, also tested).
+- `src/terrain_scatter.*`: node, snapshotting, threading, Terrain3D write-back.
+- `src/scatter_editor_plugin.*`: editor-only plugin (toolbar, selection tracking, undo/redo access), registered at the editor init level.
+- `src/scatter_resources.*`: ScatterProfile / ScatterLayer / ScatterAvoidRule.
+
+## Editor plugin (Phase 0)
+The extension now registers an editor plugin by itself when it loads inside the editor. Nothing to enable in Project Settings > Plugins, and it is never loaded in a running game or export.
+Select a `TerrainScatter` (or a `ScatterVolume`, which controls the TerrainScatter that uses it) and a small toolbar appears in the 3D editor menu bar: **Pause updates** (same as the `pause_updates` property, kept in sync), **Scatter all**, and a status text (`Paused`, `Scattering...`, `Preview shown, full density pending`, `Done: N instances in X ms`). While a run is going the toolbar also shows a progress bar and a **Cancel** button, and the status reads `Scattering 412 / 1,024 cells`. Cancel stops queued and running work; cells already written stay (the terrain can be left partly scattered, use **Scatter all** to finish). Scripts can use `get_progress_done_cells()`, `get_progress_total_cells()`, `cancel_run()` and the `scatter_cancelled` signal. The orange gizmo icon from the plan is not built yet.
+`ScatterVolume` is still a `Path3D` (Godot's normal curve gizmo), so scenes saved with earlier builds keep working.
+
+## Warnings
+`TerrainScatter` and `ScatterVolume` show a yellow warning icon in the scene tree (hover it for the text) when: `terrain_path` is not a Terrain3D node, there is no volume (and `whole_terrain_without_volumes` is off), only negative or disabled volumes exist, no profile is assigned, a volume has fewer than 3 curve points, a volume is not a child of a TerrainScatter, or a volume has no TerrainScatter at all. The icons refresh about once per second. This is not the live status line from the plan (A2).
+
+## Tooltips and units
+Hover any property in the inspector for a short explanation (compiled in from `doc_classes/*.xml`, also shown in the built-in help).
+Length, angle, density and time properties show unit suffixes (`m`, `deg`, `/m2`, `s`, `ms`). `scons` regenerates `src/gen/doc_data.gen.cpp` from the XML files; edit the XML, not the generated file.
+
+## Deleting the node removes its scatter (B5a)
+Deleting a `TerrainScatter` in the editor now removes what it scattered (property `clear_on_delete`, on by default): every mesh ID its layers own, the IDs of its volumes' profiles, IDs of volumes removed earlier, and every ID in its scatter record are cleared from the terrain, hand-painted instances of those IDs included (the same ownership rule as Clear all). **Ctrl+Z** brings the node back and scatters again.
+Nothing is cleared when you move or re-parent the node, switch scenes, close the scene or quit the editor. Nodes freed straight away by a script (`free()` / `queue_free()`) are not cleaned: call `clear_all()` first. A running game never clears. Save the terrain data afterwards. Turn `clear_on_delete` off to keep the instances.
+
+## Leftover clearing
+- A volume that becomes invalid (fewer than 3 points) or is disabled has its old footprint cleared instead of being left behind.
+- A batch with no valid volume now writes empty cells for every mesh id the node owns, instead of being dropped.
+- Deleting a volume in the editor clears its footprint, including mesh ids only its own profile used. Undoing the delete scatters it again (within about a second).
+- Live cleanup of a deleted volume works for the current editor session. Across editor restarts, **Scatter all** clears leftovers using the scatter record (see Safety, B6): cells the scatter wrote earlier that no volume covers any more.
+
+## Live updates and debugging
+- Settings edits are throttled (not debounced), so dragging a slider keeps updating instead of waiting for you to let go.
+- `redraw_after_scatter` (on by default, editor only) forces one viewport redraw when a run finishes, in case the
+  editor 3D view does not redraw by itself. Turn it off if you see hitching.
+- **Pause (B3):** `pause_updates` holds all automatic re-scattering. Edits are remembered and flushed once, at full density, when you turn it off. Work already queued still finishes; `scatter_all_now` still works. The node shows a warning icon while paused.
+- **Low-density preview (B3):** while you drag a slider or a volume handle (changes less than ~0.35 s apart, at least 3 in a row), cells are generated at `preview_density` (default 0.25 of the normal density). When changes stop for `preview_settle_seconds` (default 0.6 s) the previewed cells are redone at full density. Turn it off with `preview_while_dragging`. Preview placement is not a thinned copy of the final result (the candidate grid changes with density), so objects will move slightly when the full pass lands. Terrain sculpting and painting are not previewed.
+- `is_preview_active()` tells a script whether a full-density pass is still pending.
+- `debug_log` prints every auto-update trigger (reason, volumes, dirty cells) and every finished run.
+- Changing a layer's `mesh_ids` does not clear the instances of the old mesh id (it is no longer owned). Use `clear_all_now` first.
+
+## Transform handedness (F1, flipped normals fix)
+Scattered objects used to show flipped normals (inside-out shading, back faces visible, lighting wrong). Cause: the generator built a mirrored transform basis (z axis = up x right instead of right x up, determinant -1), and a mirrored basis reverses triangle winding. Every instance is now written with a proper right-handed, orthonormal-direction basis (x = right, y = up, z = right x up), scale still applied per axis (always positive).
+- **Instances that are already scattered keep the old mirrored transforms**, because they are stored in the terrain's region data. After updating, run `scatter_all_now` (or any edit with `auto_update` on) once to rewrite them. Positions, spacing and variation do not change, only the mirroring.
+- `tests/core_test.cpp` now checks that every generated basis has a positive determinant and orthogonal axes, over combinations of `align_to_normal`, `tilt_max` and `yaw_random`.
+
+## Safety (B6): undo, hand-painted instances, scatter record
+**Undo (editor only).** Scatter all, Cancel and Clear all are each one Ctrl+Z step ("Scatter all", "Scatter all (cancelled)", "Clear all"). Before a run changes a cell, the old contents are kept; undo puts them back, redo writes the new ones again. Live updates (auto update, dragging, sculpting) are not recorded: undo the setting you changed instead, and the live update follows. Memory is limited by `undo_memory_mb` (default 256, 0 = off; the size is an estimate). A run too big for the limit still runs but cannot be undone, and says so. Only the last 16 steps (and as many as fit the limit) are kept. Undo restores the scatter's cells; it does not know about changes you made by hand in between.
+
+**Hand-painted instances.** The mesh ids used by layers are owned by the scatter. The scatter now remembers how many instances it wrote into each 32 m cell of each owned mesh id (the *record*). A cell whose contents the record does not explain (you painted into it, erased from it, or there is no record yet) is treated as hand-painted:
+- **Scatter all** shows a dialog ("Scatter all would overwrite N cell(s) with M instance(s)...") and queues nothing until you press Overwrite. In a script, `scatter_all()` in the editor shows the same dialog (and returns); call `scatter_all_overwriting()` to skip the question.
+- **Live updates** (auto update, dragging, sculpting, volume edits) never overwrite such cells. They are skipped, a warning says how many, and the toolbar status reads "Done, N cell(s) skipped...". Press Scatter all and confirm to take them over.
+- **Clear all** removes every instance of owned mesh ids, hand-painted ones included (undoable).
+- **After updating from an older build** there is no record yet, so everything already scattered counts as hand-painted: press Scatter all once and confirm. The record exists from then on.
+- At runtime (running game, exports) none of this applies: no record, no dialog, no undo.
+
+**The record file.** Plain text next to the terrain data, in the Terrain3D data directory: `scatter_record_<node name>.txt`, one line per cell (`mesh_id region_x region_y cell_x cell_y count`). Keep it with the terrain data (commit it with the other terrain files). Renaming the node starts a new record (one confirmation). If the terrain data has no directory yet, the record is kept for the editor session only (a warning says so). It is saved after each finished run, not after every low-density preview. If you restore older terrain data without the matching record, expect one confirmation.
+
+**Leftovers across restarts.** With a record, Scatter all also clears cells the scatter wrote earlier that no volume covers any more, such as the footprint of a volume you deleted last week. If there is no valid volume at all, nothing is cleared this way (use Clear all).
+
+## Known limits (v1)
+- Hard overlap rules only (no soft density falloff yet). No chunk/streaming backend yet (baked path only).
+- Writes through Terrain3D's Variant-based instance storage; very dense cells cost main-thread time (budgeted per frame by `apply_budget_ms`).
+- Assumes the Terrain3D node sits at the world origin.
+
+## Shape
+A new volume starts as a smooth closed circle (10 m) with its points placed on the terrain surface. Set `shape_radius` and tick `reset_shape_now` to rebuild it (also draped). Drag the point handles to move them and the tangent handles to bend the curve.
+Tick `drape_now` to put all current points back on the terrain surface (keeps X/Z, adds 0.15 m lift), for example after sculpting or for volumes made before this feature. It does not follow the terrain by itself, and it does not re-scatter, because the outline in X/Z does not change. The node must stay upright (no tilt) for draping; the node's own height does not matter for scattering.

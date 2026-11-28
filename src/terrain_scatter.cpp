@@ -1,0 +1,1698 @@
+#include "terrain_scatter.h"
+
+#include "scatter_volume.h"
+#include "scatter_editor_plugin.h"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <string>
+
+#include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/file_access.hpp>
+#include <godot_cpp/classes/mesh.hpp>
+#include <godot_cpp/classes/rendering_server.hpp>
+#include <godot_cpp/classes/editor_undo_redo_manager.hpp>
+#include <godot_cpp/classes/scene_tree.hpp>
+#include <godot_cpp/classes/undo_redo.hpp>
+#include <godot_cpp/classes/time.hpp>
+#include <godot_cpp/classes/worker_thread_pool.hpp>
+#include <godot_cpp/core/class_db.hpp>
+#include <godot_cpp/variant/callable_method_pointer.hpp>
+#include <godot_cpp/variant/color.hpp>
+#include <godot_cpp/variant/dictionary.hpp>
+#include <godot_cpp/variant/packed_color_array.hpp>
+#include <godot_cpp/variant/transform3d.hpp>
+#include <godot_cpp/variant/typed_array.hpp>
+#include <godot_cpp/variant/utility_functions.hpp>
+
+using namespace godot;
+
+static constexpr int T3D_CELL = 32; // Terrain3DInstancer::CELL_SIZE (pixels)
+static constexpr float SETTINGS_THROTTLE_SEC = 0.15f; // max wait between a settings change and the re-scatter starting
+static constexpr uint64_t DRAG_WINDOW_USEC = 350000; // B3: changes closer together than this count as one continuous drag
+static constexpr int64_t UNDO_BYTES_PER_INSTANCE = 96; // B6: rough size of one stored instance (boxed Transform3D in a Variant array + colour)
+static constexpr size_t UNDO_MAX_SNAPSHOTS = 16;
+static constexpr int DRAG_MIN_STREAK = 3; // B3: this many such changes in a row = dragging (a single edit is never a preview)
+
+static void begin_run_if_idle(bool idle, uint64_t &start, int64_t &count) {
+	if (idle) {
+		start = Time::get_singleton()->get_ticks_usec();
+		count = 0;
+	}
+}
+
+static void collect_owned_ids(const Ref<ScatterProfile> &p_profile, std::vector<int> &r_ids) {
+	if (p_profile.is_null()) return;
+	Array ls = p_profile->get_layers();
+	for (int i = 0; i < ls.size(); i++) {
+		Ref<ScatterLayer> l = ls[i];
+		if (l.is_null()) continue;
+		PackedInt32Array a = l->get_mesh_ids();
+		for (int k = 0; k < a.size(); k++) r_ids.push_back(a[k]);
+	}
+}
+
+// B5a: footprint radius from a Terrain3D mesh asset: half the widest horizontal extent of its mesh (bounding box, seen from
+// the mesh origin so an off-centre mesh still gets covered). Returns -1 when the asset has no usable mesh, then the layer's
+// footprint_radius is used. Terrain3DMeshAsset.get_mesh takes an optional LOD; the call is made to fit whatever signature the
+// installed Terrain3D version has.
+static float mesh_footprint_radius(const Ref<Resource> &p_asset) {
+	if (p_asset.is_null() || !p_asset->has_method("get_mesh")) return -1.f;
+	int needed = 0;
+	TypedArray<Dictionary> methods = p_asset->get_method_list();
+	for (int i = 0; i < methods.size(); i++) {
+		Dictionary m = methods[i];
+		if (String(m["name"]) != "get_mesh") continue;
+		Array args = m["args"];
+		Array defs = m["default_args"];
+		needed = (int)args.size() - (int)defs.size();
+		break;
+	}
+	Variant mv;
+	if (needed <= 0) mv = p_asset->call("get_mesh");
+	else if (needed == 1) mv = p_asset->call("get_mesh", 0);
+	else return -1.f;
+	Ref<Mesh> mesh = mv;
+	if (mesh.is_null()) return -1.f;
+	const AABB b = mesh->get_aabb();
+	if (b.size.x <= 0.f && b.size.z <= 0.f) return -1.f;
+	const float ex = std::max(Math::abs(b.position.x), Math::abs(b.position.x + b.size.x));
+	const float ez = std::max(Math::abs(b.position.z), Math::abs(b.position.z + b.size.z));
+	return std::max(ex, ez);
+}
+
+// ------------------------------------------------------------------ terrain access
+Object *TerrainScatter::get_terrain() const {
+	if (!is_inside_tree()) return exit_cleanup_terrain; // B5a: null except while the delete cleanup runs
+	Node *n = get_node_or_null(terrain_path);
+	if (!n || !n->is_class("Terrain3D")) return nullptr;
+	return n;
+}
+
+Object *TerrainScatter::get_data(Object *p_terrain) const {
+	if (!p_terrain) return nullptr;
+	Variant v = p_terrain->call("get_data");
+	Object *d = v;
+	return d;
+}
+
+float TerrainScatter::get_terrain_height(const Vector3 &p_global) const {
+	Object *d = get_data(get_terrain());
+	if (!d) return NAN;
+	Variant v = d->call("get_height", p_global);
+	if (v.get_type() != Variant::FLOAT) return NAN;
+	return (float)(double)v;
+}
+
+void TerrainScatter::connect_terrain() {
+	Object *t = get_terrain();
+	Object *d = get_data(t);
+	if (!d) return;
+	if (d->get_instance_id() == connected_data_id) return;
+	connected_data_id = d->get_instance_id();
+	d->connect("maps_edited", callable_mp(this, &TerrainScatter::on_maps_edited));
+}
+
+void TerrainScatter::_ready() {
+	add_to_group(sc_groups::nodes); // volumes elsewhere in the scene find us through this group
+	set_process(true);
+	connect_terrain();
+	connect_volumes();
+	resync_watchers();
+	track_volumes();
+	volumes_initialized = true;
+	refresh_all_warnings();
+	if (scatter_on_ready && !Engine::get_singleton()->is_editor_hint()) {
+		call_deferred("scatter_all");
+	}
+	// B1: a node the user just added has no owner yet when _ready runs (the editor sets it right after add_child);
+	// a node loaded from a scene file always has one. Only a fresh node gets set up automatically.
+	if (Engine::get_singleton()->is_editor_hint() && get_owner() == nullptr && get_parent() != nullptr && get_tree()) {
+		Node *root = get_tree()->get_edited_scene_root();
+		if (root && root != this && root->is_ancestor_of(this)) call_deferred("apply_setup", false);
+	}
+}
+
+// ------------------------------------------------------------------ B1: auto-setup
+Node *TerrainScatter::find_terrain_node() const {
+	if (!is_inside_tree() || !get_tree()) return nullptr;
+	Node *root = get_tree()->get_edited_scene_root();
+	if (!root) return nullptr;
+	if (root->is_class("Terrain3D")) return root;
+	TypedArray<Node> found = root->find_children("*", "Terrain3D", true, false);
+	if (found.is_empty()) return nullptr;
+	Object *o = found[0]; // first in tree order
+	return Object::cast_to<Node>(o);
+}
+
+// One layer using the first mesh asset the terrain has, at a moderate density, so something visible appears right away.
+Ref<ScatterProfile> TerrainScatter::make_starter_profile(Object *p_terrain) const {
+	int mesh_id = -1;
+	if (p_terrain) {
+		Variant av = p_terrain->call("get_assets");
+		Object *assets = av;
+		if (assets) {
+			const int count = assets->has_method("get_mesh_count") ? (int)(int64_t)assets->call("get_mesh_count") : 16;
+			for (int i = 0; i < count; i++) {
+				Ref<Resource> ma = assets->call("get_mesh_asset", i);
+				if (ma.is_valid()) {
+					mesh_id = i;
+					break;
+				}
+			}
+		}
+	}
+	Ref<ScatterLayer> layer;
+	layer.instantiate();
+	layer->set_layer_name("starter");
+	if (mesh_id >= 0) {
+		PackedInt32Array ids;
+		ids.push_back(mesh_id);
+		layer->set_mesh_ids(ids);
+	}
+	layer->set_density(0.3f);
+	layer->set_min_spacing(0.5f);
+	layer->set_footprint_radius(0.3f);
+	layer->set_scale_min(0.8f);
+	layer->set_scale_max(1.2f);
+	layer->set_slope_max_degrees(40.f);
+	Array layers;
+	layers.push_back(layer);
+	Ref<ScatterProfile> p;
+	p.instantiate();
+	p->set_layers(layers);
+	return p;
+}
+
+void TerrainScatter::apply_setup(bool p_force) {
+	if (!Engine::get_singleton()->is_editor_hint() || !is_inside_tree() || !get_tree()) return;
+	Node *root = get_tree()->get_edited_scene_root();
+	if (!root) return;
+	ScatterEditorPlugin *plugin = ScatterEditorPlugin::get_singleton();
+	EditorUndoRedoManager *ur = plugin ? plugin->get_undo_redo_manager() : nullptr;
+	const String title = p_force ? "Reset TerrainScatter to defaults" : "Set up TerrainScatter";
+	PackedStringArray summary;
+	bool opened = false;
+	auto open_action = [&]() {
+		if (ur && !opened) ur->create_action(title, UndoRedo::MERGE_DISABLE, this);
+		opened = true;
+	};
+	// property change: inside the undo action when the editor is available, direct otherwise
+	auto set_prop = [&](const StringName &p_name, const Variant &p_new, const Variant &p_old) {
+		if (p_new == p_old) return;
+		open_action();
+		if (ur) {
+			ur->add_do_property(this, p_name, p_new);
+			ur->add_undo_property(this, p_name, p_old);
+		} else {
+			set(p_name, p_new);
+		}
+	};
+
+	// 1. Terrain3D link
+	Node *found = find_terrain_node();
+	Object *terrain = get_terrain();
+	if (found && (p_force || !terrain)) {
+		NodePath np = get_path_to(found);
+		set_prop("terrain_path", np, terrain_path);
+		terrain = found;
+		summary.push_back(String("terrain_path = ") + String(np));
+	} else if (!found && !terrain) {
+		UtilityFunctions::push_warning("TerrainScatter: no Terrain3D node found in this scene. Set terrain_path by hand.");
+	}
+
+	// 2. Reset this node's own settings (only with p_force)
+	if (p_force) {
+		set_prop("auto_update", true, auto_update);
+		set_prop("scatter_on_ready", false, scatter_on_ready);
+		set_prop("whole_terrain_without_volumes", false, whole_terrain_without_volumes);
+		set_prop("pause_updates", false, paused);
+		set_prop("preview_while_dragging", true, preview_while_dragging);
+		set_prop("preview_density", 0.25f, preview_density);
+		set_prop("preview_settle_seconds", 0.6f, preview_settle_seconds);
+		set_prop("debounce_seconds", 0.4f, debounce_seconds);
+		set_prop("apply_budget_ms", 4.f, apply_budget_ms);
+		set_prop("batch_cells", 96, batch_cells);
+		set_prop("redraw_after_scatter", true, redraw_after_scatter);
+		set_prop("undo_memory_mb", 256, undo_memory_mb);
+		set_prop("clear_on_delete", true, clear_on_delete);
+		set_prop("debug_log", false, debug_log);
+		summary.push_back("settings reset");
+	}
+
+	// 3. Starter profile
+	if (p_force || profile.is_null()) {
+		Ref<ScatterProfile> sp = make_starter_profile(terrain);
+		Array ls = sp->get_layers();
+		Ref<ScatterLayer> l0 = ls[0];
+		if (l0->get_mesh_ids().is_empty()) {
+			UtilityFunctions::push_warning("TerrainScatter: Terrain3D has no mesh assets yet. Add one in the Terrain3D asset dock, then put its id into the starter layer's mesh_ids.");
+		}
+		set_prop("profile", sp, profile);
+		summary.push_back("starter profile");
+	}
+
+	// 4. A 10 m circle volume, only if there is none and the whole terrain is not meant to be scattered
+	if (find_volumes().empty() && !whole_terrain_without_volumes) {
+		ScatterVolume *vol = memnew(ScatterVolume);
+		vol->set_name("ScatterVolume");
+		vol->set_shape_radius(10.f);
+		// stay at this node's origin when that is over the terrain, otherwise move to the middle of the first terrain region
+		if (terrain) {
+			Object *data = get_data(terrain);
+			if (data) {
+				Variant hv = data->call("get_height", get_global_position());
+				const bool over_terrain = hv.get_type() == Variant::FLOAT && !std::isnan((double)hv);
+				if (!over_terrain) {
+					Array locs = data->call("get_region_locations");
+					if (!locs.is_empty()) {
+						Vector2i loc = locs[0];
+						const float side = (float)(int64_t)terrain->call("get_region_size") * (float)(double)terrain->call("get_vertex_spacing");
+						Vector3 world((loc.x + 0.5f) * side, 0.f, (loc.y + 0.5f) * side);
+						vol->set_position(get_global_transform().affine_inverse().xform(world));
+					}
+				}
+			}
+		}
+		open_action();
+		if (ur) {
+			ur->add_do_method(this, "add_child", vol, true);
+			ur->add_do_method(vol, "set_owner", root);
+			ur->add_do_reference(vol);
+			ur->add_undo_method(this, "remove_child", vol);
+		} else {
+			add_child(vol, true);
+			vol->set_owner(root);
+		}
+		summary.push_back("10 m circle volume");
+	}
+
+	if (opened && ur) ur->commit_action();
+	if (summary.is_empty()) {
+		if (p_force) UtilityFunctions::print("TerrainScatter: nothing to reset.");
+		return;
+	}
+	UtilityFunctions::print("TerrainScatter: ", title, ": ", String(", ").join(summary), ". Ctrl+Z undoes it.");
+}
+
+TerrainScatter::~TerrainScatter() {
+	wait_for_batch();
+	Callable cb = callable_mp(this, &TerrainScatter::on_settings_changed);
+	for (Ref<Resource> &r : watched) {
+		if (r.is_valid() && r->is_connected("changed", cb)) r->disconnect("changed", cb);
+	}
+}
+
+void TerrainScatter::wait_for_batch() {
+	if (batch && batch->group_id >= 0 && !batch->jobs_done) {
+		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(batch->group_id);
+		batch->jobs_done = true;
+	}
+}
+
+// ------------------------------------------------------------------ volumes
+std::vector<ScatterVolume *> TerrainScatter::find_volumes() const {
+	std::vector<ScatterVolume *> out;
+	TypedArray<Node> nodes = find_children("*", "ScatterVolume", true, false);
+	for (int i = 0; i < nodes.size(); i++) {
+		Object *o = nodes[i];
+		if (ScatterVolume *v = Object::cast_to<ScatterVolume>(o)) out.push_back(v);
+	}
+	// A3: volumes anywhere else in the scene count too, if this node is the one that uses them
+	// (nearest TerrainScatter ancestor, or the first TerrainScatter in the scene for a volume with no such ancestor).
+	if (is_inside_tree() && get_tree()) {
+		TypedArray<Node> grouped = get_tree()->get_nodes_in_group(sc_groups::volumes);
+		for (int i = 0; i < grouped.size(); i++) {
+			Object *o = grouped[i];
+			ScatterVolume *v = Object::cast_to<ScatterVolume>(o);
+			if (!v || !v->is_inside_tree() || v->get_scatter() != this) continue;
+			if (std::find(out.begin(), out.end(), v) == out.end()) out.push_back(v);
+		}
+	}
+	return out;
+}
+
+// Yellow warning icon in the scene tree (hover for the text). Needs no editor plugin.
+PackedStringArray TerrainScatter::_get_configuration_warnings() const {
+	PackedStringArray w;
+	if (!is_inside_tree()) return w;
+	if (!get_terrain()) w.push_back("terrain_path must point to a Terrain3D node.");
+	std::vector<ScatterVolume *> vols = find_volumes();
+	int positive = 0;
+	bool volume_with_profile = false;
+	for (ScatterVolume *v : vols) {
+		if (v->get_enabled() && !v->get_negative()) {
+			positive++;
+			if (v->get_profile().is_valid()) volume_with_profile = true;
+		}
+	}
+	if (vols.empty() && !whole_terrain_without_volumes) {
+		w.push_back("No ScatterVolume found, so nothing is scattered. Add one as a child of this node (or enable whole_terrain_without_volumes).");
+	} else if (positive == 0 && !vols.empty() && !whole_terrain_without_volumes) {
+		w.push_back("Only negative or disabled volumes found, so there is nowhere to scatter. Add or enable a positive volume.");
+	}
+	if (profile.is_null() && !volume_with_profile) w.push_back("No ScatterProfile assigned. Assign one here, or on each volume.");
+	if (paused) w.push_back("pause_updates is on: edits are not re-scattered until you turn it off. Use scatter_all_now to scatter manually.");
+	return w;
+}
+
+void TerrainScatter::refresh_warnings() {
+	if (!is_inside_tree()) return;
+	String key = String("|").join(_get_configuration_warnings());
+	if (key == last_warning_key) return;
+	last_warning_key = key;
+	update_configuration_warnings();
+}
+
+// Own warnings plus those of every volume in the scene (an orphan volume's warning depends on whether a TerrainScatter exists).
+void TerrainScatter::refresh_all_warnings() {
+	refresh_warnings();
+	if (!is_inside_tree() || !get_tree()) return;
+	TypedArray<Node> grouped = get_tree()->get_nodes_in_group(sc_groups::volumes);
+	for (int i = 0; i < grouped.size(); i++) {
+		Object *o = grouped[i];
+		if (ScatterVolume *v = Object::cast_to<ScatterVolume>(o)) v->refresh_warnings();
+	}
+}
+
+void TerrainScatter::connect_volumes() {
+	bool added = false;
+	for (ScatterVolume *v : find_volumes()) {
+		if (connected_volumes.insert(v->get_instance_id()).second) {
+			v->connect("volume_changed", callable_mp(this, &TerrainScatter::on_volume_changed).bind(v));
+			added = true;
+		}
+	}
+	if (added) resync_watchers(); // a new volume may carry its own profile
+}
+
+// ------------------------------------------------------------------ A1: live settings updates
+// Listens to `changed` on the node's profile, every layer, every avoid rule, and the same for each volume's
+// own profile. Without this a parameter edit was only picked up when a terrain edit or volume move happened to fire.
+void TerrainScatter::resync_watchers() {
+	Callable cb = callable_mp(this, &TerrainScatter::on_settings_changed);
+	for (Ref<Resource> &r : watched) {
+		if (r.is_valid() && r->is_connected("changed", cb)) r->disconnect("changed", cb);
+	}
+	watched.clear();
+	watched_ids.clear();
+
+	auto add = [&](Resource *r) {
+		if (!r) return;
+		if (!watched_ids.insert(r->get_instance_id()).second) return; // already watched (shared resource)
+		watched.push_back(Ref<Resource>(r));
+		r->connect("changed", cb);
+	};
+	auto add_profile = [&](const Ref<ScatterProfile> &p) {
+		if (p.is_null()) return;
+		p->relink(); // B5a: owner links for the avoid dropdown, also covers layers a script appended in place
+		add(p.ptr());
+		Array ls = p->get_layers();
+		for (int i = 0; i < ls.size(); i++) {
+			Ref<ScatterLayer> l = ls[i];
+			if (l.is_null()) continue;
+			add(l.ptr());
+			Array av = l->get_avoid();
+			for (int k = 0; k < av.size(); k++) {
+				Ref<ScatterAvoidRule> r = av[k];
+				if (r.is_valid()) add(r.ptr());
+			}
+		}
+	};
+	add_profile(profile);
+	for (ScatterVolume *v : find_volumes()) add_profile(v->get_profile());
+}
+
+// Any profile / layer / avoid-rule / whole-terrain change lands here. Layers or rules may have been added or
+// removed, so the watch list is rebuilt first, then everything the volumes cover is queued again.
+void TerrainScatter::on_settings_changed() {
+	if (!is_inside_tree()) return; // property loading before the node enters the tree
+	resync_watchers();
+	if (!auto_update) return;
+	mark_dirty_all("settings changed");
+}
+
+// ------------------------------------------------------------------ B3: pause and low-density preview
+// A "drag" is detected from the rhythm of changes: settings and volume edits that keep arriving less than 0.35 s apart.
+// While that lasts, the cells that get flushed are generated at `preview_density`. When changes stop for
+// `preview_settle_seconds`, every previewed cell is queued again at full density. A single edit is never previewed.
+void TerrainScatter::note_change() {
+	const uint64_t now = Time::get_singleton()->get_ticks_usec();
+	if (now - last_change_usec < DRAG_WINDOW_USEC) change_streak++;
+	else change_streak = 1;
+	last_change_usec = now;
+}
+
+void TerrainScatter::enter_preview() {
+	use_preview = true;
+	for (const Vector2i &c : pending) preview_cells.insert({ c.x, c.y }); // already queued cells will now be generated at preview density
+}
+
+void TerrainScatter::leave_preview() {
+	use_preview = false;
+	change_streak = 0;
+	if (preview_cells.empty()) return;
+	begin_run_if_idle(pending.empty() && !batch, run_start_usec, run_instances);
+	for (const auto &c : preview_cells) queue_cell(c.first, c.second);
+	if (debug_log) UtilityFunctions::print("TerrainScatter: settled, re-scattering ", (int64_t)preview_cells.size(), " preview cell(s) at full density.");
+	preview_cells.clear();
+}
+
+void TerrainScatter::set_pause_updates(bool v) {
+	if (v == paused) return;
+	paused = v;
+	if (!paused) {
+		change_streak = 0; // resuming is not a drag: flush everything that piled up at full density
+		if (!dirty.empty()) dirty_timer = 0.f;
+	}
+	if (debug_log) UtilityFunctions::print("TerrainScatter: updates ", paused ? "paused" : "resumed", ", ", (int64_t)dirty.size(), " dirty cell(s) held.");
+	refresh_warnings();
+}
+
+// Marks every cell under every volume (current and last-baked footprint, +-1 cell) dirty. Terrain edits keep
+// marking only their own cells (on_maps_edited). The dirty set is flushed by _process after a short throttle.
+// Cells already queued or in the batch that is currently running are not lost: queue_cell() dedupes pending
+// cells, and each new batch builds a fresh snapshot, so it always sees the newest settings.
+void TerrainScatter::mark_dirty_all(const char *p_reason) {
+	Object *terrain = get_terrain();
+	Object *data = get_data(terrain);
+	if (!terrain || !data) return;
+	const float cs = T3D_CELL * (float)(double)terrain->call("get_vertex_spacing");
+	const size_t before = dirty.size();
+	note_change();
+
+	auto add_aabb = [&](const AABB &a) {
+		if (a.size == Vector3()) return;
+		int x0 = (int)Math::floor(a.position.x / cs) - 1, x1 = (int)Math::floor((a.position.x + a.size.x) / cs) + 1;
+		int z0 = (int)Math::floor(a.position.z / cs) - 1, z1 = (int)Math::floor((a.position.z + a.size.z) / cs) + 1;
+		if ((int64_t)(x1 - x0 + 1) * (z1 - z0 + 1) > 4000000) return;
+		for (int cz = z0; cz <= z1; cz++)
+			for (int cx = x0; cx <= x1; cx++) dirty.insert({ cx, cz });
+	};
+
+	bool has_positive = false;
+	std::vector<ScatterVolume *> vols = find_volumes();
+	for (ScatterVolume *v : vols) {
+		if (v->get_enabled() && !v->get_negative()) has_positive = true;
+		add_aabb(v->get_bounds());
+		add_aabb(v->get_baked_bounds());
+		v->set_baked_bounds(v->get_bounds());
+	}
+	if (whole_terrain_without_volumes && !has_positive) {
+		const int rc = (int)(int64_t)terrain->call("get_region_size") / T3D_CELL;
+		Array locs = data->call("get_region_locations");
+		for (int i = 0; i < locs.size(); i++) {
+			Vector2i loc = locs[i];
+			for (int cz = 0; cz < rc; cz++)
+				for (int cx = 0; cx < rc; cx++) dirty.insert({ loc.x * rc + cx, loc.y * rc + cz });
+		}
+	}
+
+	if (before == 0) dirty_timer = SETTINGS_THROTTLE_SEC;
+	else dirty_timer = std::min(dirty_timer, SETTINGS_THROTTLE_SEC); // throttle, not debounce: a dragged slider keeps updating
+	if (debug_log) {
+		UtilityFunctions::print("TerrainScatter: ", p_reason, ": ", (int64_t)vols.size(), " volume(s), ", (int64_t)(dirty.size() - before), " cell(s) newly marked dirty, ", (int64_t)dirty.size(), " dirty in total.");
+	}
+}
+
+// Terrain3D applies queued instance updates before the next draw, and the editor may only redraw when
+// something moves. Forces one redraw of all viewports after a run finishes (editor only).
+void TerrainScatter::request_viewport_redraw() {
+	if (!redraw_after_scatter || !Engine::get_singleton()->is_editor_hint()) return;
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs) rs->force_draw(true, 0.0);
+}
+
+// A4: remembers what every volume covers and which mesh ids it owns (by instance id, runtime only).
+// - A volume that disappears (deleted in the editor) gets its footprint cleared, including its own-profile mesh ids.
+// - A volume that appears (added, or brought back by undo) is scattered.
+// Editor only: at runtime nothing is cleared or scattered because a node came or went.
+void TerrainScatter::track_volumes() {
+	const bool editor = Engine::get_singleton()->is_editor_hint();
+	Object *terrain = get_terrain();
+	std::vector<ScatterVolume *> vols = find_volumes();
+	std::set<uint64_t> alive;
+	bool appeared = false;
+	for (ScatterVolume *v : vols) {
+		const uint64_t id = v->get_instance_id();
+		alive.insert(id);
+		VolumeRecord rec;
+		AABB nb = v->get_bounds(), ob = v->get_baked_bounds();
+		rec.bounds = (ob.size == Vector3()) ? nb : ((nb.size == Vector3()) ? ob : nb.merge(ob));
+		if (!v->get_negative()) collect_owned_ids(v->get_profile().is_valid() ? v->get_profile() : profile, rec.mesh_ids);
+		if (volume_records.find(id) == volume_records.end() && volumes_initialized) appeared = true;
+		volume_records[id] = rec;
+	}
+
+	bool removed = false;
+	for (auto it = volume_records.begin(); it != volume_records.end();) {
+		if (alive.count(it->first)) {
+			++it;
+			continue;
+		}
+		if (editor && auto_update && terrain && it->second.bounds.size != Vector3()) {
+			const float cs = T3D_CELL * (float)(double)terrain->call("get_vertex_spacing");
+			const AABB &a = it->second.bounds;
+			int x0 = (int)Math::floor(a.position.x / cs) - 1, x1 = (int)Math::floor((a.position.x + a.size.x) / cs) + 1;
+			int z0 = (int)Math::floor(a.position.z / cs) - 1, z1 = (int)Math::floor((a.position.z + a.size.z) / cs) + 1;
+			if ((int64_t)(x1 - x0 + 1) * (z1 - z0 + 1) <= 4000000) {
+				for (int cz = z0; cz <= z1; cz++)
+					for (int cx = x0; cx <= x1; cx++) dirty.insert({ cx, cz });
+				for (int mid : it->second.mesh_ids) extra_clear_ids.insert(mid);
+				removed = true;
+			}
+		}
+		it = volume_records.erase(it);
+	}
+	if (removed) {
+		dirty_timer = std::min(dirty_timer, SETTINGS_THROTTLE_SEC);
+		if (debug_log) UtilityFunctions::print("TerrainScatter: volume removed, clearing its footprint (", (int64_t)dirty.size(), " dirty cells).");
+	}
+	if (appeared && editor && auto_update) {
+		resync_watchers();
+		mark_dirty_all("volume added");
+	}
+}
+
+void TerrainScatter::on_volume_changed(Object *p_volume) {
+	ScatterVolume *v = Object::cast_to<ScatterVolume>(p_volume);
+	Object *terrain = get_terrain();
+	if (!v || !terrain || !auto_update) return;
+	{
+		// a volume got a profile we are not listening to yet: start listening and re-scatter everything it covers
+		Ref<ScatterProfile> vp = v->get_profile();
+		if (vp.is_valid() && watched_ids.find(vp->get_instance_id()) == watched_ids.end()) {
+			on_settings_changed();
+			return;
+		}
+	}
+	const float cs = T3D_CELL * (float)(double)terrain->call("get_vertex_spacing");
+	const bool was_empty = dirty.empty();
+	note_change();
+	AABB nb = v->get_bounds(), ob = v->get_baked_bounds();
+	AABB all = nb;
+	if (ob.size != Vector3()) all = (nb.size == Vector3()) ? ob : nb.merge(ob); // old footprint too, so leftovers get cleared
+	if (all.size == Vector3()) return;
+	int x0 = (int)Math::floor(all.position.x / cs) - 1, x1 = (int)Math::floor((all.position.x + all.size.x) / cs) + 1;
+	int z0 = (int)Math::floor(all.position.z / cs) - 1, z1 = (int)Math::floor((all.position.z + all.size.z) / cs) + 1;
+	for (int cz = z0; cz <= z1; cz++)
+		for (int cx = x0; cx <= x1; cx++) dirty.insert({ cx, cz });
+	// with previews on, a dragged volume keeps updating (throttle, like settings) instead of waiting for the drag to end
+	if (preview_while_dragging) dirty_timer = was_empty ? SETTINGS_THROTTLE_SEC : std::min(dirty_timer, SETTINGS_THROTTLE_SEC);
+	else dirty_timer = debounce_seconds;
+	v->set_baked_bounds(nb);
+}
+
+// ------------------------------------------------------------------ snapshot
+bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<ScatterProfile> &prof, VolumeScene &vs) {
+	struct Entry { Ref<ScatterLayer> layer; };
+	std::vector<Entry> entries;
+	Array layers = prof->get_layers();
+	for (int i = 0; i < layers.size(); i++) {
+		Ref<ScatterLayer> l = layers[i];
+		if (l.is_null() || !l->get_enabled()) continue;
+		entries.push_back({ l });
+	}
+	std::stable_sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) { return a.layer->get_priority() > b.layer->get_priority(); });
+
+	std::map<std::string, int> name_to_index;
+	std::vector<Entry> kept;
+	std::vector<float> kept_mesh_radius; // B5a: per kept layer, footprint taken from its meshes (-1 = not used / unknown)
+	for (const Entry &e : entries) {
+		const ScatterLayer &L = *e.layer.ptr();
+		std::vector<int> ids;
+		float mesh_radius = -1.f;
+		PackedInt32Array pid = L.mesh_ids;
+		for (int k = 0; k < pid.size(); k++) {
+			int id = pid[k];
+			bool valid = true;
+			float offset = 0.f;
+			if (assets) {
+				Ref<Resource> ma = assets->call("get_mesh_asset", id);
+				if (ma.is_null()) valid = false;
+				else {
+					offset = (float)(double)ma->call("get_height_offset");
+					if (L.footprint_from_mesh) mesh_radius = std::max(mesh_radius, mesh_footprint_radius(ma));
+				}
+			}
+			if (!valid) {
+				UtilityFunctions::push_warning("TerrainScatter: layer '", L.layer_name, "' uses mesh id ", id, " which does not exist in Terrain3D assets. Skipped.");
+				continue;
+			}
+			ids.push_back(id);
+			if (std::find(snap.mesh_ids.begin(), snap.mesh_ids.end(), id) == snap.mesh_ids.end()) {
+				snap.mesh_ids.push_back(id);
+				snap.mesh_height_offset.push_back(offset);
+			}
+		}
+		if (ids.empty()) {
+			UtilityFunctions::push_warning("TerrainScatter: layer '", L.layer_name, "' has no valid mesh ids. Layer ignored.");
+			continue;
+		}
+		if (L.footprint_from_mesh && mesh_radius <= 0.f && footprint_warned.insert(std::string(L.layer_name.utf8().get_data())).second) {
+			UtilityFunctions::push_warning("TerrainScatter: layer '", L.layer_name, "' has footprint_from_mesh on, but no size could be read from its mesh(es). Using footprint_radius (", L.footprint_radius, " m) instead.");
+		}
+		name_to_index[std::string(L.layer_name.utf8().get_data())] = (int)kept.size();
+		kept.push_back(e);
+		kept_mesh_radius.push_back(L.footprint_from_mesh && mesh_radius > 0.f ? mesh_radius : -1.f);
+		vs.layer_mesh_ids.push_back(ids);
+	}
+
+	const int64_t gseed = prof->get_global_seed();
+	for (size_t i = 0; i < kept.size(); i++) {
+		const ScatterLayer &L = *kept[i].layer.ptr();
+		sc::LayerParams p;
+		p.name = std::string(L.layer_name.utf8().get_data());
+		p.mesh_ids = vs.layer_mesh_ids[i];
+		p.seed = sc::splitmix64((uint64_t)gseed * 0x9E3779B97F4A7C15ull ^ ((uint64_t)L.seed << 7) ^ ((uint64_t)L.layer_name.hash() << 21));
+		p.density = L.density * snap.density_scale; // B3: preview runs use a fraction of the density
+		p.min_spacing = L.min_spacing;
+		p.footprint = kept_mesh_radius[i] > 0.f ? kept_mesh_radius[i] : L.footprint_radius;
+		p.scale_min = std::min(L.scale_min, L.scale_max);
+		p.scale_max = std::max(L.scale_min, L.scale_max);
+		p.y_scale_variation = L.y_scale_variation;
+		p.yaw_random = L.yaw_random;
+		p.tilt_max = Math::deg_to_rad(L.tilt_max_degrees);
+		p.align_to_normal = L.align_to_normal;
+		p.sink = L.sink_depth;
+		p.color_variation = L.color_variation;
+		p.slope_min = L.slope_min_degrees;
+		p.slope_max = L.slope_max_degrees;
+		p.height_min = L.height_min;
+		p.height_max = L.height_max;
+		for (int k = 0; k < L.allowed_textures.size(); k++) p.allowed_tex.push_back(L.allowed_textures[k]);
+		for (int k = 0; k < L.forbidden_textures.size(); k++) p.forbidden_tex.push_back(L.forbidden_textures[k]);
+		p.tex_min_weight = L.texture_min_weight;
+		p.noise_enabled = L.noise_enabled;
+		p.noise_freq = L.noise_frequency;
+		p.noise_threshold = L.noise_threshold;
+		p.noise_softness = L.noise_softness;
+		p.noise_octaves = L.noise_octaves;
+		p.use_raster = L.use_exclusion_raster;
+		p.raster_res = L.raster_resolution;
+		float maxavoid = 0.f;
+		for (int k = 0; k < L.avoid.size(); k++) {
+			Ref<ScatterAvoidRule> r = L.avoid[k];
+			if (r.is_null()) continue;
+			auto it = name_to_index.find(std::string(r->get_layer_name().utf8().get_data()));
+			if (it == name_to_index.end() || it->second >= (int)i) {
+				UtilityFunctions::push_warning("TerrainScatter: layer '", L.layer_name, "' avoids '", r->get_layer_name(), "' which is missing or not higher priority. Rule ignored.");
+				continue;
+			}
+			p.avoid.push_back({ it->second, r->get_distance() }); // B5a: negative offsets are allowed (the core clamps the summed distance)
+			maxavoid = std::max(maxavoid, r->get_distance());
+		}
+		snap.dirty_margin = std::max(snap.dirty_margin, 2.f * (p.max_radius() + maxavoid + p.min_spacing) + snap.vertex_spacing);
+		vs.scene.layers.push_back(std::move(p));
+	}
+	return !vs.scene.layers.empty();
+}
+
+static std::shared_ptr<const sc::Mask> mask_from_volume(const ScatterVolume *v, float p_falloff) {
+	PackedVector2Array poly = v->get_polygon_xz();
+	std::vector<std::pair<float, float>> pts;
+	pts.reserve(poly.size());
+	for (int i = 0; i < poly.size(); i++) pts.push_back({ poly[i].x, poly[i].y });
+	return sc::build_mask(pts, p_falloff);
+}
+
+std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_with_terrain) {
+	Object *terrain = get_terrain();
+	Object *data = get_data(terrain);
+	if (!terrain || !data) {
+		UtilityFunctions::push_error("TerrainScatter: terrain_path must point to a Terrain3D node with data.");
+		return nullptr;
+	}
+	auto snap = std::make_shared<Snapshot>();
+	snap->density_scale = use_preview ? preview_density : 1.f;
+	snap->region_size = (int)(int64_t)terrain->call("get_region_size");
+	snap->vertex_spacing = (float)(double)terrain->call("get_vertex_spacing");
+	snap->terrain.region_size = snap->region_size;
+	snap->terrain.vertex_spacing = snap->vertex_spacing;
+	Variant assets_v = terrain->call("get_assets");
+	Object *assets = assets_v;
+
+	// Volumes: positive ones define where to scatter, negative ones cut holes.
+	std::vector<ScatterVolume *> pos, neg;
+	size_t total_volumes = 0;
+	for (ScatterVolume *v : find_volumes()) {
+		total_volumes++;
+		if (!v->get_enabled()) continue;
+		(v->get_negative() ? neg : pos).push_back(v);
+	}
+	std::vector<std::shared_ptr<const sc::Mask>> holes;
+	for (ScatterVolume *v : neg) {
+		if (auto m = mask_from_volume(v, 0.f)) holes.push_back(m);
+	}
+
+	auto add_scene = [&](const Ref<ScatterProfile> &prof, std::shared_ptr<const sc::Mask> region) {
+		if (prof.is_null()) {
+			UtilityFunctions::push_error("TerrainScatter: no ScatterProfile assigned (on the node or on the volume).");
+			return;
+		}
+		auto vs = std::make_unique<VolumeScene>();
+		vs->scene.terrain = &snap->terrain;
+		vs->scene.region = region;
+		vs->scene.holes = holes;
+		if (build_layers(*snap, assets, prof, *vs)) snap->volumes.push_back(std::move(vs));
+	};
+
+	if (pos.empty()) {
+		// No positive volume. Only scatter the whole terrain if explicitly asked to (then minus any holes).
+		// Never do it silently: a lone negative volume used to scatter everywhere except its shape.
+		if (whole_terrain_without_volumes && (total_volumes == 0 || !neg.empty())) add_scene(profile, nullptr);
+	} else {
+		for (ScatterVolume *v : pos) {
+			Ref<ScatterProfile> prof = v->get_profile().is_valid() ? v->get_profile() : profile;
+			auto m = mask_from_volume(v, v->get_edge_falloff());
+			if (!m) {
+				UtilityFunctions::push_warning("TerrainScatter: volume '", v->get_name(), "' needs at least 3 curve points.");
+				continue;
+			}
+			add_scene(prof, m);
+		}
+	}
+
+	// A4: every mesh id this node can own goes into the snapshot even when no volume scene is valid (disabled volume,
+	// fewer than 3 points, volume removed). A batch without scenes then writes empty cells, which clears the old footprint
+	// instead of being dropped.
+	{
+		std::vector<int> owned;
+		collect_owned_ids(profile, owned);
+		for (ScatterVolume *v : find_volumes()) collect_owned_ids(v->get_profile(), owned);
+		for (int id : extra_clear_ids) owned.push_back(id);
+		for (int id : owned) {
+			if (std::find(snap->mesh_ids.begin(), snap->mesh_ids.end(), id) != snap->mesh_ids.end()) continue;
+			float offset = 0.f;
+			if (assets) {
+				Ref<Resource> ma = assets->call("get_mesh_asset", id);
+				if (ma.is_null()) continue; // not a valid asset, nothing to clear
+				offset = (float)(double)ma->call("get_height_offset");
+			}
+			snap->mesh_ids.push_back(id);
+			snap->mesh_height_offset.push_back(offset);
+		}
+	}
+
+	if (p_with_terrain) {
+		Array regions = data->call("get_regions_active");
+		for (int i = 0; i < regions.size(); i++) {
+			Variant rv = regions[i];
+			Object *ro = rv;
+			if (!ro) continue;
+			Vector2i loc = ro->call("get_location");
+			Ref<Image> hm = ro->call("get_height_map");
+			Ref<Image> cm = ro->call("get_control_map");
+			if (hm.is_null() || hm->get_format() != Image::FORMAT_RF || hm->get_width() != snap->region_size) continue;
+			PackedByteArray hb = hm->get_data();
+			const float *hp = reinterpret_cast<const float *>(hb.ptr());
+			snap->keep_alive.push_back(hb);
+			const uint32_t *cp = nullptr;
+			if (cm.is_valid() && cm->get_format() == Image::FORMAT_RF && cm->get_width() == snap->region_size) {
+				PackedByteArray cb = cm->get_data();
+				cp = reinterpret_cast<const uint32_t *>(cb.ptr());
+				snap->keep_alive.push_back(cb);
+			}
+			snap->terrain.add_region(loc.x, loc.y, hp, cp);
+		}
+	}
+	return snap;
+}
+
+// ------------------------------------------------------------------ queueing
+void TerrainScatter::queue_cell(int cx, int cz) {
+	auto key = std::make_pair(cx, cz);
+	if (pending_set.insert(key).second) {
+		pending.push_back(Vector2i(cx, cz));
+		run_total_cells++;
+	}
+}
+
+void TerrainScatter::queue_rect(float x0, float z0, float x1, float z1) {
+	Object *terrain = get_terrain();
+	if (!terrain) return;
+	const float cs = T3D_CELL * (float)(double)terrain->call("get_vertex_spacing");
+	int cx0 = (int)Math::floor(x0 / cs), cx1 = (int)Math::floor(x1 / cs);
+	int cz0 = (int)Math::floor(z0 / cs), cz1 = (int)Math::floor(z1 / cs);
+	if ((int64_t)(cx1 - cx0 + 1) * (cz1 - cz0 + 1) > 4000000) {
+		UtilityFunctions::push_error("TerrainScatter: area too large.");
+		return;
+	}
+	begin_run_if_idle(pending.empty() && !batch, run_start_usec, run_instances);
+	for (int cz = cz0; cz <= cz1; cz++)
+		for (int cx = cx0; cx <= cx1; cx++) queue_cell(cx, cz);
+}
+
+void TerrainScatter::scatter_all() { scatter_all_impl(false); }
+void TerrainScatter::scatter_all_overwriting() { scatter_all_impl(true); }
+
+void TerrainScatter::scatter_all_impl(bool p_confirmed) {
+	Object *terrain = get_terrain();
+	Object *data = get_data(terrain);
+	if (!data) {
+		UtilityFunctions::push_error("TerrainScatter: terrain_path must point to a Terrain3D node.");
+		return;
+	}
+	connect_terrain();
+	connect_volumes();
+	use_preview = false; // an explicit scatter is always full density
+	preview_cells.clear();
+	change_streak = 0;
+	{
+		// one-line-per-volume diagnostics so it is obvious what the scatter sees
+		std::vector<ScatterVolume *> vols = find_volumes();
+		int positive = 0;
+		for (ScatterVolume *v : vols) {
+			AABB b = v->get_bounds();
+			UtilityFunctions::print("TerrainScatter: volume '", v->get_name(), "' ", v->get_enabled() ? "enabled" : "DISABLED", ", ", v->get_negative() ? "NEGATIVE (hole)" : "positive (scatters inside)",
+					", ", v->get_polygon_xz().size(), " outline points, x ", b.position.x, "..", b.position.x + b.size.x, " z ", b.position.z, "..", b.position.z + b.size.z);
+			if (v->get_enabled() && !v->get_negative()) positive++;
+		}
+		if (vols.empty() && !whole_terrain_without_volumes)
+			UtilityFunctions::push_warning("TerrainScatter: no ScatterVolume found. Add one as a CHILD of this node (or enable whole_terrain_without_volumes). Nothing scattered.");
+		else if (positive == 0 && !vols.empty() && !whole_terrain_without_volumes)
+			UtilityFunctions::push_warning("TerrainScatter: only negative or disabled volumes found, so there is nowhere to scatter. Add or enable a positive volume.");
+	}
+	std::shared_ptr<Snapshot> snap = build_snapshot(false);
+	if (!snap) return;
+	const bool editor = Engine::get_singleton()->is_editor_hint();
+	const int rc = snap->region_size / T3D_CELL;
+	Array locs = data->call("get_region_locations");
+
+	// 1. work out every cell this run will write (nothing is queued yet, so a cancelled confirmation leaves no trace)
+	std::set<std::pair<int, int>> want;
+	auto collect_rect = [&](float x0, float z0, float x1, float z1) {
+		const float cs = T3D_CELL * snap->vertex_spacing;
+		int cx0 = (int)Math::floor(x0 / cs), cx1 = (int)Math::floor(x1 / cs);
+		int cz0 = (int)Math::floor(z0 / cs), cz1 = (int)Math::floor(z1 / cs);
+		if ((int64_t)(cx1 - cx0 + 1) * (cz1 - cz0 + 1) > 4000000) {
+			UtilityFunctions::push_error("TerrainScatter: area too large.");
+			return;
+		}
+		for (int cz = cz0; cz <= cz1; cz++)
+			for (int cx = cx0; cx <= cx1; cx++) want.insert({ cx, cz });
+	};
+	for (const auto &vs : snap->volumes) {
+		if (vs->scene.region) {
+			// only cells under the volume's outline
+			const sc::Mask &m = *vs->scene.region;
+			collect_rect(m.x0, m.z0, m.x0 + m.w * m.res, m.z0 + m.h * m.res);
+		} else {
+			for (int i = 0; i < locs.size(); i++) {
+				Vector2i loc = locs[i];
+				for (int cz = 0; cz < rc; cz++)
+					for (int cx = 0; cx < rc; cx++) want.insert({ loc.x * rc + cx, loc.y * rc + cz });
+			}
+		}
+	}
+	// A4: a volume that is now invalid or disabled still has its old footprint to clear
+	std::vector<ScatterVolume *> all_volumes = find_volumes();
+	for (ScatterVolume *v : all_volumes) {
+		AABB ob = v->get_baked_bounds();
+		if (ob.size != Vector3()) collect_rect(ob.position.x, ob.position.z, ob.position.x + ob.size.x, ob.position.z + ob.size.z);
+	}
+
+	// 2. B6: leftovers from earlier runs (a deleted volume, even in an earlier editor session) that no volume covers any more
+	int64_t leftover_cells = 0;
+	if (editor) {
+		load_record();
+		if (!snap->volumes.empty()) {
+			const std::set<int> owned(snap->mesh_ids.begin(), snap->mesh_ids.end());
+			auto covered = [&](int cx, int cz) { return want.count({ cx, cz }) > 0; };
+			for (const sc::CellKey &k : record.orphans(owned, rc, covered)) {
+				if (want.insert({ k.rx * rc + k.kx, k.rz * rc + k.kz }).second) leftover_cells++;
+			}
+		} else if (!record.cells.empty()) {
+			UtilityFunctions::print("TerrainScatter: the record lists ", (int64_t)record.cells.size(), " earlier cell(s), but there is no valid volume, so none of them were cleared. Use Clear all to remove them.");
+		}
+	}
+
+	// 3. B6: do not overwrite hand-painted instances without asking
+	if (p_confirmed) {
+		allow_overwrite = true;
+	} else if (editor && !allow_overwrite) {
+		int64_t fc = 0, fi = 0;
+		count_foreign(want, *snap, fc, fi);
+		if (fc > 0) {
+			ScatterEditorPlugin *plugin = ScatterEditorPlugin::get_singleton();
+			if (plugin) {
+				plugin->ask_overwrite(this, fc, fi);
+				return; // nothing queued; the dialog calls scatter_all_overwriting() if you confirm
+			}
+			UtilityFunctions::push_warning(String("TerrainScatter: overwriting ") + String::num_int64(fc) + " cell(s) with " + String::num_int64(fi) + " instance(s) that this scatter did not write (hand-painted?). Undo is not available without the editor plugin.");
+		}
+	}
+
+	// 4. go
+	begin_recording("Scatter all");
+	begin_run_if_idle(pending.empty() && !batch, run_start_usec, run_instances);
+	for (const auto &c : want) queue_cell(c.first, c.second);
+	for (ScatterVolume *v : all_volumes) v->set_baked_bounds(v->get_bounds());
+	UtilityFunctions::print("TerrainScatter: queued ", (int64_t)pending.size(), " cells", leftover_cells > 0 ? (String(" (") + String::num_int64(leftover_cells) + " of them clear leftovers of removed volumes)") : String(), ".");
+}
+
+// B6: how many of the given cells hold instances of an owned mesh id that the record does not explain.
+void TerrainScatter::count_foreign(const std::set<std::pair<int, int>> &p_cells, const Snapshot &p_snap, int64_t &r_cells, int64_t &r_instances) {
+	r_cells = 0;
+	r_instances = 0;
+	Object *terrain = get_terrain();
+	Object *data = get_data(terrain);
+	if (!data) return;
+	const int rc = p_snap.region_size / T3D_CELL;
+	std::map<std::pair<int, int>, Dictionary> cache; // region -> its instances
+	for (const auto &c : p_cells) {
+		const int rx = sc::TerrainView::floor_div(c.first, rc), rz = sc::TerrainView::floor_div(c.second, rc);
+		const auto rkey = std::make_pair(rx, rz);
+		auto it = cache.find(rkey);
+		if (it == cache.end()) {
+			Ref<Resource> region = data->call("get_region", Vector2i(rx, rz));
+			Dictionary d;
+			if (region.is_valid()) d = region->call("get_instances");
+			it = cache.emplace(rkey, d).first;
+		}
+		Dictionary inst = it->second;
+		if (inst.is_empty()) continue;
+		const Vector2i key(sc::TerrainView::posmod(c.first, rc), sc::TerrainView::posmod(c.second, rc));
+		bool foreign = false;
+		for (int mid : p_snap.mesh_ids) {
+			if (!inst.has(mid)) continue;
+			Dictionary md = inst[mid];
+			if (!md.has(key)) continue;
+			Array t = md[key];
+			if (t.is_empty()) continue;
+			Array xa = t[0];
+			sc::CellKey ck;
+			ck.mid = mid; ck.rx = rx; ck.rz = rz; ck.kx = key.x; ck.kz = key.y;
+			if (record.classify(ck, (int)xa.size()) == sc::CellState::Foreign) {
+				foreign = true;
+				r_instances += xa.size();
+			}
+		}
+		if (foreign) r_cells++;
+	}
+}
+
+void TerrainScatter::scatter_area(const AABB &p_area) {
+	std::shared_ptr<Snapshot> s = build_snapshot(false);
+	float m = s ? s->dirty_margin : 0.f;
+	queue_rect(p_area.position.x - m, p_area.position.z - m, p_area.position.x + p_area.size.x + m, p_area.position.z + p_area.size.z + m);
+}
+
+void TerrainScatter::clear_all() {
+	Object *terrain = get_terrain();
+	if (!terrain) return;
+	if (is_busy()) cancel_run(); // a running batch would keep writing after the clear
+	// every mesh id any layer (node profile or volume profile) owns
+	std::vector<int> ids;
+	collect_owned_ids(profile, ids);
+	for (ScatterVolume *v : find_volumes()) collect_owned_ids(v->get_profile(), ids);
+	std::sort(ids.begin(), ids.end());
+	ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+	Variant iv = terrain->call("get_instancer");
+	Object *instancer = iv;
+	if (!instancer) return;
+	pending.clear();
+	pending_set.clear();
+	reset_progress();
+	use_preview = false;
+	preview_cells.clear();
+
+	const bool editor = Engine::get_singleton()->is_editor_hint();
+	if (editor) {
+		// B6: keep a before-image of every cell that is about to be emptied, so Ctrl+Z brings it back
+		load_record();
+		begin_recording("Clear all");
+		Object *data = get_data(terrain);
+		if (data && recorder.active) {
+			Array locs = data->call("get_region_locations");
+			for (int i = 0; i < locs.size(); i++) {
+				Vector2i loc = locs[i];
+				Ref<Resource> region = data->call("get_region", loc);
+				if (region.is_null()) continue;
+				Dictionary inst = region->call("get_instances");
+				for (int id : ids) {
+					if (!inst.has(id)) continue;
+					Dictionary md = inst[id];
+					Array keys = md.keys();
+					for (int k = 0; k < keys.size(); k++) {
+						Vector2i kv = keys[k];
+						Array t = md[kv];
+						if (t.is_empty()) continue;
+						Array xa = t[0];
+						if (xa.is_empty()) continue;
+						sc::CellKey ck;
+						ck.mid = id; ck.rx = loc.x; ck.rz = loc.y; ck.kx = kv.x; ck.kz = kv.y;
+						note_before(ck, t, (int)xa.size());
+					}
+				}
+			}
+		}
+	}
+	for (int id : ids) {
+		instancer->call("clear_by_mesh", id);
+		if (editor) record.erase_mesh(id);
+	}
+	if (editor) record_dirty = true;
+	end_run_cleanup("");
+}
+
+// ------------------------------------------------------------------ B5a: deleting the node removes its scatter
+void TerrainScatter::_notification(int p_what) {
+	if (!Engine::get_singleton()->is_editor_hint()) return; // a running game never clears because a node came or went
+	if (p_what == NOTIFICATION_EXIT_TREE) {
+		if (!clear_on_delete || exit_check_queued) return;
+		Object *t = get_terrain(); // still inside the tree during this notification
+		exit_terrain_id = t ? (int64_t)t->get_instance_id() : 0;
+		if (exit_terrain_id == 0) return;
+		exit_check_queued = true;
+		call_deferred("_check_removed");
+	} else if (p_what == NOTIFICATION_ENTER_TREE) {
+		if (removed_cleanup_done) {
+			removed_cleanup_done = false;
+			call_deferred("_restore_after_removal");
+		}
+	}
+}
+
+// Runs one frame after the node left the tree. A move or re-parent has put it back by now. A scene switch or close takes the
+// terrain out of the tree too. What is left is a real delete (editor Delete, cut, a script's remove_child), and the terrain stays.
+void TerrainScatter::_check_removed() {
+	exit_check_queued = false;
+	if (!Engine::get_singleton()->is_editor_hint() || !clear_on_delete || is_inside_tree()) return;
+	Node *tn = Object::cast_to<Node>(UtilityFunctions::instance_from_id(exit_terrain_id));
+	if (!tn || !tn->is_inside_tree() || !tn->is_class("Terrain3D")) return;
+	remove_scattered(tn);
+}
+
+// Clears every mesh id this node owns or ever wrote: ids of its profile and its volumes' profiles, ids of volumes removed earlier,
+// and every id in the scatter record. Same ownership rule as Clear all: hand-painted instances of those ids go too.
+void TerrainScatter::remove_scattered(Object *p_terrain) {
+	// nothing may keep running or writing for a node that is gone
+	wait_for_batch();
+	batch.reset();
+	pending.clear();
+	pending_set.clear();
+	dirty.clear();
+	preview_cells.clear();
+	use_preview = false;
+	change_streak = 0;
+	reset_progress();
+	recorder = Recorder();
+	allow_overwrite = false;
+	skipped_foreign_cells = 0;
+
+	exit_cleanup_terrain = p_terrain; // get_terrain() and with it the record path work while the node is outside the tree
+	load_record();
+	std::vector<int> ids;
+	collect_owned_ids(profile, ids);
+	for (ScatterVolume *v : find_volumes()) collect_owned_ids(v->get_profile(), ids);
+	for (const auto &vr : volume_records) ids.insert(ids.end(), vr.second.mesh_ids.begin(), vr.second.mesh_ids.end());
+	for (int id : extra_clear_ids) ids.push_back(id);
+	for (const auto &kv : record.cells) ids.push_back(kv.first.mid);
+	std::sort(ids.begin(), ids.end());
+	ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+
+	Variant iv = p_terrain->call("get_instancer");
+	Object *instancer = iv;
+	if (instancer) {
+		for (int id : ids) {
+			instancer->call("clear_by_mesh", id);
+			record.erase_mesh(id);
+		}
+		record_dirty = true;
+		save_record();
+	}
+	exit_cleanup_terrain = nullptr;
+	extra_clear_ids.clear();
+	removed_cleanup_done = true;
+	request_viewport_redraw();
+	UtilityFunctions::print(String("TerrainScatter: '") + String(get_name()) + "' was deleted, removed what it scattered (" + String::num_int64((int64_t)ids.size()) + " mesh id(s)). Ctrl+Z restores the node and scatters again. Save the terrain data to keep the change.");
+}
+
+// The node came back (Ctrl+Z on the delete): the instances were removed with it, so scatter again.
+void TerrainScatter::_restore_after_removal() {
+	if (!is_inside_tree()) return;
+	record_loaded = false; // reload the record: the delete cleanup saved it without this node's cells
+	connect_terrain();
+	connect_volumes();
+	resync_watchers();
+	track_volumes();
+	refresh_all_warnings();
+	if (auto_update) mark_dirty_all("node restored");
+}
+
+void TerrainScatter::clear_area(const AABB &p_area) {
+	Object *terrain = get_terrain();
+	Object *data = get_data(terrain);
+	std::shared_ptr<Snapshot> s = build_snapshot(false);
+	if (!s || !data) return;
+	float cs = T3D_CELL * s->vertex_spacing;
+	int x0 = (int)Math::floor(p_area.position.x / cs), x1 = (int)Math::floor((p_area.position.x + p_area.size.x) / cs);
+	int z0 = (int)Math::floor(p_area.position.z / cs), z1 = (int)Math::floor((p_area.position.z + p_area.size.z) / cs);
+	for (int cz = z0; cz <= z1; cz++)
+		for (int cx = x0; cx <= x1; cx++) {
+			CellParts empty;
+			empty.cx = cx;
+			empty.cz = cz;
+			apply_cell(empty, *s, data);
+		}
+	flush_touched(terrain);
+}
+
+void TerrainScatter::on_maps_edited(const AABB &p_area) {
+	if (!auto_update) return;
+	std::shared_ptr<Snapshot> s = build_snapshot(false);
+	if (!s || s->volumes.empty()) return;
+	float cs = T3D_CELL * s->vertex_spacing;
+	float m = s->dirty_margin;
+	int x0 = (int)Math::floor((p_area.position.x - m) / cs), x1 = (int)Math::floor((p_area.position.x + p_area.size.x + m) / cs);
+	int z0 = (int)Math::floor((p_area.position.z - m) / cs), z1 = (int)Math::floor((p_area.position.z + p_area.size.z + m) / cs);
+	for (int cz = z0; cz <= z1; cz++)
+		for (int cx = x0; cx <= x1; cx++) dirty.insert({ cx, cz });
+	dirty_timer = debounce_seconds;
+}
+
+// ------------------------------------------------------------------ batches
+void TerrainScatter::run_job(int p_index) {
+	Batch *b = batch.get();
+	CellParts &out = b->results[p_index];
+	out.cx = b->cells[p_index].x;
+	out.cz = b->cells[p_index].y;
+	out.parts.resize(b->snap->volumes.size());
+	for (size_t v = 0; v < b->snap->volumes.size(); v++) {
+		sc::CellGenerator gen(b->snap->volumes[v]->scene);
+		out.parts[v] = gen.generate(out.cx, out.cz);
+	}
+}
+
+void TerrainScatter::start_next_batch() {
+	if (Engine::get_singleton()->is_editor_hint()) load_record(); // B6: needed before the first cell of any run (live runs included)
+	std::shared_ptr<Snapshot> snap = build_snapshot(true);
+	if (!snap) {
+		UtilityFunctions::push_warning("TerrainScatter: ", (int64_t)pending.size(), " queued cell(s) dropped because the terrain is not available.");
+		pending.clear();
+		pending_set.clear();
+		reset_progress();
+		return;
+	}
+	if (snap->volumes.empty() && snap->mesh_ids.empty()) {
+		// nothing to scatter and no owned mesh id to clear
+		if (debug_log) UtilityFunctions::print("TerrainScatter: ", (int64_t)pending.size(), " queued cell(s) skipped: no valid volume and no owned mesh ids.");
+		pending.clear();
+		pending_set.clear();
+		reset_progress();
+		return;
+	}
+	if (snap->volumes.empty() && debug_log) {
+		UtilityFunctions::print("TerrainScatter: no valid volume, clearing ", (int64_t)pending.size(), " queued cell(s).");
+	}
+	auto b = std::make_unique<Batch>();
+	b->snap = snap;
+	while (!pending.empty() && (int)b->cells.size() < batch_cells) {
+		Vector2i c = pending.front();
+		pending.pop_front();
+		pending_set.erase({ c.x, c.y });
+		b->cells.push_back(c);
+	}
+	b->results.resize(b->cells.size());
+	batch = std::move(b);
+	batch->group_id = WorkerThreadPool::get_singleton()->add_group_task(callable_mp(this, &TerrainScatter::run_job), (int)batch->cells.size(), -1, false, "TerrainScatter");
+}
+
+// ------------------------------------------------------------------ apply (main thread)
+void TerrainScatter::apply_cell(const CellParts &p_res, Snapshot &p_snap, Object *p_data) {
+	const int rc = p_snap.region_size / T3D_CELL;
+	const int rx = sc::TerrainView::floor_div(p_res.cx, rc), rz = sc::TerrainView::floor_div(p_res.cz, rc);
+	const Vector2i key(sc::TerrainView::posmod(p_res.cx, rc), sc::TerrainView::posmod(p_res.cz, rc));
+	Ref<Resource> region = p_data->call("get_region", Vector2i(rx, rz));
+	if (region.is_null()) return;
+
+	const size_t nm = p_snap.mesh_ids.size();
+	std::vector<TypedArray<Transform3D>> xf(nm);
+	std::vector<PackedColorArray> col(nm);
+	const float ox = (float)rx * p_snap.region_size * p_snap.vertex_spacing;
+	const float oz = (float)rz * p_snap.region_size * p_snap.vertex_spacing;
+	// all volumes overlapping this cell are merged before writing, so shared mesh ids don't overwrite each other
+	for (size_t v = 0; v < p_res.parts.size(); v++) {
+		const sc::CellResult &part = p_res.parts[v];
+		for (size_t l = 0; l < part.per_layer.size(); l++) {
+			for (const sc::Instance &in : part.per_layer[l]) {
+				int mid = p_snap.volumes[v]->layer_mesh_ids[l][in.mesh_slot];
+				size_t mi = std::find(p_snap.mesh_ids.begin(), p_snap.mesh_ids.end(), mid) - p_snap.mesh_ids.begin();
+				Basis basis(Vector3(in.b[0], in.b[1], in.b[2]), Vector3(in.b[3], in.b[4], in.b[5]), Vector3(in.b[6], in.b[7], in.b[8]));
+				Vector3 origin(in.ox - ox, in.oy, in.oz - oz);
+				origin += basis.get_column(1) * p_snap.mesh_height_offset[mi]; // same as Terrain3DInstancer::add_transforms
+				xf[mi].push_back(Transform3D(basis, origin));
+				col[mi].push_back(Color(in.color, in.color, in.color, 1.f));
+				run_instances++;
+			}
+		}
+	}
+
+	// B6 (editor only): the record says which cells are the scatter's own output. A cell that holds instances of an owned mesh id
+	// which the record does not explain was painted or changed by hand: leave it alone unless the run was confirmed to overwrite.
+	const bool editor = Engine::get_singleton()->is_editor_hint();
+	const bool guard = editor && !allow_overwrite;
+	Dictionary inst = region->call("get_instances");
+	for (size_t mi = 0; mi < nm; mi++) {
+		const int mid = p_snap.mesh_ids[mi];
+		bool has_mesh = inst.has(mid);
+		Dictionary md;
+		if (has_mesh) md = inst[mid];
+		bool has_cell = has_mesh && md.has(key);
+		if (xf[mi].is_empty() && !has_cell) continue; // nothing to write, nothing to clear
+		sc::CellKey ck;
+		ck.mid = mid; ck.rx = rx; ck.rz = rz; ck.kx = key.x; ck.kz = key.y;
+		if (editor) {
+			Variant before; // the cell as it is now (nil = it did not exist)
+			int existing = 0;
+			if (has_cell) {
+				before = md[key];
+				Array bt = before;
+				if (!bt.is_empty()) {
+					Array xa = bt[0];
+					existing = (int)xa.size();
+				}
+			}
+			if (guard && record.classify(ck, existing) == sc::CellState::Foreign) {
+				skipped_foreign_cells++;
+				continue;
+			}
+			note_before(ck, before, existing);
+		}
+		if (!has_mesh) md = Dictionary();
+		Array triple;
+		triple.resize(3);
+		triple[0] = xf[mi]; // an empty cell makes Terrain3D destroy that cell's MultiMesh
+		triple[1] = col[mi];
+		triple[2] = true;
+		md[key] = triple;
+		inst[mid] = md; // write back (same pattern Terrain3D uses)
+		touched.insert({ mid, { rx, rz } });
+		if (editor) {
+			record.set(ck, (int)xf[mi].size());
+			record_dirty = true;
+		}
+	}
+}
+
+void TerrainScatter::flush_touched(Object *p_terrain) {
+	if (touched.empty() || !p_terrain) return;
+	Object *data = get_data(p_terrain);
+	Variant iv = p_terrain->call("get_instancer");
+	Object *instancer = iv;
+	for (const auto &t : touched) {
+		Vector2i loc(t.second.first, t.second.second);
+		Ref<Resource> region = data->call("get_region", loc);
+		if (region.is_valid()) region->call("set_modified", true);
+		if (instancer) instancer->call("update_mmis", t.first, loc, false);
+	}
+	touched.clear();
+}
+
+void TerrainScatter::finish_run() {
+	last_duration_ms = (Time::get_singleton()->get_ticks_usec() - run_start_usec) / 1000.0;
+	last_instance_count = run_instances;
+	if (dirty.empty() && pending.empty()) extra_clear_ids.clear();
+	reset_progress();
+	last_skipped_foreign_cells = skipped_foreign_cells;
+	if (skipped_foreign_cells > 0) {
+		UtilityFunctions::push_warning(String("TerrainScatter: left ") + String::num_int64(skipped_foreign_cells) + " cell(s) alone because they hold instances of an owned mesh id that this scatter did not write (hand-painted?). Use Scatter all to review and overwrite them.");
+	}
+	skipped_foreign_cells = 0;
+	end_run_cleanup("");
+	if (debug_log) UtilityFunctions::print("TerrainScatter: run finished", use_preview ? " (low-density preview)" : "", ", ", last_instance_count, " instances in ", last_duration_ms, " ms.");
+	emit_signal("scatter_finished", last_instance_count, last_duration_ms);
+	request_viewport_redraw();
+}
+
+void TerrainScatter::_process(double p_delta) {
+	volume_scan_timer -= (float)p_delta;
+	if (volume_scan_timer <= 0.f) {
+		volume_scan_timer = 1.f;
+		connect_volumes(); // pick up volumes added later
+		track_volumes(); // refresh footprints, notice removed / returned volumes
+		refresh_all_warnings();
+	}
+	// debounce terrain/volume edits into pending cells (held while paused)
+	const uint64_t now_usec = Time::get_singleton()->get_ticks_usec();
+	if (!dirty.empty() && auto_update && !paused) {
+		dirty_timer -= (float)p_delta;
+		if (dirty_timer <= 0.f) {
+			const bool dragging = preview_while_dragging && change_streak >= DRAG_MIN_STREAK && (now_usec - last_change_usec) < DRAG_WINDOW_USEC;
+			begin_run_if_idle(pending.empty() && !batch, run_start_usec, run_instances);
+			if (dragging) enter_preview();
+			for (const auto &c : dirty) {
+				queue_cell(c.first, c.second);
+				if (dragging) preview_cells.insert(c);
+			}
+			dirty.clear();
+			if (!dragging && use_preview) leave_preview(); // not dragging any more: these cells (and old previews) get full density
+			if (debug_log && dragging) UtilityFunctions::print("TerrainScatter: dragging, generating at ", preview_density, " density.");
+		}
+	}
+	// B3: changes stopped, bring the previewed cells to full density
+	if (auto_update && !paused && dirty.empty() && !preview_cells.empty() &&
+			(now_usec - last_change_usec) > (uint64_t)(preview_settle_seconds * 1000000.f)) {
+		leave_preview();
+	}
+
+	if (batch) {
+		if (!batch->jobs_done) {
+			WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+			if (pool->is_group_task_completed(batch->group_id)) {
+				pool->wait_for_group_task_completion(batch->group_id);
+				batch->jobs_done = true;
+			}
+		}
+		if (batch->jobs_done) {
+			Object *terrain = get_terrain();
+			Object *data = get_data(terrain);
+			if (!data) {
+				batch.reset();
+				pending.clear();
+				pending_set.clear();
+				reset_progress();
+				recorder = Recorder();
+				allow_overwrite = false;
+				return;
+			}
+			const uint64_t budget = (uint64_t)(apply_budget_ms * 1000.f);
+			const uint64_t t0 = Time::get_singleton()->get_ticks_usec();
+			while (batch->applied < batch->cells.size()) {
+				apply_cell(batch->results[batch->applied], *batch->snap, data);
+				batch->results[batch->applied] = CellParts(); // free memory early
+				batch->applied++;
+				run_done_cells++;
+				if (Time::get_singleton()->get_ticks_usec() - t0 > budget) break;
+			}
+			flush_touched(terrain);
+			if (batch->applied >= batch->cells.size()) {
+				batch.reset();
+				if (pending.empty()) finish_run();
+			}
+		}
+		return;
+	}
+	if (!pending.empty()) {
+		start_next_batch();
+		return;
+	}
+	// B6: a user-started run ended without finish_run (nothing was queued, or the queue was dropped): close its undo step
+	if (recorder.active || allow_overwrite) end_run_cleanup("");
+}
+
+// A2: stops everything queued or running. A batch that is generating is waited for (it cannot be interrupted mid-cell),
+// then its results are thrown away; cells already written to the terrain are kept and flushed so the view matches the data.
+void TerrainScatter::cancel_run() {
+	const bool was_busy = is_busy() || !dirty.empty();
+	wait_for_batch();
+	flush_touched(get_terrain());
+	batch.reset();
+	pending.clear();
+	pending_set.clear();
+	dirty.clear();
+	preview_cells.clear();
+	use_preview = false;
+	change_streak = 0;
+	reset_progress();
+	last_skipped_foreign_cells = skipped_foreign_cells;
+	skipped_foreign_cells = 0;
+	end_run_cleanup(" (cancelled)"); // B6: what was written before the cancel becomes one undo step
+	if (debug_log) UtilityFunctions::print("TerrainScatter: cancelled.");
+	if (was_busy) emit_signal("scatter_cancelled");
+	request_viewport_redraw();
+}
+
+// ------------------------------------------------------------------ B6: record, undo
+// The record lives next to the terrain data (one text file per TerrainScatter node, named after the node).
+String TerrainScatter::get_record_path() const {
+	Object *terrain = get_terrain();
+	Object *data = get_data(terrain);
+	String dir;
+	if (data && data->has_method("get_directory")) dir = data->call("get_directory");
+	if (dir.is_empty() && terrain && terrain->has_method("get_data_directory")) dir = terrain->call("get_data_directory");
+	if (dir.is_empty()) return String(); // terrain data not saved yet
+	return dir.path_join(String("scatter_record_") + String(get_name()) + ".txt");
+}
+
+void TerrainScatter::load_record() {
+	const String path = get_record_path();
+	if (record_loaded && path == record_loaded_path) return;
+	record = sc::WriteRecord();
+	record_loaded = true;
+	record_loaded_path = path;
+	record_dirty = false;
+	if (path.is_empty() || !FileAccess::file_exists(path)) return;
+	Ref<FileAccess> f = FileAccess::open(path, FileAccess::READ);
+	if (f.is_null()) return;
+	const CharString cs = f->get_as_text().utf8();
+	if (!sc::WriteRecord::parse(std::string(cs.get_data(), (size_t)cs.length()), record)) {
+		UtilityFunctions::push_warning(String("TerrainScatter: could not read the scatter record '") + path + "'. It is ignored, so existing instances count as hand-painted until the next scatter.");
+		record = sc::WriteRecord();
+	}
+}
+
+void TerrainScatter::save_record() {
+	if (!record_dirty || !Engine::get_singleton()->is_editor_hint()) return;
+	const String path = get_record_path();
+	if (path.is_empty()) {
+		if (!record_unsaved_warned) {
+			record_unsaved_warned = true;
+			UtilityFunctions::push_warning("TerrainScatter: the terrain data has no directory yet, so the scatter record is kept for this editor session only. Save the terrain data to a directory.");
+		}
+		return;
+	}
+	Ref<FileAccess> f = FileAccess::open(path, FileAccess::WRITE);
+	if (f.is_null()) {
+		UtilityFunctions::push_warning(String("TerrainScatter: could not write the scatter record '") + path + "'.");
+		return;
+	}
+	const std::string txt = record.serialize();
+	f->store_string(String::utf8(txt.c_str(), (int64_t)txt.size()));
+	record_dirty = false;
+}
+
+void TerrainScatter::begin_recording(const String &p_title) {
+	if (!Engine::get_singleton()->is_editor_hint() || undo_memory_mb <= 0 || recorder.active) return;
+	recorder = Recorder();
+	recorder.active = true;
+	recorder.title = p_title;
+}
+
+void TerrainScatter::note_before(const sc::CellKey &p_key, const Variant &p_before, int p_existing_count) {
+	if (!recorder.active || recorder.overflow) return;
+	if (recorder.entries.find(p_key) != recorder.entries.end()) return; // first change wins: that is the state to go back to
+	UndoEntry e;
+	e.before = p_before;
+	e.rec_before = record.get(p_key);
+	recorder.entries[p_key] = e;
+	recorder.instances += p_existing_count;
+	if (recorder.instances * UNDO_BYTES_PER_INSTANCE > (int64_t)undo_memory_mb * 1024 * 1024) {
+		recorder.overflow = true; // too big to keep: free it now, the run itself carries on
+		recorder.entries.clear();
+		recorder.instances = 0;
+	}
+}
+
+void TerrainScatter::trim_undo_store() {
+	const int64_t limit = (int64_t)undo_memory_mb * 1024 * 1024 / UNDO_BYTES_PER_INSTANCE;
+	while (undo_store.size() > 1 && (undo_store_instances > limit || undo_store.size() > UNDO_MAX_SNAPSHOTS)) {
+		auto it = undo_store.begin(); // oldest
+		undo_store_instances -= it->second.instances;
+		undo_store.erase(it);
+	}
+}
+
+// Closes the current recording: captures the after-image of every changed cell and registers ONE editor undo step.
+void TerrainScatter::end_recording(const String &p_suffix) {
+	if (!recorder.active) return;
+	Recorder r = std::move(recorder);
+	recorder = Recorder();
+	if (r.overflow) {
+		UtilityFunctions::push_warning(String("TerrainScatter: '") + r.title + "' was too large to keep an undo step (limit undo_memory_mb = " + String::num_int64(undo_memory_mb) + " MB). It cannot be undone with Ctrl+Z.");
+		return;
+	}
+	if (r.entries.empty()) return;
+	Object *terrain = get_terrain();
+	Object *data = get_data(terrain);
+	ScatterEditorPlugin *plugin = ScatterEditorPlugin::get_singleton();
+	EditorUndoRedoManager *ur = plugin ? plugin->get_undo_redo_manager() : nullptr;
+	if (!data || !ur) return;
+
+	std::map<std::pair<int, int>, Dictionary> cache;
+	UndoSnapshot snap;
+	snap.title = r.title + p_suffix;
+	snap.instances = r.instances;
+	for (auto &kv : r.entries) {
+		UndoEntry e = kv.second;
+		const sc::CellKey &k = kv.first;
+		const auto rkey = std::make_pair(k.rx, k.rz);
+		auto it = cache.find(rkey);
+		if (it == cache.end()) {
+			Ref<Resource> region = data->call("get_region", Vector2i(k.rx, k.rz));
+			Dictionary d;
+			if (region.is_valid()) d = region->call("get_instances");
+			it = cache.emplace(rkey, d).first;
+		}
+		Dictionary inst = it->second;
+		if (inst.has(k.mid)) {
+			Dictionary md = inst[k.mid];
+			const Vector2i ckey(k.kx, k.kz);
+			if (md.has(ckey)) e.after = md[ckey];
+		}
+		e.rec_after = record.get(k);
+		snap.entries[k] = e;
+	}
+	const int64_t id = next_undo_id++;
+	const String title = snap.title;
+	const int64_t n_cells = (int64_t)snap.entries.size();
+	undo_store_instances += snap.instances;
+	undo_store[id] = std::move(snap);
+	trim_undo_store();
+
+	ur->create_action(title, UndoRedo::MERGE_DISABLE, this);
+	ur->add_do_method(this, "_apply_undo_snapshot", id, true);
+	ur->add_undo_method(this, "_apply_undo_snapshot", id, false);
+	ur->commit_action(false); // the work is already done; the action only has to know how to go back and forth
+	if (debug_log) UtilityFunctions::print("TerrainScatter: undo step '", title, "' kept (", n_cells, " cells).");
+}
+
+void TerrainScatter::end_run_cleanup(const String &p_suffix) {
+	end_recording(p_suffix);
+	allow_overwrite = false;
+	if (!is_preview_active()) save_record(); // not after every low-density preview while a slider is dragged
+}
+
+void TerrainScatter::_apply_undo_snapshot(int64_t p_id, bool p_use_after) {
+	auto it = undo_store.find(p_id);
+	if (it == undo_store.end()) {
+		UtilityFunctions::push_warning("TerrainScatter: this undo step is no longer available (it was dropped to stay within undo_memory_mb or the last 16 steps). Use Scatter all to rebuild.");
+		return;
+	}
+	Object *terrain = get_terrain();
+	Object *data = get_data(terrain);
+	if (!data) {
+		UtilityFunctions::push_warning("TerrainScatter: cannot undo, the terrain is not available.");
+		return;
+	}
+	load_record();
+	for (const auto &kv : it->second.entries) {
+		const sc::CellKey &k = kv.first;
+		const Variant &v = p_use_after ? kv.second.after : kv.second.before;
+		const int rec = p_use_after ? kv.second.rec_after : kv.second.rec_before;
+		Ref<Resource> region = data->call("get_region", Vector2i(k.rx, k.rz));
+		if (region.is_null()) continue; // the region was deleted since
+		Dictionary inst = region->call("get_instances");
+		Dictionary md;
+		if (inst.has(k.mid)) md = inst[k.mid];
+		Array triple;
+		if (v.get_type() == Variant::ARRAY) {
+			triple = v;
+		} else {
+			// the cell did not exist: an empty cell makes Terrain3D remove that cell's MultiMesh (same as apply_cell)
+			triple.resize(3);
+			triple[0] = TypedArray<Transform3D>();
+			triple[1] = PackedColorArray();
+			triple[2] = true;
+		}
+		md[Vector2i(k.kx, k.kz)] = triple;
+		inst[k.mid] = md;
+		touched.insert({ k.mid, { k.rx, k.rz } });
+		record.set(k, rec < 0 ? 0 : rec);
+	}
+	record_dirty = true;
+	flush_touched(terrain);
+	save_record();
+	request_viewport_redraw();
+	if (debug_log) UtilityFunctions::print("TerrainScatter: ", p_use_after ? "redo" : "undo", " '", it->second.title, "'.");
+}
+
+// ------------------------------------------------------------------ bindings
+void TerrainScatter::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_terrain_path", "path"), &TerrainScatter::set_terrain_path);
+	ClassDB::bind_method(D_METHOD("get_terrain_path"), &TerrainScatter::get_terrain_path);
+	ClassDB::bind_method(D_METHOD("set_profile", "profile"), &TerrainScatter::set_profile);
+	ClassDB::bind_method(D_METHOD("get_profile"), &TerrainScatter::get_profile);
+	ClassDB::bind_method(D_METHOD("set_auto_update", "enabled"), &TerrainScatter::set_auto_update);
+	ClassDB::bind_method(D_METHOD("get_auto_update"), &TerrainScatter::get_auto_update);
+	ClassDB::bind_method(D_METHOD("set_scatter_on_ready", "enabled"), &TerrainScatter::set_scatter_on_ready);
+	ClassDB::bind_method(D_METHOD("get_scatter_on_ready"), &TerrainScatter::get_scatter_on_ready);
+	ClassDB::bind_method(D_METHOD("set_whole_terrain_without_volumes", "enabled"), &TerrainScatter::set_whole_terrain_without_volumes);
+	ClassDB::bind_method(D_METHOD("get_whole_terrain_without_volumes"), &TerrainScatter::get_whole_terrain_without_volumes);
+	ClassDB::bind_method(D_METHOD("set_debounce_seconds", "seconds"), &TerrainScatter::set_debounce_seconds);
+	ClassDB::bind_method(D_METHOD("get_debounce_seconds"), &TerrainScatter::get_debounce_seconds);
+	ClassDB::bind_method(D_METHOD("set_apply_budget_ms", "ms"), &TerrainScatter::set_apply_budget_ms);
+	ClassDB::bind_method(D_METHOD("get_apply_budget_ms"), &TerrainScatter::get_apply_budget_ms);
+	ClassDB::bind_method(D_METHOD("set_batch_cells", "cells"), &TerrainScatter::set_batch_cells);
+	ClassDB::bind_method(D_METHOD("get_batch_cells"), &TerrainScatter::get_batch_cells);
+	ClassDB::bind_method(D_METHOD("set_debug_log", "enabled"), &TerrainScatter::set_debug_log);
+	ClassDB::bind_method(D_METHOD("get_debug_log"), &TerrainScatter::get_debug_log);
+	ClassDB::bind_method(D_METHOD("set_pause_updates", "paused"), &TerrainScatter::set_pause_updates);
+	ClassDB::bind_method(D_METHOD("get_pause_updates"), &TerrainScatter::get_pause_updates);
+	ClassDB::bind_method(D_METHOD("set_preview_while_dragging", "enabled"), &TerrainScatter::set_preview_while_dragging);
+	ClassDB::bind_method(D_METHOD("get_preview_while_dragging"), &TerrainScatter::get_preview_while_dragging);
+	ClassDB::bind_method(D_METHOD("set_preview_density", "fraction"), &TerrainScatter::set_preview_density);
+	ClassDB::bind_method(D_METHOD("get_preview_density"), &TerrainScatter::get_preview_density);
+	ClassDB::bind_method(D_METHOD("set_preview_settle_seconds", "seconds"), &TerrainScatter::set_preview_settle_seconds);
+	ClassDB::bind_method(D_METHOD("get_preview_settle_seconds"), &TerrainScatter::get_preview_settle_seconds);
+	ClassDB::bind_method(D_METHOD("is_preview_active"), &TerrainScatter::is_preview_active);
+	ClassDB::bind_method(D_METHOD("set_clear_on_delete", "enabled"), &TerrainScatter::set_clear_on_delete);
+	ClassDB::bind_method(D_METHOD("get_clear_on_delete"), &TerrainScatter::get_clear_on_delete);
+	ClassDB::bind_method(D_METHOD("_check_removed"), &TerrainScatter::_check_removed);
+	ClassDB::bind_method(D_METHOD("_restore_after_removal"), &TerrainScatter::_restore_after_removal);
+	ClassDB::bind_method(D_METHOD("set_redraw_after_scatter", "enabled"), &TerrainScatter::set_redraw_after_scatter);
+	ClassDB::bind_method(D_METHOD("get_redraw_after_scatter"), &TerrainScatter::get_redraw_after_scatter);
+	ClassDB::bind_method(D_METHOD("set_btn_scatter_all", "pressed"), &TerrainScatter::set_btn_scatter_all);
+	ClassDB::bind_method(D_METHOD("get_btn_scatter_all"), &TerrainScatter::get_btn_scatter_all);
+	ClassDB::bind_method(D_METHOD("set_btn_clear_all", "pressed"), &TerrainScatter::set_btn_clear_all);
+	ClassDB::bind_method(D_METHOD("get_btn_clear_all"), &TerrainScatter::get_btn_clear_all);
+
+	ClassDB::bind_method(D_METHOD("set_btn_reset_defaults", "pressed"), &TerrainScatter::set_btn_reset_defaults);
+	ClassDB::bind_method(D_METHOD("get_btn_reset_defaults"), &TerrainScatter::get_btn_reset_defaults);
+	ClassDB::bind_method(D_METHOD("apply_setup", "force"), &TerrainScatter::apply_setup);
+	ClassDB::bind_method(D_METHOD("scatter_all"), &TerrainScatter::scatter_all);
+	ClassDB::bind_method(D_METHOD("scatter_all_overwriting"), &TerrainScatter::scatter_all_overwriting);
+	ClassDB::bind_method(D_METHOD("get_last_skipped_foreign_cells"), &TerrainScatter::get_last_skipped_foreign_cells);
+	ClassDB::bind_method(D_METHOD("_apply_undo_snapshot", "id", "use_after"), &TerrainScatter::_apply_undo_snapshot);
+	ClassDB::bind_method(D_METHOD("set_undo_memory_mb", "megabytes"), &TerrainScatter::set_undo_memory_mb);
+	ClassDB::bind_method(D_METHOD("get_undo_memory_mb"), &TerrainScatter::get_undo_memory_mb);
+	ClassDB::bind_method(D_METHOD("scatter_area", "area"), &TerrainScatter::scatter_area);
+	ClassDB::bind_method(D_METHOD("clear_all"), &TerrainScatter::clear_all);
+	ClassDB::bind_method(D_METHOD("clear_area", "area"), &TerrainScatter::clear_area);
+	ClassDB::bind_method(D_METHOD("get_terrain_height", "global_position"), &TerrainScatter::get_terrain_height);
+	ClassDB::bind_method(D_METHOD("is_busy"), &TerrainScatter::is_busy);
+	ClassDB::bind_method(D_METHOD("get_last_duration_ms"), &TerrainScatter::get_last_duration_ms);
+	ClassDB::bind_method(D_METHOD("get_last_instance_count"), &TerrainScatter::get_last_instance_count);
+	ClassDB::bind_method(D_METHOD("get_progress_total_cells"), &TerrainScatter::get_progress_total_cells);
+	ClassDB::bind_method(D_METHOD("get_progress_done_cells"), &TerrainScatter::get_progress_done_cells);
+	ClassDB::bind_method(D_METHOD("cancel_run"), &TerrainScatter::cancel_run);
+
+	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "terrain_path", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Terrain3D"), "set_terrain_path", "get_terrain_path");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "profile", PROPERTY_HINT_RESOURCE_TYPE, "ScatterProfile"), "set_profile", "get_profile");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "auto_update"), "set_auto_update", "get_auto_update");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "scatter_on_ready"), "set_scatter_on_ready", "get_scatter_on_ready");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "whole_terrain_without_volumes"), "set_whole_terrain_without_volumes", "get_whole_terrain_without_volumes");
+	ADD_GROUP("Live updates", "");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "pause_updates"), "set_pause_updates", "get_pause_updates");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "preview_while_dragging"), "set_preview_while_dragging", "get_preview_while_dragging");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "preview_density", PROPERTY_HINT_RANGE, "0.02,1,0.01"), "set_preview_density", "get_preview_density");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "preview_settle_seconds", PROPERTY_HINT_RANGE, "0.1,3,0.05,suffix:s"), "set_preview_settle_seconds", "get_preview_settle_seconds");
+	ADD_GROUP("Performance", "");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "debounce_seconds", PROPERTY_HINT_RANGE, "0,5,0.05,suffix:s"), "set_debounce_seconds", "get_debounce_seconds");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "apply_budget_ms", PROPERTY_HINT_RANGE, "0.5,50,0.5,suffix:ms"), "set_apply_budget_ms", "get_apply_budget_ms");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "batch_cells", PROPERTY_HINT_RANGE, "1,1024,1"), "set_batch_cells", "get_batch_cells");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "redraw_after_scatter"), "set_redraw_after_scatter", "get_redraw_after_scatter");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "debug_log"), "set_debug_log", "get_debug_log");
+	ADD_GROUP("Safety", "");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "undo_memory_mb", PROPERTY_HINT_RANGE, "0,4096,16,suffix:MB"), "set_undo_memory_mb", "get_undo_memory_mb");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "clear_on_delete"), "set_clear_on_delete", "get_clear_on_delete");
+	ADD_GROUP("Actions", "");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "scatter_all_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_scatter_all", "get_btn_scatter_all");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "clear_all_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_clear_all", "get_btn_clear_all");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "reset_to_defaults_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_reset_defaults", "get_btn_reset_defaults");
+
+	ADD_SIGNAL(MethodInfo("scatter_cancelled"));
+	ADD_SIGNAL(MethodInfo("scatter_finished", PropertyInfo(Variant::INT, "instances"), PropertyInfo(Variant::FLOAT, "duration_ms")));
+}

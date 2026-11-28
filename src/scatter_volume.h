@@ -1,0 +1,75 @@
+#pragma once
+
+#include <godot_cpp/classes/curve3d.hpp>
+#include <godot_cpp/classes/path3d.hpp>
+#include <godot_cpp/variant/aabb.hpp>
+#include <godot_cpp/variant/packed_string_array.hpp>
+#include <godot_cpp/variant/packed_vector2_array.hpp>
+#include <godot_cpp/variant/string.hpp>
+
+#include "scatter_resources.h"
+
+using namespace godot;
+
+class TerrainScatter;
+
+// Scene-tree groups used so a volume works anywhere in the scene, not only as a child of the TerrainScatter node.
+namespace sc_groups {
+inline constexpr const char *volumes = "terrain3d_scatter_volumes";
+inline constexpr const char *nodes = "terrain3d_scatter_nodes";
+} // namespace sc_groups
+
+// A closed spline (edit it with Godot's Path3D gizmo) that limits where scattering happens.
+// Child of a TerrainScatter node. Positive volumes scatter inside the shape; negative volumes cut holes.
+class ScatterVolume : public Path3D {
+	GDCLASS(ScatterVolume, Path3D);
+
+private:
+	bool enabled = true;
+	bool negative = false;
+	float edge_falloff = 3.f;
+	Ref<ScatterProfile> profile; // null = use the parent TerrainScatter's profile
+	AABB baked_bounds; // last scattered footprint, so moving/shrinking the volume clears what it left behind
+	float shape_radius = 10.f; // used by reset_to_circle / the reset button
+	String last_warning_key; // so the editor warning icon is only refreshed when the warnings actually change
+	bool suppress_notify = false; // set while we move curve points ourselves (draping) so nothing re-scatters
+
+	void notify_changed();
+	void on_curve_changed();
+
+protected:
+	static void _bind_methods();
+	void _notification(int p_what);
+
+public:
+	void set_enabled(bool v) { enabled = v; notify_changed(); }
+	bool get_enabled() const { return enabled; }
+	void set_negative(bool v) { negative = v; notify_changed(); }
+	bool get_negative() const { return negative; }
+	void set_edge_falloff(float v) { edge_falloff = v < 0.f ? 0.f : v; notify_changed(); }
+	float get_edge_falloff() const { return edge_falloff; }
+	void set_profile(const Ref<ScatterProfile> &p) { profile = p; notify_changed(); }
+	Ref<ScatterProfile> get_profile() const { return profile; }
+	void set_shape_radius(float v) { shape_radius = v < 0.5f ? 0.5f : v; }
+	float get_shape_radius() const { return shape_radius; }
+	void set_btn_reset_shape(bool v) { if (v) reset_to_circle(shape_radius); }
+	bool get_btn_reset_shape() const { return false; }
+	void set_btn_drape(bool v) { if (v) drape_on_terrain(); }
+	bool get_btn_drape() const { return false; }
+	void reset_to_circle(float p_radius, int p_points = 8);
+	// A5: moves every curve point onto the terrain surface (plus a small lift). Returns false if any point could not be placed.
+	bool drape_on_terrain();
+	void set_baked_bounds(const AABB &b) { baked_bounds = b; }
+	AABB get_baked_bounds() const { return baked_bounds; }
+
+	// Outline in world XZ (curve tessellated, transformed by this node's global transform).
+	PackedVector2Array get_polygon_xz() const;
+	AABB get_bounds() const;
+
+	// The TerrainScatter that uses this volume: the nearest ancestor, otherwise the first TerrainScatter in the scene. Null if none.
+	TerrainScatter *get_scatter() const;
+	void refresh_warnings();
+	PackedStringArray _get_configuration_warnings() const override;
+
+	void _ready() override;
+};
