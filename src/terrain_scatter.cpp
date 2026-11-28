@@ -981,6 +981,19 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		p.noise_threshold = L.noise_threshold;
 		p.noise_softness = L.noise_softness;
 		p.noise_octaves = L.noise_octaves;
+		// D4: curves -> lookup tables (64 samples across each curve's own X range)
+		auto bake = [](const Ref<Curve> &c, std::vector<float> &out) {
+			if (c.is_null() || c->get_point_count() == 0) return;
+			const float a = c->get_min_domain(), b = c->get_max_domain();
+			out.resize(64);
+			for (int k = 0; k < 64; k++) out[k] = c->sample_baked(a + (b - a) * (float)k / 63.f);
+		};
+		bake(L.slope_density_curve, p.slope_density);
+		bake(L.slope_scale_curve, p.slope_scale);
+		bake(L.height_density_curve, p.height_density);
+		bake(L.height_scale_curve, p.height_scale);
+		p.height_curve_from = L.height_curve_from;
+		p.height_curve_to = L.height_curve_to;
 		p.use_raster = L.use_exclusion_raster;
 		p.raster_res = L.raster_resolution;
 		float maxavoid = 0.f;

@@ -173,6 +173,11 @@ std::vector<ScatterWarning> scatter_layer_warnings(const ScatterLayer *p_layer, 
 		w.push_back({ "forbidden_textures", String(both.size() > 1 ? "Textures " : "Texture ") + id_list(both) + " are in both lists. Forbidden wins, so nothing is placed on " + (both.size() > 1 ? "them." : "it.") });
 	}
 
+	// D4: height curves need a real range
+	if ((p_layer->get_height_density_curve().is_valid() || p_layer->get_height_scale_curve().is_valid()) && p_layer->get_height_curve_to() <= p_layer->get_height_curve_from()) {
+		w.push_back({ "height_curve_to", "height_curve_to must be above height_curve_from, otherwise the height curves only use their first value." });
+	}
+
 	// noise
 	if (p_layer->get_noise_enabled() && p_layer->get_noise_threshold() - p_layer->get_noise_softness() >= 1.f) {
 		w.push_back({ "noise_threshold", "noise_threshold is so high that the noise mask hides the whole layer." });
@@ -448,7 +453,7 @@ bool ScatterInspectorPlugin::_parse_property(Object *p_object, Variant::Type p_t
 		return true;
 	}
 	if (!Object::cast_to<ScatterLayer>(p_object)) return false;
-	static const char *warned[] = { "mesh_ids", "scale_max", "slope_max_degrees", "height_max", "allowed_textures", "forbidden_textures", "noise_threshold", "avoid" };
+	static const char *warned[] = { "mesh_ids", "scale_max", "slope_max_degrees", "height_max", "allowed_textures", "forbidden_textures", "noise_threshold", "avoid", "height_curve_to" };
 	for (const char *k : warned) {
 		if (p_name == k) {
 			ScatterInlineWarning *w = memnew(ScatterInlineWarning);

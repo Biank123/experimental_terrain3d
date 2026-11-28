@@ -112,5 +112,23 @@
 		<member name="avoid" type="Array" setter="set_avoid" getter="get_avoid" default="[]">
 			Rules ([ScatterAvoidRule]) that keep this layer away from higher-priority layers. Each rule's layer is picked from a dropdown, and its [member ScatterAvoidRule.distance] is the overlap offset.
 		</member>
+		<member name="slope_density_curve" type="Curve" setter="set_slope_density_curve" getter="get_slope_density_curve">
+			Thins the layer out by slope. The curve's X range stands for 0 to 90 degrees, its value is how much of the density is kept (0 to 1, clamped). For example 1 on the left falling to 0 at the right: dense on flat ground, sparse on steep ground, with no hard line. Empty = no effect. Works together with [member slope_min_degrees] / [member slope_max_degrees], which stay hard limits.
+		</member>
+		<member name="slope_scale_curve" type="Curve" setter="set_slope_scale_curve" getter="get_slope_scale_curve">
+			Makes instances smaller by slope: the curve's X range stands for 0 to 90 degrees, its value multiplies the instance's scale (0 to 1, clamped). The footprint used by overlap rules shrinks with it. Empty = no effect.
+		</member>
+		<member name="height_density_curve" type="Curve" setter="set_height_density_curve" getter="get_height_density_curve">
+			Thins the layer out by height: the curve's X range stands for [member height_curve_from] to [member height_curve_to], its value is how much of the density is kept (0 to 1). Below the range the first value is used, above it the last. Empty = no effect.
+		</member>
+		<member name="height_scale_curve" type="Curve" setter="set_height_scale_curve" getter="get_height_scale_curve">
+			Makes instances smaller by height, for example smaller trees toward the tree line. X range = [member height_curve_from] to [member height_curve_to], value = scale multiplier (0 to 1). Empty = no effect.
+		</member>
+		<member name="height_curve_from" type="float" setter="set_height_curve_from" getter="get_height_curve_from" default="0.0">
+			World height (metres) where the height curves start (the left end of their X range).
+		</member>
+		<member name="height_curve_to" type="float" setter="set_height_curve_to" getter="get_height_curve_to" default="100.0">
+			World height (metres) where the height curves end (the right end of their X range). Must be above [member height_curve_from].
+		</member>
 	</members>
 </class>

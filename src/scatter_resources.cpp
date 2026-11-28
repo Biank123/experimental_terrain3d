@@ -5,6 +5,7 @@
 
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/core/class_db.hpp>
+#include <godot_cpp/variant/callable_method_pointer.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
 #include "terrain_scatter.h"
@@ -41,6 +42,14 @@ void ScatterAvoidRule::_validate_property(PropertyInfo &p_property) const {
 	if (!prof) return;
 	p_property.hint = PROPERTY_HINT_ENUM_SUGGESTION;
 	p_property.hint_string = String(",").join(prof->get_avoidable_names(layer));
+}
+
+void ScatterLayer::set_curve_ref(Ref<Curve> &r_slot, const Ref<Curve> &p_value) {
+	const Callable cb = callable_mp(this, &ScatterLayer::on_curve_changed);
+	if (r_slot.is_valid() && r_slot->is_connected("changed", cb)) r_slot->disconnect("changed", cb);
+	r_slot = p_value;
+	if (r_slot.is_valid() && !r_slot->is_connected("changed", cb)) r_slot->connect("changed", cb); // editing points re-scatters
+	emit_changed();
 }
 
 void ScatterLayer::relink_rules() {
@@ -188,6 +197,21 @@ void ScatterLayer::_bind_methods() {
 	SC_BIND_RANGE(ScatterLayer, noise_threshold, Variant::FLOAT, "0,1,0.01")
 	SC_BIND_RANGE(ScatterLayer, noise_softness, Variant::FLOAT, "0,0.5,0.01")
 	SC_BIND_RANGE(ScatterLayer, noise_octaves, Variant::INT, "1,6,1")
+	// D4
+	ClassDB::bind_method(D_METHOD("set_slope_density_curve", "curve"), &ScatterLayer::set_slope_density_curve);
+	ClassDB::bind_method(D_METHOD("get_slope_density_curve"), &ScatterLayer::get_slope_density_curve);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "slope_density_curve", PROPERTY_HINT_RESOURCE_TYPE, "Curve"), "set_slope_density_curve", "get_slope_density_curve");
+	ClassDB::bind_method(D_METHOD("set_slope_scale_curve", "curve"), &ScatterLayer::set_slope_scale_curve);
+	ClassDB::bind_method(D_METHOD("get_slope_scale_curve"), &ScatterLayer::get_slope_scale_curve);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "slope_scale_curve", PROPERTY_HINT_RESOURCE_TYPE, "Curve"), "set_slope_scale_curve", "get_slope_scale_curve");
+	ClassDB::bind_method(D_METHOD("set_height_density_curve", "curve"), &ScatterLayer::set_height_density_curve);
+	ClassDB::bind_method(D_METHOD("get_height_density_curve"), &ScatterLayer::get_height_density_curve);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "height_density_curve", PROPERTY_HINT_RESOURCE_TYPE, "Curve"), "set_height_density_curve", "get_height_density_curve");
+	ClassDB::bind_method(D_METHOD("set_height_scale_curve", "curve"), &ScatterLayer::set_height_scale_curve);
+	ClassDB::bind_method(D_METHOD("get_height_scale_curve"), &ScatterLayer::get_height_scale_curve);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "height_scale_curve", PROPERTY_HINT_RESOURCE_TYPE, "Curve"), "set_height_scale_curve", "get_height_scale_curve");
+	SC_BIND_RANGE(ScatterLayer, height_curve_from, Variant::FLOAT, "-1000,1000,0.1,or_less,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterLayer, height_curve_to, Variant::FLOAT, "-1000,1000,0.1,or_less,or_greater,suffix:m")
 
 	ADD_GROUP("Collision", "");
 	ClassDB::bind_method(D_METHOD("set_collision", "value"), &ScatterLayer::set_collision);

@@ -539,6 +539,57 @@ int main() {
 		CHECK(outside_square > 0, "stack: the later node still scatters where the earlier node has nothing");
 	}
 
+	// D4: slope and height curves
+	{
+		auto run = [&](const LayerParams &L, std::vector<Instance> &out) {
+			Scene s2; s2.terrain = &tv; s2.layers = { L };
+			for (int cz = 0; cz < 8; cz++) for (int cx = 0; cx < 8; cx++) {
+				CellGenerator g(s2);
+				CellResult r = g.generate(cx, cz);
+				out.insert(out.end(), r.per_layer[0].begin(), r.per_layer[0].end());
+			}
+		};
+		auto slope_at = [&](float x, float z) {
+			TerrainSample ts; TerrainView::Cursor cur;
+			sample_terrain(tv, x, z, ts, cur);
+			return slope_degrees(ts);
+		};
+		LayerParams base; base.name = "g"; base.seed = 101; base.density = 0.5f; base.footprint = 0.1f; base.scale_min = 1.f; base.scale_max = 1.f; base.mesh_ids = { 0 };
+		std::vector<Instance> plain, faded, shrunk;
+		run(base, plain);
+		LayerParams fade = base; fade.slope_density = { 1.f, 1.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f }; // full up to 10 deg, none from 20 deg
+		run(fade, faded);
+		LayerParams shrink = base; shrink.slope_scale = { 1.f, 0.2f }; // 1 at 0 deg down to 0.2 at 90 deg
+		run(shrink, shrunk);
+		auto count_steep = [&](const std::vector<Instance> &v, float above) {
+			size_t n = 0;
+			for (auto &in : v) n += slope_at(in.gx, in.gz) > above ? 1 : 0;
+			return n;
+		};
+		const size_t steep_plain = count_steep(plain, 20.5f), steep_faded = count_steep(faded, 20.5f);
+		size_t flat_plain = 0, flat_faded = 0;
+		for (auto &in : plain) flat_plain += slope_at(in.gx, in.gz) < 9.5f ? 1 : 0;
+		for (auto &in : faded) flat_faded += slope_at(in.gx, in.gz) < 9.5f ? 1 : 0;
+		printf("      slope density: steep (>20 deg) %zu -> %zu, flat (<10 deg) %zu -> %zu\n", steep_plain, steep_faded, flat_plain, flat_faded);
+		CHECK(steep_plain > 50 && steep_faded == 0, "D4: density curve at 0 removes instances on steep ground");
+		CHECK(flat_faded == flat_plain, "D4: density curve at 1 keeps every instance on flat ground (same positions)");
+		bool scale_ok = shrunk.size() == plain.size() && !shrunk.empty();
+		for (auto &in : shrunk) {
+			const float sc_len = std::sqrt(in.b[0] * in.b[0] + in.b[1] * in.b[1] + in.b[2] * in.b[2]);
+			const float expect = 1.f + (0.2f - 1.f) * (slope_at(in.gx, in.gz) / 90.f);
+			if (std::fabs(sc_len - expect) > 0.02f) scale_ok = false;
+			if (std::fabs(in.r - 0.1f * sc_len) > 1e-3f) scale_ok = false;
+		}
+		CHECK(scale_ok, "D4: scale curve shrinks each instance by its slope, footprint shrinks with it");
+		LayerParams hi = base; hi.height_density = { 1.f, 0.f }; hi.height_curve_from = -8.f; hi.height_curve_to = 8.f;
+		std::vector<Instance> hv; run(hi, hv);
+		size_t low = 0, high = 0;
+		for (auto &in : hv) (in.oy < 0.f ? low : high)++;
+		printf("      height density (1 at -8 m, 0 at +8 m): %zu below 0 m, %zu above\n", low, high);
+		CHECK(low > high * 2, "D4: height density curve thins out high ground");
+		CHECK(lut_sample({}, 0.3f) == 1.f && lut_sample({ 0.f, 2.f }, 1.f) == 1.f && std::fabs(lut_sample({ 0.f, 1.f }, 0.25f) - 0.25f) < 1e-6f, "D4: lookup: empty = 1, clamped to 0..1, linear");
+	}
+
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
 	return fails;
 }

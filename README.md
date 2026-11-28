@@ -53,6 +53,14 @@ The rules only see what the scatter places in the same profile; objects you pain
 
 Without the dropdown (a rule inside a layer that is not in any profile yet) `layer_name` is a plain text box.
 
+## Slope and height fades (D4)
+Each layer has four optional curves in its **Filters** group, for soft changes instead of hard limits:
+- `slope_density_curve`: how much of the density is kept, by slope. X = 0..90 degrees (the curve's own X range), value 0..1. Example: 1 on the left falling to 0 on the right, so grass thins out as the ground gets steeper.
+- `slope_scale_curve`: scale multiplier by slope (0..1). Example: 1 down to 0.4, so grass gets smaller on slopes. Footprints for overlap rules shrink with it.
+- `height_density_curve` / `height_scale_curve`: the same by world height, over `height_curve_from`..`height_curve_to` metres (default 0..100). Example: smaller and fewer trees toward the tree line.
+
+Values are clamped to 0..1 (curves only thin out and shrink). Empty = no effect. Editing a curve's points re-scatters live. `slope_min/max_degrees` and `height_min/max` stay hard cut-offs; use them together, for example a hard limit at 45 degrees and a fade from 10 to 40. Placement stays deterministic: the same seed gives the same result, and lowering a density curve only removes instances, the others stay where they were.
+
 ## Several TerrainScatter nodes: the stack (D7)
 You can add several TerrainScatter nodes to one terrain, each with its own rules. They form a **stack**: they are applied in Scene-dock order (top first), and each one builds on the ones above it. Reorder them by dragging in the Scene dock.
 - **Nodes can share meshes.** The same mesh ID can be used by several nodes (for example the same rock in "Rocks & trees" and in "Riverbank"). Terrain3D keeps one list of instances per mesh per 32 m cell, so whichever node writes a cell also adds the other nodes' instances of the shared meshes in that cell. It works them out from their settings, the same way volumes of one node are merged. Nobody overwrites anybody, and the result is the same whichever node updates last.

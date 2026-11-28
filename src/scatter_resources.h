@@ -1,5 +1,6 @@
 #pragma once
 
+#include <godot_cpp/classes/curve.hpp>
 #include <godot_cpp/classes/packed_scene.hpp>
 #include <godot_cpp/classes/resource.hpp>
 #include <godot_cpp/variant/array.hpp>
@@ -134,6 +135,23 @@ public:
 	SC_PROP(float, noise_threshold, 0.5f)
 	SC_PROP(float, noise_softness, 0.1f)
 	SC_PROP(int, noise_octaves, 3)
+
+	// D4: soft fades. Each curve gives a multiplier (0..1, clamped) across its own X range: slope curves map 0..90 degrees,
+	// height curves map height_curve_from..height_curve_to metres onto the curve's X range. Empty = no effect.
+	// Density curves thin the layer out; scale curves make it smaller. Editing a curve's points re-scatters.
+	Ref<Curve> slope_density_curve, slope_scale_curve, height_density_curve, height_scale_curve;
+	void set_slope_density_curve(const Ref<Curve> &v) { set_curve_ref(slope_density_curve, v); }
+	Ref<Curve> get_slope_density_curve() const { return slope_density_curve; }
+	void set_slope_scale_curve(const Ref<Curve> &v) { set_curve_ref(slope_scale_curve, v); }
+	Ref<Curve> get_slope_scale_curve() const { return slope_scale_curve; }
+	void set_height_density_curve(const Ref<Curve> &v) { set_curve_ref(height_density_curve, v); }
+	Ref<Curve> get_height_density_curve() const { return height_density_curve; }
+	void set_height_scale_curve(const Ref<Curve> &v) { set_curve_ref(height_scale_curve, v); }
+	Ref<Curve> get_height_scale_curve() const { return height_scale_curve; }
+	SC_PROP(float, height_curve_from, 0.f)
+	SC_PROP(float, height_curve_to, 100.f)
+	void on_curve_changed() { emit_changed(); }
+	void set_curve_ref(Ref<Curve> &r_slot, const Ref<Curve> &p_value);
 
 	// C1: collision for this layer's instances (empty = none, e.g. grass). Read by a ScatterCollider. Changing it does NOT
 	// re-scatter anything; it only tells the collider (signal collision_changed).

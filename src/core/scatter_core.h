@@ -265,6 +265,12 @@ struct LayerParams {
 	float noise_freq = 0.02f, noise_threshold = 0.5f, noise_softness = 0.1f;
 	int noise_octaves = 3;
 
+	// D4: soft fades by slope and height. Each is a lookup table of multipliers (0..1) sampled evenly over its domain
+	// (slope: 0..90 degrees; height: height_curve_from..height_curve_to metres). Empty = 1 (no effect).
+	// Density multipliers thin instances out (deterministic acceptance); scale multipliers shrink them.
+	std::vector<float> slope_density, slope_scale, height_density, height_scale;
+	float height_curve_from = 0.f, height_curve_to = 100.f;
+
 	std::vector<AvoidRule> avoid;
 	bool use_raster = false; // dense layers: O(1) exclusion lookups
 	float raster_res = 0.5f; // metres per texel
@@ -303,6 +309,29 @@ struct Scene {
 	std::vector<std::shared_ptr<const Mask>> holes; // optional: never scatter inside
 	float cell_size() const { return 32.f * terrain->vertex_spacing; }
 };
+
+// D4: linear lookup in an evenly sampled table of multipliers over t = 0..1. Empty = 1. Result clamped to 0..1.
+inline float lut_sample(const std::vector<float> &p_lut, float p_t) {
+	if (p_lut.empty()) return 1.f;
+	if (p_lut.size() == 1) return std::min(1.f, std::max(0.f, p_lut[0]));
+	const float t = std::min(1.f, std::max(0.f, p_t)) * (float)(p_lut.size() - 1);
+	const size_t i = std::min((size_t)t, p_lut.size() - 2);
+	const float f = t - (float)i;
+	const float v = p_lut[i] + (p_lut[i + 1] - p_lut[i]) * f;
+	return std::min(1.f, std::max(0.f, v));
+}
+inline float slope_degrees(const TerrainSample &ts) {
+	return std::acos(std::min(1.f, std::max(-1.f, ts.ny))) * (180.f / 3.14159265f);
+}
+inline float height_t(const LayerParams &L, float y) {
+	const float span = L.height_curve_to - L.height_curve_from;
+	return span > 1e-6f ? (y - L.height_curve_from) / span : 0.f;
+}
+// D4: scale multiplier of a candidate from its ground (slope and height)
+inline float env_scale(const LayerParams &L, const TerrainSample &ts) {
+	if (L.slope_scale.empty() && L.height_scale.empty()) return 1.f;
+	return lut_sample(L.slope_scale, slope_degrees(ts) / 90.f) * lut_sample(L.height_scale, height_t(L, ts.y));
+}
 
 // ---------------------------------------------------------------- generator
 class CellGenerator {
@@ -386,6 +415,10 @@ private:
 					if (weight(id) >= L.tex_min_weight) { ok = true; break; }
 				if (!ok) return false;
 			}
+		}
+		if (!L.slope_density.empty() || !L.height_density.empty()) { // D4: soft fade by slope / height
+			const float m = lut_sample(L.slope_density, slope / 90.f) * lut_sample(L.height_density, height_t(L, ts.y));
+			if (u01(h, 12) >= m) return false;
 		}
 		if (L.noise_enabled) {
 			float n = fbm(L.seed ^ 0x6A09E667ull, x * L.noise_freq, z * L.noise_freq, L.noise_octaves);
@@ -474,7 +507,7 @@ private:
 		}
 		std::vector<Cand> out;
 		for (const Cand &c : in) {
-			float rp = L.footprint * lerp_scale(L, c.h);
+			float rp = L.footprint * lerp_scale(L, c.h) * env_scale(L, c.ts); // D4: footprint shrinks with the instance
 			bool ok = true;
 			for (auto &pr : list) {
 				const Instance &o = *pr.first;
@@ -528,7 +561,7 @@ private:
 
 	Instance finalize(const LayerParams &L, const Cand &c) {
 		Instance in{};
-		const float s = lerp_scale(L, c.h);
+		const float s = lerp_scale(L, c.h) * env_scale(L, c.ts); // D4: smaller on steep / high ground when asked
 		const float ys = s * (1.f + L.y_scale_variation * (u01(c.h, 5) * 2.f - 1.f));
 		// up vector: blend world-up with terrain normal, then random tilt
 		float ux = c.ts.nx * L.align_to_normal, uy = 1.f + (c.ts.ny - 1.f) * L.align_to_normal, uz = c.ts.nz * L.align_to_normal;
