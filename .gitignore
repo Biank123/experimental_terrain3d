@@ -1,1 +1,39 @@
+# godot-cpp is fetched separately (see README)
 /godot-cpp
+
+# SCons build output
+*.os
+*.o
+*.obj
+.sconsign*.dblite
+/src/gen/
+
+# Compiled extension binaries (build them with scons; see bin/BUILD_ME.txt)
+/project/addons/terrain3d_scatter/bin/*
+!/project/addons/terrain3d_scatter/bin/BUILD_ME.txt
+*.so
+*.dll
+*.dylib
+*.framework/
+*.lib
+*.exp
+*.pdb
+*.a
+
+# Godot editor cache
+.godot/
+*.tmp
+
+# Unit test binaries
+/tests/core_test
+/tests/*.exe
+
+# Python / editors / OS
+__pycache__/
+*.pyc
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
