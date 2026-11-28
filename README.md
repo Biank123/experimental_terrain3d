@@ -53,6 +53,24 @@ The rules only see what the scatter places in the same profile; objects you pain
 
 Without the dropdown (a rule inside a layer that is not in any profile yet) `layer_name` is a plain text box.
 
+## Terrain changes: mounds, dips and protect areas (F1, D5)
+Example: rocks sit on small mounds, grass grows on the mounds' slopes.
+1. On the rock layer, open **Terrain** and set **`terrain_influence`** to a new ScatterTerrainInfluence: `type` Mound, `height` 0.3 m, `offset` 0.15 m, `falloff` 1 m (all scaled with each rock).
+   - `shape` **Object outline** (default): the mound follows the rock's own shape at ground level (read once per mesh from its lowest `outline_height`), turned and scaled with each instance. `offset` is how far beyond that outline it stays at full height. **Circle** uses the layer's footprint instead.
+   - **Randomness** group: `height_random` and `size_random` vary each mound, `noise_amount` / `noise_scale` make the edge irregular, `bumpiness` roughens the top. All fixed per instance, so nothing flickers.
+2. The terrain rises around every rock as soon as the layer re-scatters. Layers placed after the rocks (lower priority) stand on the mounds; the rock itself is placed on the ground without its own mound, so it looks bedded in.
+3. **Protect hand-made terrain:** add a ScatterVolume, set **`mode`** to **Protect terrain** (blue outline). No TerrainScatter on this terrain changes the ground inside it, wherever the volume sits in the scene; `feather` fades the protection in over a few metres inside the edge. It still scatters inside unless `also_block_scatter` is on.
+
+How it stays non-destructive: each node remembers only what it **added** (a height delta per 32 px cell, saved as `scatter_terrain_delta_<id>.dat` next to the terrain data). Terrain3D's heights = your terrain + every node's delta. So:
+- moving a volume, removing the layer or emptying `terrain_influence` takes the old mound back out exactly;
+- what you sculpt by hand afterwards stays: it becomes part of your terrain, and the mounds are re-applied on top of it;
+- **Scatter all** and **Clear all** include the terrain changes in their Ctrl+Z step; deleting the node takes its changes out;
+- with several TerrainScatter nodes, each starts from your terrain plus the changes of the nodes **above** it in the Scene dock, and a change cascades to the nodes below.
+
+On the TerrainScatter node (**Terrain changes** group): `terrain_changes` off takes all of this node's changes out; **bake_terrain_changes_now** keeps the terrain as it is and forgets the record (the mounds become part of your terrain, `terrain_changes` turns off; Ctrl+Z undoes it).
+
+Terrain changes are made in the editor only; a running game uses the terrain as saved. Old scenes: a volume with `negative = true` loads as `mode` Hole.
+
 ## Variants from one scene (D8)
 Example: five rocks modelled side by side in `rocks.glb`.
 1. On the layer, set **`variant_source`** to that scene and press **Import variants** right under it.

@@ -623,7 +623,7 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 	const float fallback_y = xf.origin.y;
 	const Pen pen{ p_overlay, p_camera };
 
-	const Color base = !v->get_enabled() ? Color(0.62f, 0.62f, 0.62f) : (v->get_negative() ? Color(0.95f, 0.33f, 0.28f) : Color(0.35f, 0.88f, 0.45f));
+	const Color base = !v->get_enabled() ? Color(0.62f, 0.62f, 0.62f) : (v->is_protect() ? Color(0.35f, 0.6f, 1.f) : (v->is_hole() ? Color(0.95f, 0.33f, 0.28f) : Color(0.35f, 0.88f, 0.45f)));
 
 	// outline draped on the terrain, sampled about every metre
 	const PackedVector2Array poly = v->get_polygon_xz();
@@ -652,9 +652,10 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 		}
 		pen.closed_line(world, base, 3.f, true);
 
-		// where edge_falloff begins
-		if (v->get_edge_falloff() > 0.f && !v->get_negative()) {
-			TypedArray<PackedVector2Array> inner = Geometry2D::get_singleton()->offset_polygon(poly, -v->get_edge_falloff(), Geometry2D::JOIN_ROUND);
+		// where edge_falloff (scatter) or feather (protect, D5) begins
+		const float inset = v->is_scatter() ? v->get_edge_falloff() : (v->is_protect() ? v->get_feather() : 0.f);
+		if (inset > 0.f) {
+			TypedArray<PackedVector2Array> inner = Geometry2D::get_singleton()->offset_polygon(poly, -inset, Geometry2D::JOIN_ROUND);
 			for (int k = 0; k < inner.size(); k++) {
 				const PackedVector2Array ring = inner[k];
 				std::vector<sc::P2> rp;
@@ -727,7 +728,8 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 			// live instance estimate under the shape
 			String label;
 			if (!v->get_enabled()) label = "disabled";
-			else if (v->get_negative()) label = "hole";
+			else if (v->is_protect()) label = v->get_also_block_scatter() ? "protect terrain + hole" : "protect terrain";
+			else if (v->is_hole()) label = "hole";
 			else label = String("~") + with_commas((int64_t)std::llround(v->estimate_instance_count())) + " instances";
 			label += String::utf8("  ·  ") + String::num_int64(c->get_point_count()) + " points";
 			text(s + Vector2(-200.f, 30.f), label, HORIZONTAL_ALIGNMENT_CENTER, 400.f, Color(1, 1, 1));

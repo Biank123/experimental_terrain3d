@@ -67,8 +67,21 @@
 		<member name="enabled" type="bool" setter="set_enabled" getter="get_enabled" default="true">
 			Turn this area on or off. Turning it off clears what it scattered.
 		</member>
+		<member name="mode" type="int" setter="set_mode" getter="get_mode" default="0">
+			What the shape does:
+			[b]Scatter[/b] (0): the layers of its profile are scattered inside.
+			[b]Hole[/b] (1): nothing is scattered inside (paths, clearings, buildings). Holes have a hard edge and only apply together with a Scatter volume.
+			[b]Protect terrain[/b] (2): no TerrainScatter on this terrain changes the terrain inside (mounds, dips, and later paths and paint), wherever this volume sits in the scene. Use it to guard terrain you sculpted by hand. Scattering still happens inside unless [member also_block_scatter] is on. Drawn in blue.
+			The inspector shows only the settings of the chosen mode.
+		</member>
+		<member name="feather" type="float" setter="set_feather" getter="get_feather" default="4.0">
+			Protect terrain only. Metres inside the outline over which the protection fades in, so a change that runs into the area fades out instead of ending in a step.
+		</member>
+		<member name="also_block_scatter" type="bool" setter="set_also_block_scatter" getter="get_also_block_scatter" default="false">
+			Protect terrain only. Also acts as a Hole: nothing is scattered inside.
+		</member>
 		<member name="negative" type="bool" setter="set_negative" getter="get_negative" default="false">
-			Cut a hole: nothing is scattered inside this shape (for paths, clearings, buildings). Holes have a hard edge and only apply together with a positive volume.
+			Deprecated, use [member mode]. [code]true[/code] = Hole. Scenes saved before [member mode] existed load with it, then save [member mode] instead.
 		</member>
 		<member name="edge_falloff" type="float" setter="set_edge_falloff" getter="get_edge_falloff" default="3.0">
 			Distance in metres over which density fades to zero toward the edge. 0 = hard edge.

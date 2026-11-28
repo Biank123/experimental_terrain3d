@@ -104,6 +104,39 @@ void ScatterLayer::set_curve_ref(Ref<Curve> &r_slot, const Ref<Curve> &p_value) 
 	emit_changed();
 }
 
+// Object outline shows outline_height; Circle uses the layer's footprint and has nothing extra.
+void ScatterTerrainInfluence::_validate_property(PropertyInfo &p_property) const {
+	if (p_property.name == StringName("outline_height") && shape != 1) p_property.usage = PROPERTY_USAGE_STORAGE;
+}
+
+void ScatterTerrainInfluence::_bind_methods() {
+	SC_BIND(ScatterTerrainInfluence, enabled, Variant::BOOL)
+	ClassDB::bind_method(D_METHOD("set_type", "value"), &ScatterTerrainInfluence::set_type);
+	ClassDB::bind_method(D_METHOD("get_type"), &ScatterTerrainInfluence::get_type);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "type", PROPERTY_HINT_ENUM, "Mound,Dip"), "set_type", "get_type");
+	ClassDB::bind_method(D_METHOD("set_shape", "value"), &ScatterTerrainInfluence::set_shape);
+	ClassDB::bind_method(D_METHOD("get_shape"), &ScatterTerrainInfluence::get_shape);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "shape", PROPERTY_HINT_ENUM, "Circle,Object outline"), "set_shape", "get_shape");
+	SC_BIND_RANGE(ScatterTerrainInfluence, outline_height, Variant::FLOAT, "0.01,10,0.01,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterTerrainInfluence, height, Variant::FLOAT, "0,10,0.01,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterTerrainInfluence, offset, Variant::FLOAT, "-10,50,0.01,or_less,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterTerrainInfluence, falloff, Variant::FLOAT, "0,50,0.01,or_greater,suffix:m")
+	ADD_GROUP("Randomness", "");
+	SC_BIND_RANGE(ScatterTerrainInfluence, height_random, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_RANGE(ScatterTerrainInfluence, size_random, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_RANGE(ScatterTerrainInfluence, noise_amount, Variant::FLOAT, "0,5,0.01,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterTerrainInfluence, noise_scale, Variant::FLOAT, "0.05,20,0.01,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterTerrainInfluence, bumpiness, Variant::FLOAT, "0,1,0.01")
+}
+
+void ScatterLayer::set_terrain_influence(const Ref<ScatterTerrainInfluence> &v) {
+	const Callable cb = callable_mp(this, &ScatterLayer::on_curve_changed);
+	if (terrain_influence.is_valid() && terrain_influence->is_connected("changed", cb)) terrain_influence->disconnect("changed", cb);
+	terrain_influence = v;
+	if (terrain_influence.is_valid() && !terrain_influence->is_connected("changed", cb)) terrain_influence->connect("changed", cb);
+	emit_changed();
+}
+
 void ScatterLayer::relink_rules() {
 	for (const Ref<ScatterRule> &r : get_rules()) r->owner_layer_id = (int64_t)get_instance_id();
 }
@@ -272,6 +305,11 @@ void ScatterLayer::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "height_scale_curve", PROPERTY_HINT_RESOURCE_TYPE, "Curve"), "set_height_scale_curve", "get_height_scale_curve");
 	SC_BIND_RANGE(ScatterLayer, height_curve_from, Variant::FLOAT, "-1000,1000,0.1,or_less,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterLayer, height_curve_to, Variant::FLOAT, "-1000,1000,0.1,or_less,or_greater,suffix:m")
+
+	ADD_GROUP("Terrain", "");
+	ClassDB::bind_method(D_METHOD("set_terrain_influence", "value"), &ScatterLayer::set_terrain_influence);
+	ClassDB::bind_method(D_METHOD("get_terrain_influence"), &ScatterLayer::get_terrain_influence);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "terrain_influence", PROPERTY_HINT_RESOURCE_TYPE, "ScatterTerrainInfluence"), "set_terrain_influence", "get_terrain_influence");
 
 	ADD_GROUP("Collision", "");
 	ClassDB::bind_method(D_METHOD("set_collision", "value"), &ScatterLayer::set_collision);

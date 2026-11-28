@@ -129,6 +129,34 @@ protected:
 	static void _bind_methods();
 };
 
+// F1 / D6 (first part): how a layer's instances change the terrain: a mound (raise) or dip (lower) around each one.
+// Sizes are for an unscaled instance and grow with each instance's scale. The change is stored separately from your
+// terrain (see TerrainScatter, terrain changes), so removing the layer or switching this off restores your terrain.
+class ScatterTerrainInfluence : public Resource {
+	GDCLASS(ScatterTerrainInfluence, Resource);
+
+public:
+	SC_PROP(bool, enabled, true)
+	SC_PROP(int, type, 0) // 0 Mound, 1 Dip
+	int shape = 1; // 0 Circle (the layer's footprint), 1 Object outline (from the mesh)
+	void set_shape(int v) { shape = v; emit_changed(); notify_property_list_changed(); }
+	int get_shape() const { return shape; }
+	SC_PROP(float, outline_height, 0.3f) // object outline: the part of the mesh this close to its base counts
+	SC_PROP(float, height, 0.3f)
+	SC_PROP(float, offset, 0.15f) // m beyond the shape at full height
+	SC_PROP(float, falloff, 1.f)
+	// randomness, so no two mounds look the same
+	SC_PROP(float, height_random, 0.3f)
+	SC_PROP(float, size_random, 0.25f)
+	SC_PROP(float, noise_amount, 0.25f)
+	SC_PROP(float, noise_scale, 1.5f)
+	SC_PROP(float, bumpiness, 0.3f)
+
+protected:
+	static void _bind_methods();
+	void _validate_property(PropertyInfo &p_property) const;
+};
+
 class ScatterProfile;
 
 class ScatterLayer : public Resource {
@@ -218,6 +246,11 @@ public:
 	SC_PROP(float, height_curve_to, 100.f)
 	void on_curve_changed() { emit_changed(); }
 	void set_curve_ref(Ref<Curve> &r_slot, const Ref<Curve> &p_value);
+
+	// F1: terrain change around each instance (null = none)
+	Ref<ScatterTerrainInfluence> terrain_influence;
+	void set_terrain_influence(const Ref<ScatterTerrainInfluence> &v);
+	Ref<ScatterTerrainInfluence> get_terrain_influence() const { return terrain_influence; }
 
 	// C1: collision for this layer's instances (empty = none, e.g. grass). Read by a ScatterCollider. Changing it does NOT
 	// re-scatter anything; it only tells the collider (signal collision_changed).

@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ScatterTerrainInfluence" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		A mound or dip in the terrain around each instance of a layer.
+	</brief_description>
+	<description>
+		Used in [member ScatterLayer.terrain_influence]. Sizes are for an unscaled instance and grow with each instance's scale. Where the mounds of several instances overlap, the highest one counts (they do not pile up); dips take the deepest.
+		The change is written through the node's terrain changes ([member TerrainScatter.terrain_changes]), masked by protect-terrain volumes, and taken back out when the layer, this resource or the volume goes away.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="enabled" type="bool" setter="set_enabled" getter="get_enabled" default="true">
+			Off = no terrain change (a quick way to compare).
+		</member>
+		<member name="type" type="int" setter="set_type" getter="get_type" default="0">
+			[b]Mound[/b] (0) raises the ground, [b]Dip[/b] (1) lowers it.
+		</member>
+		<member name="shape" type="int" setter="set_shape" getter="get_shape" default="1">
+			[b]Object outline[/b] (1): the mound follows the shape of the object where it meets the ground: a long rock gets a long mound, it turns and scales with each instance. The outline is read once per mesh from the part of the mesh within [member outline_height] of its lowest point, so a tree gives the outline of its trunk, not its canopy. A mesh with nothing usable falls back to the circle.
+			[b]Circle[/b] (0): a circle the size of the layer's footprint ([member ScatterLayer.footprint_radius]).
+		</member>
+		<member name="outline_height" type="float" setter="set_outline_height" getter="get_outline_height" default="0.3">
+			Object outline only. How much of the mesh, measured up from its lowest point, defines the outline (in mesh units, before scale).
+		</member>
+		<member name="height" type="float" setter="set_height" getter="get_height" default="0.3">
+			Metres up (Mound) or down (Dip) at full strength, for an instance of scale 1.
+		</member>
+		<member name="offset" type="float" setter="set_offset" getter="get_offset" default="0.15">
+			Metres beyond the shape that are still at full height: the mound's edge sits this far outside the object. Below 0 the full-height part stays inside the object.
+		</member>
+		<member name="falloff" type="float" setter="set_falloff" getter="get_falloff" default="1.0">
+			Metres after that over which the mound fades smoothly back to your terrain.
+		</member>
+		<member name="height_random" type="float" setter="set_height_random" getter="get_height_random" default="0.3">
+			0 to 1. Each instance's mound is up to this much lower (0.3 = between 70 % and 100 % of [member height]). Fixed per instance, so it doesn't flicker on re-scatter.
+		</member>
+		<member name="size_random" type="float" setter="set_size_random" getter="get_size_random" default="0.25">
+			0 to 1. Each instance's [member offset] and [member falloff] are up to this much smaller.
+		</member>
+		<member name="noise_amount" type="float" setter="set_noise_amount" getter="get_noise_amount" default="0.25">
+			Metres. The edge of the mound wobbles in and out by up to this much, so it is never a clean ring. 0 = smooth edge.
+		</member>
+		<member name="noise_scale" type="float" setter="set_noise_scale" getter="get_noise_scale" default="1.5">
+			Metres. The size of the wobbles and bumps: small = ragged, large = gentle.
+		</member>
+		<member name="bumpiness" type="float" setter="set_bumpiness" getter="get_bumpiness" default="0.3">
+			0 to 1. The top of the mound rises and falls by up to this fraction of the height.
+		</member>
+	</members>
+</class>

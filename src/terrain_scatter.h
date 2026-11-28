@@ -52,11 +52,16 @@ private:
 		std::vector<std::unique_ptr<VolumeScene>> partners;
 		std::set<int> shared_ids; // mesh ids this node shares with at least one other node
 		std::map<int, std::vector<uint64_t>> partner_nodes; // shared mesh id -> the other nodes using it
+		// F1 / D5: protect-terrain areas of every node on this terrain, and whether any scene changes the terrain.
+		std::vector<std::shared_ptr<const sc::Mask>> protect;
+		bool any_influence = false;
 	};
 	struct CellParts {
 		int cx = 0, cz = 0;
 		std::vector<sc::CellResult> parts; // one per VolumeScene
 		std::vector<sc::CellResult> partner_parts; // D7 shared meshes: one per Snapshot::partners scene
+		bool has_delta = false; // F1: delta holds this node's terrain change for the cell (else: none)
+		std::vector<float> delta;
 	};
 	struct Batch {
 		std::shared_ptr<Snapshot> snap;
@@ -111,6 +116,7 @@ private:
 	struct VolumeRecord {
 		AABB bounds; // current + last baked footprint
 		std::vector<int> mesh_ids; // mesh ids its profile owns
+		int mode = 0; // D5: the volume's mode when last seen (a protect area that changes affects every node)
 	};
 	std::map<uint64_t, VolumeRecord> volume_records;
 	bool volumes_initialized = false;
@@ -132,9 +138,11 @@ private:
 		int rec_before = -1; // record count before / after (-1 = not recorded)
 		int rec_after = -1;
 	};
+	using DeltaCells = std::map<std::pair<int, int>, std::vector<float>>; // F1: cell -> delta (empty vector = none)
 	struct UndoSnapshot {
 		String title;
 		std::map<sc::CellKey, UndoEntry> entries;
+		DeltaCells delta_before, delta_after; // F1
 		int64_t instances = 0; // instances held in the before-images (memory estimate)
 	};
 	struct Recorder {
@@ -142,6 +150,7 @@ private:
 		bool overflow = false;
 		String title;
 		std::map<sc::CellKey, UndoEntry> entries;
+		DeltaCells delta_before; // F1: terrain-change cells as they were before the run
 		int64_t instances = 0;
 	};
 	Recorder recorder;
@@ -184,6 +193,31 @@ private:
 	void add_upstream_layers(const std::vector<Ref<ScatterLayer>> &p_layers, VolumeScene &r_vs, std::map<std::string, std::vector<int>> &r_names);
 	// D7: later nodes whose rules point at this node get the cells this node is about to redo (plus a ring).
 	void cascade_dirty(const std::set<std::pair<int, int>> &p_cells);
+
+	// F1: non-destructive terrain changes (editor only). Terrain3D's heights = your terrain + every node's delta.
+	// This node's delta is kept per 32 px cell and saved next to the terrain data (scatter_terrain_delta_<uid>.dat).
+	bool terrain_changes = true;
+	sc::DeltaStore delta;
+	bool delta_loaded = false;
+	String delta_loaded_path;
+	bool delta_dirty = false;
+	bool delta_unsaved_warned = false;
+	std::map<std::pair<int, int>, std::vector<float>> height_diffs; // region -> pending height changes (region_size^2)
+	std::set<std::pair<int, int>> delta_changed_cells; // cells whose delta changed since the last flush (stack cascade)
+	String get_delta_path() const;
+	void load_delta();
+	void save_delta();
+	bool terrain_changes_active() const;
+	// Sets this node's delta for one cell to p_new (N*N floats) and queues the height difference. Notes the old cell for undo.
+	void write_delta_cell(int p_cx, int p_cz, const float *p_new, int p_region_size);
+	// Writes the queued height differences into Terrain3D (one pass per region), updates its maps and collision, and
+	// tells the later nodes of the stack which cells changed under them.
+	void flush_heights(Object *p_terrain);
+	// D5: masks of the enabled protect-terrain volumes of every node on this terrain.
+	std::vector<std::shared_ptr<const sc::Mask>> collect_protect_masks(Object *p_terrain) const;
+	// D5: a protect area changed: every other node on the terrain redoes those cells.
+	void dirty_other_nodes(const std::set<std::pair<int, int>> &p_cells, const char *p_reason);
+	std::set<std::pair<int, int>> cells_of(const AABB &p_area) const;
 
 	uint64_t run_start_usec = 0;
 	int64_t run_instances = 0;
@@ -331,6 +365,20 @@ public:
 	void set_scatter_uid(const String &v) { scatter_uid = v; }
 	// B5b: names of the isolated layers in this node's profile and its volumes' profiles (empty = none isolated).
 	PackedStringArray get_isolated_layer_names() const;
+	// F1: terrain changes (mounds and dips of layers with a terrain_influence; later: paths, flatten). Editor only.
+	void set_terrain_changes(bool v);
+	bool get_terrain_changes() const { return terrain_changes; }
+	// F1: keeps the terrain as it is now and forgets this node's delta, then turns terrain_changes off: the changes
+	// become part of your terrain. One undo step.
+	void bake_terrain_changes();
+	void set_btn_bake_terrain(bool v) { if (v) bake_terrain_changes(); }
+	bool get_btn_bake_terrain() const { return false; }
+	int64_t get_terrain_delta_cell_count() const { return (int64_t)delta.cells.size(); }
+	// F1: this node's delta (loaded on first use). Later nodes read it to rebuild their starting terrain.
+	const sc::DeltaStore &terrain_delta();
+	// F1 internal (undo of Bake): replaces the stored delta without touching the terrain.
+	void _set_delta_data(const PackedByteArray &p_data);
+	PackedByteArray _get_delta_data() const;
 	// B2: the Terrain3D node this scatter writes to (null if none). Used by the outline editor for ray casts.
 	Object *get_terrain_object() const { return get_terrain(); }
 	// World-space terrain height at p_global's X/Z, or NAN when unknown (no terrain, no region, hole).

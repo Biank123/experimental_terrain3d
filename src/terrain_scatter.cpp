@@ -4,12 +4,16 @@
 #include "scatter_editor_plugin.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <string>
 
+#include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/file_access.hpp>
+#include <godot_cpp/classes/array_mesh.hpp>
 #include <godot_cpp/classes/mesh.hpp>
 #include <godot_cpp/classes/rendering_server.hpp>
 #include <godot_cpp/classes/editor_undo_redo_manager.hpp>
@@ -57,8 +61,8 @@ static void collect_owned_ids(const Ref<ScatterProfile> &p_profile, std::vector<
 // the mesh origin so an off-centre mesh still gets covered). Returns -1 when the asset has no usable mesh, then the layer's
 // footprint_radius is used. Terrain3DMeshAsset.get_mesh takes an optional LOD; the call is made to fit whatever signature the
 // installed Terrain3D version has.
-static float mesh_footprint_radius(const Ref<Resource> &p_asset) {
-	if (p_asset.is_null() || !p_asset->has_method("get_mesh")) return -1.f;
+static Ref<Mesh> asset_mesh(const Ref<Resource> &p_asset) {
+	if (p_asset.is_null() || !p_asset->has_method("get_mesh")) return Ref<Mesh>();
 	int needed = 0;
 	TypedArray<Dictionary> methods = p_asset->get_method_list();
 	for (int i = 0; i < methods.size(); i++) {
@@ -72,8 +76,49 @@ static float mesh_footprint_radius(const Ref<Resource> &p_asset) {
 	Variant mv;
 	if (needed <= 0) mv = p_asset->call("get_mesh");
 	else if (needed == 1) mv = p_asset->call("get_mesh", 0);
-	else return -1.f;
-	Ref<Mesh> mesh = mv;
+	else return Ref<Mesh>();
+	return mv;
+}
+
+// F1: ground outline of an asset's LOD0 mesh (its base slice), cached per mesh resource and slice height. The cache
+// only grows by one small map per mesh; a reimported mesh is a new resource and gets its own entry.
+static std::shared_ptr<const sc::Footprint> mesh_footprint(const Ref<Resource> &p_asset, float p_slice) {
+	static std::map<std::pair<uint64_t, int>, std::shared_ptr<const sc::Footprint>> cache;
+	Ref<Mesh> mesh = asset_mesh(p_asset);
+	if (mesh.is_null()) return nullptr;
+	const std::pair<uint64_t, int> key(mesh->get_instance_id(), (int)std::lround(p_slice * 1000.f));
+	auto it = cache.find(key);
+	if (it != cache.end()) return it->second;
+	std::vector<float> tris;
+	Ref<ArrayMesh> am = mesh;
+	for (int s = 0; s < mesh->get_surface_count(); s++) {
+		if (am.is_valid() && am->surface_get_primitive_type(s) != Mesh::PRIMITIVE_TRIANGLES) continue;
+		Array arr = mesh->surface_get_arrays(s);
+		if (arr.size() != Mesh::ARRAY_MAX) continue;
+		const PackedVector3Array v = arr[Mesh::ARRAY_VERTEX];
+		const PackedInt32Array idx = arr[Mesh::ARRAY_INDEX];
+		auto put = [&](int i) {
+			const Vector3 p = v[i];
+			tris.push_back(p.x);
+			tris.push_back(p.y);
+			tris.push_back(p.z);
+		};
+		if (!idx.is_empty()) {
+			for (int i = 0; i + 2 < idx.size(); i += 3) {
+				if (idx[i] >= v.size() || idx[i + 1] >= v.size() || idx[i + 2] >= v.size()) continue;
+				put(idx[i]); put(idx[i + 1]); put(idx[i + 2]);
+			}
+		} else {
+			for (int i = 0; i + 2 < v.size(); i += 3) { put(i); put(i + 1); put(i + 2); }
+		}
+	}
+	std::shared_ptr<const sc::Footprint> fp = sc::build_footprint(tris, p_slice);
+	cache[key] = fp;
+	return fp;
+}
+
+static float mesh_footprint_radius(const Ref<Resource> &p_asset) {
+	Ref<Mesh> mesh = asset_mesh(p_asset);
 	if (mesh.is_null()) return -1.f;
 	const AABB b = mesh->get_aabb();
 	if (b.size.x <= 0.f && b.size.z <= 0.f) return -1.f;
@@ -575,7 +620,7 @@ PackedStringArray TerrainScatter::_get_configuration_warnings() const {
 	int positive = 0;
 	bool volume_with_profile = false;
 	for (ScatterVolume *v : vols) {
-		if (v->get_enabled() && !v->get_negative()) {
+		if (v->get_enabled() && v->is_scatter()) {
 			positive++;
 			if (v->get_profile().is_valid()) volume_with_profile = true;
 		}
@@ -583,7 +628,7 @@ PackedStringArray TerrainScatter::_get_configuration_warnings() const {
 	if (vols.empty() && !whole_terrain_without_volumes) {
 		w.push_back("No ScatterVolume found, so nothing is scattered. Add one as a child of this node (or enable whole_terrain_without_volumes).");
 	} else if (positive == 0 && !vols.empty() && !whole_terrain_without_volumes) {
-		w.push_back("Only negative or disabled volumes found, so there is nowhere to scatter. Add or enable a positive volume.");
+		w.push_back("Only hole, protect-terrain or disabled volumes found, so there is nowhere to scatter. Add or enable a Scatter volume.");
 	}
 	if (profile.is_null() && !volume_with_profile) w.push_back("No ScatterProfile assigned. Assign one here, or on each volume.");
 	const PackedStringArray isolated = get_isolated_layer_names();
@@ -591,6 +636,9 @@ PackedStringArray TerrainScatter::_get_configuration_warnings() const {
 		w.push_back(String("Isolate is on (") + String(", ").join(isolated) + "): only isolated layers are scattered, the other layers' instances are cleared until you turn Isolate off. Turn it off before saving the terrain.");
 	}
 	if (paused) w.push_back("pause_updates is on: edits are not re-scattered until you turn it off. Use scatter_all_now to scatter manually.");
+	if (!delta.empty() && get_delta_path().is_empty()) {
+		w.push_back("This node changed the terrain, but the terrain data has no directory yet, so the record of those changes (needed to move or remove them later) cannot be saved. Save the terrain data to a directory.");
+	}
 	return w;
 }
 
@@ -765,11 +813,12 @@ void TerrainScatter::mark_dirty_all(const char *p_reason) {
 	bool has_positive = false;
 	std::vector<ScatterVolume *> vols = find_volumes();
 	for (ScatterVolume *v : vols) {
-		if (v->get_enabled() && !v->get_negative()) has_positive = true;
+		if (v->get_enabled() && v->is_scatter()) has_positive = true;
 		add_aabb(v->get_bounds());
 		add_aabb(v->get_baked_bounds());
 		v->set_baked_bounds(v->get_bounds());
 	}
+	for (const auto &kv : terrain_delta().cells) dirty.insert(kv.first); // F1: a change outside today's volumes is taken back
 	if (whole_terrain_without_volumes && !has_positive) {
 		const int rc = (int)(int64_t)terrain->call("get_region_size") / T3D_CELL;
 		Array locs = data->call("get_region_locations");
@@ -811,8 +860,12 @@ void TerrainScatter::track_volumes() {
 		VolumeRecord rec;
 		AABB nb = v->get_bounds(), ob = v->get_baked_bounds();
 		rec.bounds = (ob.size == Vector3()) ? nb : ((nb.size == Vector3()) ? ob : nb.merge(ob));
-		if (!v->get_negative()) collect_owned_ids(v->get_profile().is_valid() ? v->get_profile() : profile, rec.mesh_ids);
-		if (volume_records.find(id) == volume_records.end() && volumes_initialized) appeared = true;
+		if (v->is_scatter()) collect_owned_ids(v->get_profile().is_valid() ? v->get_profile() : profile, rec.mesh_ids);
+		rec.mode = v->get_mode();
+		if (volume_records.find(id) == volume_records.end() && volumes_initialized) {
+			appeared = true;
+			if (v->is_protect() && editor && auto_update) dirty_other_nodes(cells_of(rec.bounds), "a protect-terrain area was added"); // D5
+		}
 		volume_records[id] = rec;
 	}
 
@@ -831,6 +884,7 @@ void TerrainScatter::track_volumes() {
 				for (int cz = z0; cz <= z1; cz++)
 					for (int cx = x0; cx <= x1; cx++) dirty.insert({ cx, cz });
 				for (int mid : it->second.mesh_ids) extra_clear_ids.insert(mid);
+				if (it->second.mode == 2) dirty_other_nodes(cells_of(a), "a protect-terrain area was removed"); // D5
 				removed = true;
 			}
 		}
@@ -869,6 +923,13 @@ void TerrainScatter::on_volume_changed(Object *p_volume) {
 	int z0 = (int)Math::floor(all.position.z / cs) - 1, z1 = (int)Math::floor((all.position.z + all.size.z) / cs) + 1;
 	for (int cz = z0; cz <= z1; cz++)
 		for (int cx = x0; cx <= x1; cx++) dirty.insert({ cx, cz });
+	{
+		// D5: a protect area (or one that just stopped being one) masks the terrain changes of every node
+		auto rit = volume_records.find(v->get_instance_id());
+		const bool was_protect = rit != volume_records.end() && rit->second.mode == 2;
+		if (v->is_protect() || was_protect) dirty_other_nodes(cells_of(all), "a protect-terrain area changed");
+		if (rit != volume_records.end()) rit->second.mode = v->get_mode();
+	}
 	// with previews on, a dragged volume keeps updating (throttle, like settings) instead of waiting for the drag to end
 	if (preview_while_dragging) dirty_timer = was_empty ? SETTINGS_THROTTLE_SEC : std::min(dirty_timer, SETTINGS_THROTTLE_SEC);
 	else dirty_timer = debounce_seconds;
@@ -993,6 +1054,31 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		p.height_curve_to = L.height_curve_to;
 		p.use_raster = L.use_exclusion_raster;
 		p.raster_res = L.raster_resolution;
+		// F1: mound / dip around each instance (editor only, and only while terrain_changes is on)
+		Ref<ScatterTerrainInfluence> ti = L.terrain_influence;
+		if (terrain_changes_active() && ti.is_valid() && ti->get_enabled() && ti->get_height() > 0.f) {
+			p.influence.enabled = true;
+			p.influence.type = ti->get_type();
+			p.influence.shape = ti->get_shape();
+			p.influence.height = ti->get_height();
+			p.influence.offset = ti->get_offset();
+			p.influence.falloff = ti->get_falloff();
+			p.influence.height_random = ti->get_height_random();
+			p.influence.size_random = ti->get_size_random();
+			p.influence.noise_amount = ti->get_noise_amount();
+			p.influence.noise_scale = ti->get_noise_scale();
+			p.influence.bumpiness = ti->get_bumpiness();
+			p.influence.seed = p.seed ^ 0x7E44A1Dull;
+			if (p.influence.shape == 1 && assets) { // the outline of each variant, in mesh_ids order
+				for (int id : p.mesh_ids) {
+					Ref<Resource> ma = assets->call("get_mesh_asset", id);
+					std::shared_ptr<const sc::Footprint> fp = mesh_footprint(ma, ti->get_outline_height());
+					p.footprints.push_back(fp);
+					if (fp) p.influence.extent = std::max(p.influence.extent, fp->extent);
+				}
+			}
+			snap.dirty_margin = std::max(snap.dirty_margin, 2.f * p.influence_reach() + snap.vertex_spacing);
+		}
 		// rule targets: a layer of this profile placed earlier, or "<node>/<layer>" of an earlier node (D7; then every
 		// volume of that node that has it)
 		auto targets = [&](const String &p_name, const char *p_verb) {
@@ -1097,12 +1183,14 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 	for (ScatterVolume *v : find_volumes()) {
 		total_volumes++;
 		if (!v->get_enabled()) continue;
-		(v->get_negative() ? neg : pos).push_back(v);
+		if (v->is_scatter()) pos.push_back(v);
+		else if (v->is_hole()) neg.push_back(v); // D5: protect areas only cut holes with also_block_scatter
 	}
 	std::vector<std::shared_ptr<const sc::Mask>> holes;
 	for (ScatterVolume *v : neg) {
 		if (auto m = mask_from_volume(v, 0.f)) holes.push_back(m);
 	}
+	if (terrain_changes_active()) snap->protect = collect_protect_masks(terrain); // D5: from every node on the terrain
 
 	auto add_scene = [&](const Ref<ScatterProfile> &prof, std::shared_ptr<const sc::Mask> region) {
 		if (prof.is_null()) {
@@ -1113,7 +1201,11 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		vs->scene.terrain = &snap->terrain;
 		vs->scene.region = region;
 		vs->scene.holes = holes;
-		if (build_layers(*snap, assets, prof, *vs)) snap->volumes.push_back(std::move(vs));
+		vs->scene.protect = snap->protect;
+		if (build_layers(*snap, assets, prof, *vs)) {
+			snap->any_influence = snap->any_influence || vs->scene.has_influence();
+			snap->volumes.push_back(std::move(vs));
+		}
 	};
 
 	if (pos.empty()) {
@@ -1155,6 +1247,21 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 	if (!quiet_build) add_partner_scenes(*snap); // D7 shared meshes (not while building for another node: no recursion)
 
 	if (p_with_terrain) {
+		// F1: this node starts from Terrain3D's heights minus its own delta and the deltas of the nodes after it in the
+		// stack (your terrain + the changes of the nodes before it).
+		std::vector<const sc::DeltaStore *> subtract;
+		{
+			const std::vector<TerrainScatter *> st = get_stack();
+			bool mine = st.empty();
+			for (TerrainScatter *ts : st) {
+				if (ts == this) mine = true;
+				if (mine) {
+					const sc::DeltaStore &d = ts->terrain_delta();
+					if (!d.empty()) subtract.push_back(&d);
+				}
+			}
+			if (st.empty() && !terrain_delta().empty()) subtract.push_back(&delta);
+		}
 		Array regions = data->call("get_regions_active");
 		for (int i = 0; i < regions.size(); i++) {
 			Variant rv = regions[i];
@@ -1165,6 +1272,10 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 			Ref<Image> cm = ro->call("get_control_map");
 			if (hm.is_null() || hm->get_format() != Image::FORMAT_RF || hm->get_width() != snap->region_size) continue;
 			PackedByteArray hb = hm->get_data();
+			if (!subtract.empty()) {
+				float *hw = reinterpret_cast<float *>(hb.ptrw());
+				for (const sc::DeltaStore *d : subtract) d->add_into_region(loc.x, loc.y, snap->region_size, hw, -1.f);
+			}
 			const float *hp = reinterpret_cast<const float *>(hb.ptr());
 			snap->keep_alive.push_back(hb);
 			const uint32_t *cp = nullptr;
@@ -1224,14 +1335,14 @@ void TerrainScatter::scatter_all_impl(bool p_confirmed) {
 		int positive = 0;
 		for (ScatterVolume *v : vols) {
 			AABB b = v->get_bounds();
-			UtilityFunctions::print("TerrainScatter: volume '", v->get_name(), "' ", v->get_enabled() ? "enabled" : "DISABLED", ", ", v->get_negative() ? "NEGATIVE (hole)" : "positive (scatters inside)",
+			UtilityFunctions::print("TerrainScatter: volume '", v->get_name(), "' ", v->get_enabled() ? "enabled" : "DISABLED", ", ", v->is_protect() ? (v->is_hole() ? "PROTECT TERRAIN + hole" : "PROTECT TERRAIN (still scatters, no terrain changes)") : (v->is_hole() ? "HOLE" : "positive (scatters inside)"),
 					", ", v->get_polygon_xz().size(), " outline points, x ", b.position.x, "..", b.position.x + b.size.x, " z ", b.position.z, "..", b.position.z + b.size.z);
-			if (v->get_enabled() && !v->get_negative()) positive++;
+			if (v->get_enabled() && v->is_scatter()) positive++;
 		}
 		if (vols.empty() && !whole_terrain_without_volumes)
 			UtilityFunctions::push_warning("TerrainScatter: no ScatterVolume found. Add one as a CHILD of this node (or enable whole_terrain_without_volumes). Nothing scattered.");
 		else if (positive == 0 && !vols.empty() && !whole_terrain_without_volumes)
-			UtilityFunctions::push_warning("TerrainScatter: only negative or disabled volumes found, so there is nowhere to scatter. Add or enable a positive volume.");
+			UtilityFunctions::push_warning("TerrainScatter: only hole, protect-terrain or disabled volumes found, so there is nowhere to scatter. Add or enable a Scatter volume.");
 	}
 	std::shared_ptr<Snapshot> snap = build_snapshot(false);
 	if (!snap) return;
@@ -1422,6 +1533,15 @@ void TerrainScatter::clear_all() {
 		if (editor) record.erase_mesh(id);
 	}
 	if (editor) record_dirty = true;
+	// F1: and this node's terrain changes (part of the same undo step)
+	if (!terrain_delta().empty()) {
+		static const std::vector<float> zeros(sc::DeltaStore::PIXELS, 0.f);
+		const int rs = (int)(int64_t)terrain->call("get_region_size");
+		std::vector<std::pair<int, int>> keys;
+		for (const auto &kv : delta.cells) keys.push_back(kv.first);
+		for (const auto &k : keys) write_delta_cell(k.first, k.second, zeros.data(), rs);
+		flush_heights(terrain);
+	}
 	end_run_cleanup("");
 }
 
@@ -1512,6 +1632,21 @@ void TerrainScatter::remove_scattered(Object *p_terrain) {
 	if (shared_count > 0) {
 		UtilityFunctions::print(String("TerrainScatter: ") + String::num_int64(shared_count) + " of its mesh(es) are shared with other TerrainScatter nodes; they redo those cells without this node's part (needs auto_update on and not paused there).");
 	}
+	// F1: take this node's terrain changes out; every other node redoes those cells (their starting terrain changed)
+	if (!terrain_delta().empty()) {
+		static const std::vector<float> zeros(sc::DeltaStore::PIXELS, 0.f);
+		const int rs = (int)(int64_t)p_terrain->call("get_region_size");
+		std::set<std::pair<int, int>> cells;
+		for (const auto &kv : delta.cells) cells.insert(kv.first);
+		for (const auto &k : cells) write_delta_cell(k.first, k.second, zeros.data(), rs);
+		flush_heights(p_terrain);
+		std::set<std::pair<int, int>> ring;
+		for (const auto &c : cells)
+			for (int dz = -1; dz <= 1; dz++)
+				for (int dx = -1; dx <= 1; dx++) ring.insert({ c.first + dx, c.second + dz });
+		for (TerrainScatter *o : others) o->mark_cells_dirty(ring, "a TerrainScatter with terrain changes was deleted");
+		save_delta();
+	}
 	exit_cleanup_terrain = nullptr;
 	extra_clear_ids.clear();
 	removed_cleanup_done = true;
@@ -1580,9 +1715,21 @@ void TerrainScatter::run_job(int p_index) {
 	out.cz = b->cells[p_index].y;
 	if (b->stale && b->stale[p_index].load(std::memory_order_relaxed)) return; // A1.5: a newer change will redo this cell
 	out.parts.resize(b->snap->volumes.size());
+	const bool infl = b->snap->any_influence;
+	std::vector<float> pos, neg;
+	if (infl) {
+		pos.assign(sc::DeltaStore::PIXELS, 0.f);
+		neg.assign(sc::DeltaStore::PIXELS, 0.f);
+	}
 	for (size_t v = 0; v < b->snap->volumes.size(); v++) {
 		sc::CellGenerator gen(b->snap->volumes[v]->scene);
 		out.parts[v] = gen.generate(out.cx, out.cz);
+		if (infl && b->snap->volumes[v]->scene.has_influence()) gen.cell_influence(out.cx, out.cz, pos.data(), neg.data()); // F1
+	}
+	if (infl) {
+		out.delta.resize(sc::DeltaStore::PIXELS);
+		sc::finish_cell_delta(b->snap->volumes[0]->scene, out.cx, out.cz, pos.data(), neg.data(), out.delta.data());
+		out.has_delta = true;
 	}
 	out.partner_parts.resize(b->snap->partners.size()); // D7: the other nodes' part of shared meshes in this cell
 	for (size_t v = 0; v < b->snap->partners.size(); v++) {
@@ -1618,8 +1765,8 @@ void TerrainScatter::start_next_batch() {
 		reset_progress();
 		return;
 	}
-	if (snap->volumes.empty() && snap->mesh_ids.empty()) {
-		// nothing to scatter and no owned mesh id to clear
+	if (snap->volumes.empty() && snap->mesh_ids.empty() && terrain_delta().empty()) {
+		// nothing to scatter, no owned mesh id to clear and no terrain change to take back (F1)
 		if (debug_log) UtilityFunctions::print("TerrainScatter: ", (int64_t)pending.size(), " queued cell(s) skipped: no valid volume and no owned mesh ids.");
 		pending.clear();
 		pending_set.clear();
@@ -1757,9 +1904,16 @@ void TerrainScatter::apply_cell(const CellParts &p_res, Snapshot &p_snap, Object
 			}
 		}
 	}
+	// F1: this node's terrain change for the cell. No result (no layer changes the terrain, terrain_changes off, or a
+	// clear) means "none": a cell that had a change gets it taken back out.
+	if (p_res.has_delta || terrain_delta().find(p_res.cx, p_res.cz)) {
+		static const std::vector<float> zeros(sc::DeltaStore::PIXELS, 0.f);
+		write_delta_cell(p_res.cx, p_res.cz, p_res.has_delta ? p_res.delta.data() : zeros.data(), p_snap.region_size);
+	}
 }
 
 void TerrainScatter::flush_touched(Object *p_terrain) {
+	flush_heights(p_terrain); // F1
 	if (touched.empty() || !p_terrain) return;
 	Object *data = get_data(p_terrain);
 	Variant iv = p_terrain->call("get_instancer");
@@ -2009,7 +2163,7 @@ void TerrainScatter::end_recording(const String &p_suffix) {
 		UtilityFunctions::push_warning(String("TerrainScatter: '") + r.title + "' was too large to keep an undo step (limit undo_memory_mb = " + String::num_int64(undo_memory_mb) + " MB). It cannot be undone with Ctrl+Z.");
 		return;
 	}
-	if (r.entries.empty()) return;
+	if (r.entries.empty() && r.delta_before.empty()) return;
 	Object *terrain = get_terrain();
 	Object *data = get_data(terrain);
 	ScatterEditorPlugin *plugin = ScatterEditorPlugin::get_singleton();
@@ -2040,6 +2194,12 @@ void TerrainScatter::end_recording(const String &p_suffix) {
 		e.rec_after = record.get(k);
 		snap.entries[k] = e;
 	}
+	for (auto &kv : r.delta_before) { // F1: terrain-change cells, before and after
+		const std::vector<float> *now = delta.find(kv.first.first, kv.first.second);
+		snap.delta_before[kv.first] = kv.second;
+		snap.delta_after[kv.first] = now ? *now : std::vector<float>();
+		snap.instances += 2 * (int64_t)sizeof(float) * sc::DeltaStore::PIXELS / UNDO_BYTES_PER_INSTANCE; // memory estimate
+	}
 	const int64_t id = next_undo_id++;
 	const String title = snap.title;
 	const int64_t n_cells = (int64_t)snap.entries.size();
@@ -2057,7 +2217,10 @@ void TerrainScatter::end_recording(const String &p_suffix) {
 void TerrainScatter::end_run_cleanup(const String &p_suffix) {
 	end_recording(p_suffix);
 	allow_overwrite = false;
-	if (!is_preview_active()) save_record(); // not after every low-density preview while a slider is dragged
+	if (!is_preview_active()) { // not after every low-density preview while a slider is dragged
+		save_record();
+		save_delta();
+	}
 }
 
 void TerrainScatter::_apply_undo_snapshot(int64_t p_id, bool p_use_after) {
@@ -2097,11 +2260,267 @@ void TerrainScatter::_apply_undo_snapshot(int64_t p_id, bool p_use_after) {
 		touched.insert({ k.mid, { k.rx, k.rz } });
 		record.set(k, rec < 0 ? 0 : rec);
 	}
+	// F1: terrain changes back to how they were (the height difference is applied, so sculpting since then is kept)
+	const DeltaCells &dc = p_use_after ? it->second.delta_after : it->second.delta_before;
+	if (!dc.empty()) {
+		static const std::vector<float> zeros(sc::DeltaStore::PIXELS, 0.f);
+		const int rs = (int)(int64_t)terrain->call("get_region_size");
+		Recorder held = std::move(recorder); // never record the undo itself
+		recorder = Recorder();
+		for (const auto &kv : dc) write_delta_cell(kv.first.first, kv.first.second, kv.second.empty() ? zeros.data() : kv.second.data(), rs);
+		recorder = std::move(held);
+	}
 	record_dirty = true;
 	flush_touched(terrain);
 	save_record();
+	save_delta();
 	request_viewport_redraw();
 	if (debug_log) UtilityFunctions::print("TerrainScatter: ", p_use_after ? "redo" : "undo", " '", it->second.title, "'.");
+}
+
+// ------------------------------------------------------------------ F1: non-destructive terrain changes
+bool TerrainScatter::terrain_changes_active() const {
+	// Editor only: a game uses the terrain as saved. (Recomputing there without the sidecar file, which an export may
+	// not include, would add every change a second time.)
+	return terrain_changes && Engine::get_singleton()->is_editor_hint();
+}
+
+String TerrainScatter::get_delta_path() const {
+	const String rec = get_record_path();
+	if (rec.is_empty()) return String();
+	const String id = scatter_uid.is_empty() ? String(get_name()) : scatter_uid;
+	return rec.get_base_dir().path_join(String("scatter_terrain_delta_") + id + ".dat");
+}
+
+void TerrainScatter::load_delta() {
+	const String path = get_delta_path();
+	if (delta_loaded && (path == delta_loaded_path || path.is_empty())) return;
+	if (delta_loaded && delta_dirty && delta_loaded_path.is_empty() && !path.is_empty()) { // kept in memory until now
+		delta_loaded_path = path;
+		return;
+	}
+	delta = sc::DeltaStore();
+	delta_loaded = true;
+	delta_loaded_path = path;
+	delta_dirty = false;
+	if (path.is_empty() || !FileAccess::file_exists(path)) return;
+	const PackedByteArray bytes = FileAccess::get_file_as_bytes(path);
+	const std::string raw(reinterpret_cast<const char *>(bytes.ptr()), (size_t)bytes.size());
+	if (!sc::DeltaStore::parse(raw, delta)) {
+		UtilityFunctions::push_warning(String("TerrainScatter: could not read the terrain-change record '") + path + "'. Changes this node made earlier stay in the terrain but can no longer be moved or removed automatically.");
+		delta = sc::DeltaStore();
+	}
+}
+
+void TerrainScatter::save_delta() {
+	if (!delta_dirty || !Engine::get_singleton()->is_editor_hint()) return;
+	const String path = get_delta_path();
+	if (path.is_empty()) {
+		if (!delta_unsaved_warned && !delta.empty()) {
+			delta_unsaved_warned = true;
+			UtilityFunctions::push_warning("TerrainScatter: the terrain data has no directory yet, so the record of this node's terrain changes is kept for this editor session only. Save the terrain data to a directory.");
+		}
+		return;
+	}
+	if (delta.empty()) {
+		if (FileAccess::file_exists(path)) DirAccess::remove_absolute(path);
+		delta_dirty = false;
+		return;
+	}
+	Ref<FileAccess> f = FileAccess::open(path, FileAccess::WRITE);
+	if (f.is_null()) {
+		UtilityFunctions::push_warning(String("TerrainScatter: could not write the terrain-change record '") + path + "'.");
+		return;
+	}
+	const std::string raw = delta.serialize();
+	PackedByteArray bytes;
+	bytes.resize((int64_t)raw.size());
+	memcpy(bytes.ptrw(), raw.data(), raw.size());
+	f->store_buffer(bytes);
+	delta_dirty = false;
+}
+
+const sc::DeltaStore &TerrainScatter::terrain_delta() {
+	load_delta();
+	return delta;
+}
+
+void TerrainScatter::write_delta_cell(int p_cx, int p_cz, const float *p_new, int p_region_size) {
+	load_delta();
+	const int n = sc::DeltaStore::N;
+	const std::vector<float> *old = delta.find(p_cx, p_cz);
+	float diff[sc::DeltaStore::PIXELS];
+	float maxd = 0.f;
+	for (int k = 0; k < sc::DeltaStore::PIXELS; k++) {
+		diff[k] = p_new[k] - (old ? (*old)[k] : 0.f);
+		maxd = std::max(maxd, std::fabs(diff[k]));
+	}
+	if (maxd < sc::DeltaStore::EPS) return;
+	const std::pair<int, int> cell(p_cx, p_cz);
+	if (recorder.active && !recorder.overflow && recorder.delta_before.find(cell) == recorder.delta_before.end()) {
+		recorder.delta_before[cell] = old ? *old : std::vector<float>();
+	}
+	const int per = p_region_size / n;
+	const int rx = sc::TerrainView::floor_div(p_cx, per), rz = sc::TerrainView::floor_div(p_cz, per);
+	const int px0 = (p_cx - rx * per) * n, pz0 = (p_cz - rz * per) * n;
+	std::vector<float> &buf = height_diffs[{ rx, rz }];
+	if (buf.empty()) buf.assign((size_t)p_region_size * p_region_size, 0.f);
+	for (int j = 0; j < n; j++)
+		for (int i = 0; i < n; i++) buf[(size_t)(pz0 + j) * p_region_size + px0 + i] += diff[j * n + i];
+	delta.put(p_cx, p_cz, p_new);
+	delta_dirty = true;
+	delta_changed_cells.insert(cell);
+}
+
+void TerrainScatter::flush_heights(Object *p_terrain) {
+	if (height_diffs.empty() || !p_terrain) return;
+	Object *data = get_data(p_terrain);
+	if (!data) {
+		height_diffs.clear();
+		return;
+	}
+	const int rs = (int)(int64_t)p_terrain->call("get_region_size");
+	std::vector<Ref<Resource>> edited;
+	std::vector<Vector2i> locs;
+	for (auto &kv : height_diffs) {
+		const Vector2i loc(kv.first.first, kv.first.second);
+		Ref<Resource> region = data->call("get_region", loc);
+		if (region.is_null()) continue;
+		Ref<Image> hm = region->call("get_height_map");
+		if (hm.is_null() || hm->get_format() != Image::FORMAT_RF || hm->get_width() != rs || hm->get_height() != rs) continue;
+		PackedByteArray bytes = hm->get_data();
+		float *h = reinterpret_cast<float *>(bytes.ptrw());
+		const std::vector<float> &d = kv.second;
+		for (size_t i = 0; i < (size_t)rs * rs; i++) {
+			if (d[i] != 0.f && !std::isnan(h[i])) h[i] += d[i];
+		}
+		hm->set_data(rs, rs, hm->has_mipmaps(), Image::FORMAT_RF, bytes);
+		region->call("set_edited", true);
+		region->call("set_modified", true);
+		region->call("calc_height_range");
+		edited.push_back(region);
+		locs.push_back(loc);
+	}
+	height_diffs.clear();
+	if (!edited.empty()) {
+		data->call("update_maps", 0 /* TYPE_HEIGHT */, false, false);
+		for (const Ref<Resource> &r : edited) r->call("set_edited", false);
+		data->call("calc_height_range", false);
+		if (p_terrain->has_method("get_collision")) {
+			Object *col = p_terrain->call("get_collision");
+			if (col && col->has_method("update")) {
+				const bool dynamic = col->has_method("is_dynamic_mode") && (bool)col->call("is_dynamic_mode");
+				if (dynamic) col->call("update", Vector2i(INT32_MAX, INT32_MAX), true);
+				else
+					for (const Vector2i &l : locs) col->call("update", l, false);
+			}
+		}
+	}
+	// D7 terrain cascade: every later node's starting terrain changed in these cells (plus a ring: its objects near the
+	// cell border may sit on it)
+	if (!delta_changed_cells.empty()) {
+		std::set<std::pair<int, int>> ring;
+		for (const auto &c : delta_changed_cells)
+			for (int dz = -1; dz <= 1; dz++)
+				for (int dx = -1; dx <= 1; dx++) ring.insert({ c.first + dx, c.second + dz });
+		delta_changed_cells.clear();
+		bool after = false;
+		for (TerrainScatter *ts : get_stack()) {
+			if (ts == this) {
+				after = true;
+				continue;
+			}
+			if (after) ts->mark_cells_dirty(ring, (String("the terrain under it changed (TerrainScatter '") + String(get_name()) + "')").utf8().get_data());
+		}
+	}
+}
+
+std::vector<std::shared_ptr<const sc::Mask>> TerrainScatter::collect_protect_masks(Object *p_terrain) const {
+	std::vector<std::shared_ptr<const sc::Mask>> out;
+	std::vector<TerrainScatter *> nodes = nodes_on_terrain(p_terrain, nullptr);
+	if (std::find(nodes.begin(), nodes.end(), this) == nodes.end()) nodes.push_back(const_cast<TerrainScatter *>(this));
+	std::set<uint64_t> seen;
+	for (TerrainScatter *ts : nodes) {
+		for (ScatterVolume *v : ts->find_volumes()) {
+			if (!v->get_enabled() || !v->is_protect() || !seen.insert(v->get_instance_id()).second) continue;
+			if (auto m = mask_from_volume(v, v->get_feather())) out.push_back(m);
+		}
+	}
+	return out;
+}
+
+std::set<std::pair<int, int>> TerrainScatter::cells_of(const AABB &p_area) const {
+	std::set<std::pair<int, int>> out;
+	Object *terrain = get_terrain();
+	if (!terrain || p_area.size == Vector3()) return out;
+	const float cs = T3D_CELL * (float)(double)terrain->call("get_vertex_spacing");
+	const int x0 = (int)Math::floor(p_area.position.x / cs) - 1, x1 = (int)Math::floor((p_area.position.x + p_area.size.x) / cs) + 1;
+	const int z0 = (int)Math::floor(p_area.position.z / cs) - 1, z1 = (int)Math::floor((p_area.position.z + p_area.size.z) / cs) + 1;
+	if ((int64_t)(x1 - x0 + 1) * (z1 - z0 + 1) > 4000000) return out;
+	for (int cz = z0; cz <= z1; cz++)
+		for (int cx = x0; cx <= x1; cx++) out.insert({ cx, cz });
+	return out;
+}
+
+void TerrainScatter::dirty_other_nodes(const std::set<std::pair<int, int>> &p_cells, const char *p_reason) {
+	if (p_cells.empty()) return;
+	for (TerrainScatter *ts : nodes_on_terrain(get_terrain(), this)) ts->mark_cells_dirty(p_cells, p_reason);
+}
+
+void TerrainScatter::set_terrain_changes(bool v) {
+	if (v == terrain_changes) return;
+	terrain_changes = v;
+	on_settings_changed(); // re-scatter: switching off takes the changes back out, switching on puts them in
+}
+
+PackedByteArray TerrainScatter::_get_delta_data() const {
+	const std::string raw = delta.serialize();
+	PackedByteArray bytes;
+	bytes.resize((int64_t)raw.size());
+	memcpy(bytes.ptrw(), raw.data(), raw.size());
+	return bytes;
+}
+
+void TerrainScatter::_set_delta_data(const PackedByteArray &p_data) {
+	load_delta();
+	std::set<std::pair<int, int>> cells;
+	for (const auto &kv : delta.cells) cells.insert(kv.first);
+	sc::DeltaStore next;
+	if (!p_data.is_empty() && !sc::DeltaStore::parse(std::string(reinterpret_cast<const char *>(p_data.ptr()), (size_t)p_data.size()), next)) return;
+	for (const auto &kv : next.cells) cells.insert(kv.first);
+	delta = std::move(next);
+	delta_dirty = true;
+	save_delta();
+	// the terrain did not change, but what counts as "your terrain" did: earlier nodes now stand on (or no longer stand
+	// on) these changes
+	for (TerrainScatter *ts : get_stack()) {
+		if (ts == this) break;
+		ts->mark_cells_dirty(cells, "a later TerrainScatter baked its terrain changes");
+	}
+}
+
+void TerrainScatter::bake_terrain_changes() {
+	load_delta();
+	if (delta.empty()) {
+		UtilityFunctions::print("TerrainScatter: '", get_name(), "' has no terrain changes to bake.");
+		return;
+	}
+	const PackedByteArray before = _get_delta_data();
+	const int64_t cells = (int64_t)delta.cells.size();
+	ScatterEditorPlugin *plugin = ScatterEditorPlugin::get_singleton();
+	EditorUndoRedoManager *ur = plugin ? plugin->get_undo_redo_manager() : nullptr;
+	if (ur) {
+		ur->create_action("Bake terrain changes", UndoRedo::MERGE_DISABLE, this);
+		ur->add_do_method(this, "_set_delta_data", PackedByteArray());
+		ur->add_do_method(this, "set_terrain_changes", false);
+		ur->add_undo_method(this, "_set_delta_data", before);
+		ur->add_undo_method(this, "set_terrain_changes", terrain_changes);
+		ur->commit_action();
+	} else {
+		_set_delta_data(PackedByteArray());
+		set_terrain_changes(false);
+	}
+	UtilityFunctions::print(String("TerrainScatter: '") + String(get_name()) + "' baked its terrain changes (" + String::num_int64(cells) + " cells): they are now part of your terrain, and terrain_changes is off. Ctrl+Z undoes it.");
 }
 
 // ------------------------------------------------------------------ bindings
@@ -2158,6 +2577,13 @@ void TerrainScatter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_stack_index"), &TerrainScatter::get_stack_index);
 	ClassDB::bind_method(D_METHOD("get_upstream_layer_names"), &TerrainScatter::get_upstream_layer_names);
 	ClassDB::bind_method(D_METHOD("_apply_undo_snapshot", "id", "use_after"), &TerrainScatter::_apply_undo_snapshot);
+	ClassDB::bind_method(D_METHOD("_set_delta_data", "data"), &TerrainScatter::_set_delta_data);
+	ClassDB::bind_method(D_METHOD("set_terrain_changes", "enabled"), &TerrainScatter::set_terrain_changes);
+	ClassDB::bind_method(D_METHOD("get_terrain_changes"), &TerrainScatter::get_terrain_changes);
+	ClassDB::bind_method(D_METHOD("bake_terrain_changes"), &TerrainScatter::bake_terrain_changes);
+	ClassDB::bind_method(D_METHOD("set_btn_bake_terrain", "pressed"), &TerrainScatter::set_btn_bake_terrain);
+	ClassDB::bind_method(D_METHOD("get_btn_bake_terrain"), &TerrainScatter::get_btn_bake_terrain);
+	ClassDB::bind_method(D_METHOD("get_terrain_delta_cell_count"), &TerrainScatter::get_terrain_delta_cell_count);
 	ClassDB::bind_method(D_METHOD("set_undo_memory_mb", "megabytes"), &TerrainScatter::set_undo_memory_mb);
 	ClassDB::bind_method(D_METHOD("get_undo_memory_mb"), &TerrainScatter::get_undo_memory_mb);
 	ClassDB::bind_method(D_METHOD("scatter_area", "area"), &TerrainScatter::scatter_area);
@@ -2187,6 +2613,9 @@ void TerrainScatter::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "batch_cells", PROPERTY_HINT_RANGE, "1,1024,1"), "set_batch_cells", "get_batch_cells");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "redraw_after_scatter"), "set_redraw_after_scatter", "get_redraw_after_scatter");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "debug_log"), "set_debug_log", "get_debug_log");
+	ADD_GROUP("Terrain changes", "");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "terrain_changes"), "set_terrain_changes", "get_terrain_changes");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "bake_terrain_changes_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_bake_terrain", "get_btn_bake_terrain");
 	ADD_GROUP("Safety", "");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "undo_memory_mb", PROPERTY_HINT_RANGE, "0,4096,16,suffix:MB"), "set_undo_memory_mb", "get_undo_memory_mb");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "clear_on_delete"), "set_clear_on_delete", "get_clear_on_delete");

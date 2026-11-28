@@ -33,7 +33,9 @@ private:
 	float surface_offset = 0.5f; // D1: points and outline sit this far above the terrain
 	bool tilt_warned = false;
 	bool enabled = true;
-	bool negative = false;
+	int mode = 0; // D5: 0 Scatter, 1 Hole, 2 Protect terrain
+	float feather = 4.f; // D5: protect fades out over this many metres inside the edge
+	bool also_block_scatter = false; // D5: a protect area that is also a hole
 	float edge_falloff = 3.f;
 	Ref<ScatterProfile> profile; // null = use the parent TerrainScatter's profile
 	NodePath scatter_node; // D7: the TerrainScatter this volume belongs to (empty = nearest TerrainScatter ancestor)
@@ -48,12 +50,24 @@ private:
 protected:
 	static void _bind_methods();
 	void _notification(int p_what);
+	void _validate_property(PropertyInfo &p_property) const;
 
 public:
 	void set_enabled(bool v) { enabled = v; update_gizmos(); notify_changed(); }
 	bool get_enabled() const { return enabled; }
-	void set_negative(bool v) { negative = v; update_gizmos(); notify_changed(); }
-	bool get_negative() const { return negative; }
+	// D5: what the shape does. Scatter (inside), Hole (no scattering inside), Protect terrain (no terrain changes inside).
+	void set_mode(int v);
+	int get_mode() const { return mode; }
+	// Before D5 a hole was `negative = true`. Kept so old scenes load (as Hole); no longer saved.
+	void set_negative(bool v) { set_mode(v ? 1 : (mode == 1 ? 0 : mode)); }
+	bool get_negative() const { return mode == 1; }
+	bool is_scatter() const { return mode == 0; }
+	bool is_hole() const { return mode == 1 || (mode == 2 && also_block_scatter); }
+	bool is_protect() const { return mode == 2; }
+	void set_feather(float v) { feather = v < 0.f ? 0.f : v; notify_changed(); }
+	float get_feather() const { return feather; }
+	void set_also_block_scatter(bool v) { also_block_scatter = v; update_gizmos(); notify_changed(); }
+	bool get_also_block_scatter() const { return also_block_scatter; }
 	void set_edge_falloff(float v) { edge_falloff = v < 0.f ? 0.f : v; notify_changed(); }
 	float get_edge_falloff() const { return edge_falloff; }
 	void set_profile(const Ref<ScatterProfile> &p) { profile = p; notify_changed(); }

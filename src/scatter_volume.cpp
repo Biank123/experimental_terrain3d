@@ -233,7 +233,7 @@ void ScatterVolume::set_curve_data(const Array &p_data) {
 }
 
 double ScatterVolume::estimate_instance_count() const {
-	if (!enabled || negative) return 0.0;
+	if (!enabled || !is_scatter()) return 0.0;
 	Ref<ScatterProfile> p = profile;
 	if (p.is_null()) {
 		if (TerrainScatter *ts = get_scatter()) p = ts->get_profile();
@@ -278,6 +278,24 @@ AABB ScatterVolume::get_bounds() const {
 	return AABB(Vector3(mn.x, 0, mn.y), Vector3(mx.x - mn.x, 1, mx.y - mn.y));
 }
 
+void ScatterVolume::set_mode(int v) {
+	v = v < 0 ? 0 : (v > 2 ? 2 : v);
+	if (v == mode) return;
+	mode = v;
+	update_gizmos();
+	notify_property_list_changed();
+	notify_changed();
+}
+
+// D5: only the settings of the chosen mode are shown (hidden ones stay saved).
+void ScatterVolume::_validate_property(PropertyInfo &p_property) const {
+	const StringName n = p_property.name;
+	bool hide = false;
+	if (n == StringName("edge_falloff") || n == StringName("profile")) hide = mode != 0;
+	else if (n == StringName("feather") || n == StringName("also_block_scatter")) hide = mode != 2;
+	if (hide) p_property.usage = PROPERTY_USAGE_STORAGE;
+}
+
 void ScatterVolume::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_curve", "curve"), &ScatterVolume::set_curve);
 	ClassDB::bind_method(D_METHOD("get_curve"), &ScatterVolume::get_curve);
@@ -286,6 +304,12 @@ void ScatterVolume::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_draped_outline", "spacing", "max_points"), &ScatterVolume::get_draped_outline, DEFVAL(1.f), DEFVAL(1500));
 	ClassDB::bind_method(D_METHOD("set_enabled", "enabled"), &ScatterVolume::set_enabled);
 	ClassDB::bind_method(D_METHOD("get_enabled"), &ScatterVolume::get_enabled);
+	ClassDB::bind_method(D_METHOD("set_mode", "mode"), &ScatterVolume::set_mode);
+	ClassDB::bind_method(D_METHOD("get_mode"), &ScatterVolume::get_mode);
+	ClassDB::bind_method(D_METHOD("set_feather", "metres"), &ScatterVolume::set_feather);
+	ClassDB::bind_method(D_METHOD("get_feather"), &ScatterVolume::get_feather);
+	ClassDB::bind_method(D_METHOD("set_also_block_scatter", "enabled"), &ScatterVolume::set_also_block_scatter);
+	ClassDB::bind_method(D_METHOD("get_also_block_scatter"), &ScatterVolume::get_also_block_scatter);
 	ClassDB::bind_method(D_METHOD("set_negative", "negative"), &ScatterVolume::set_negative);
 	ClassDB::bind_method(D_METHOD("get_negative"), &ScatterVolume::get_negative);
 	ClassDB::bind_method(D_METHOD("set_edge_falloff", "metres"), &ScatterVolume::set_edge_falloff);
@@ -309,7 +333,10 @@ void ScatterVolume::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_bounds"), &ScatterVolume::get_bounds);
 
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "enabled"), "set_enabled", "get_enabled");
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "negative"), "set_negative", "get_negative");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "mode", PROPERTY_HINT_ENUM, "Scatter,Hole,Protect terrain"), "set_mode", "get_mode");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "negative", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_negative", "get_negative"); // pre-D5 scenes
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "feather", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"), "set_feather", "get_feather");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "also_block_scatter"), "set_also_block_scatter", "get_also_block_scatter");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "edge_falloff", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"), "set_edge_falloff", "get_edge_falloff");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "profile", PROPERTY_HINT_RESOURCE_TYPE, "ScatterProfile"), "set_profile", "get_profile");
 	ClassDB::bind_method(D_METHOD("set_scatter_node", "path"), &ScatterVolume::set_scatter_node);

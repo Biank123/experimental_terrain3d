@@ -169,6 +169,16 @@
 		<member name="undo_memory_mb" type="int" setter="set_undo_memory_mb" getter="get_undo_memory_mb" default="256">
 			Memory (MB) the scatter may use to keep undo steps for Scatter all, Cancel and Clear all (editor only). A run that would need more is not undoable and prints a warning. Older steps are dropped first. The size is an estimate. 0 turns these undo steps off. Live updates are not recorded: undo the setting you changed instead.
 		</member>
+		<member name="terrain_changes" type="bool" setter="set_terrain_changes" getter="get_terrain_changes" default="true">
+			Lets this node change the terrain (layers with a [member ScatterLayer.terrain_influence]). The terrain you see is always your terrain plus each node's changes, in stack order; each node remembers only what it added, in [code]scatter_terrain_delta_&lt;id&gt;.dat[/code] next to the terrain data. So:
+			- moving a volume or changing a layer puts the old change back before making the new one;
+			- what you sculpt by hand later stays (it becomes part of "your terrain");
+			- a TerrainScatter further down the Scene dock stands on the changes of the ones above it.
+			Off: this node's changes are taken back out. Terrain changes are made in the editor only; a running game uses the terrain as saved. Protect-terrain volumes ([member ScatterVolume.mode]) block them in an area.
+		</member>
+		<member name="bake_terrain_changes_now" type="bool" setter="set_btn_bake_terrain" getter="get_btn_bake_terrain" default="false">
+			Button. Keeps the terrain exactly as it is now, forgets this node's record of its changes and turns [member terrain_changes] off: the mounds become part of your terrain and are no longer moved or removed. One undo step.
+		</member>
 		<member name="clear_on_delete" type="bool" setter="set_clear_on_delete" getter="get_clear_on_delete" default="true">
 			When you delete this node in the editor, remove everything it scattered: every mesh ID its layers own (and every ID in its scatter record) is cleared from the terrain, hand-painted instances of those IDs included. Ctrl+Z brings the node back and scatters again. Moving the node, dragging it to another parent, switching or closing the scene do not clear anything. Turn off to keep the instances when the node is deleted. Editor only; a running game never clears. Save the terrain data afterwards to keep the change.
 		</member>

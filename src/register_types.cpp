@@ -36,6 +36,7 @@ void initialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_ABSTRACT_CLASS(ScatterRule);
 	GDREGISTER_CLASS(ScatterAvoidRule);
 	GDREGISTER_CLASS(ScatterAttractRule);
+	GDREGISTER_CLASS(ScatterTerrainInfluence);
 	GDREGISTER_CLASS(ScatterCollisionShape);
 	GDREGISTER_CLASS(ScatterCollisionEntry);
 	GDREGISTER_CLASS(ScatterLayer);

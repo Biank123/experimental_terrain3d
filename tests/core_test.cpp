@@ -755,6 +755,157 @@ int main() {
 		CHECK(only11, "D8: weight 0 removes a variant, positions stay the same");
 	}
 
+	// F1: delta store, mounds, on-the-fly heights, protect
+	{
+		DeltaStore ds;
+		std::vector<float> c(DeltaStore::PIXELS, 0.f);
+		c[5] = 0.25f; c[1023] = -1.5f;
+		ds.put(-1, 2, c.data());
+		std::vector<float> z(DeltaStore::PIXELS, 0.f);
+		ds.put(4, 4, z.data()); // all zero: not stored
+		DeltaStore back;
+		const bool parsed = DeltaStore::parse(ds.serialize(), back);
+		CHECK(parsed && back.cells.size() == 1 && back.find(-1, 2) && (*back.find(-1, 2))[5] == 0.25f && back.at(-32 + 31, 64 + 31) == -1.5f && back.at(-32 + 5, 64) == 0.25f,
+				"F1: delta store round trip, zero cells dropped, pixel lookup");
+		CHECK(!DeltaStore::parse("XXXX12345678", back), "F1: a foreign file is refused");
+		std::vector<float> reg(64 * 64, 10.f);
+		DeltaStore d2; std::vector<float> one(DeltaStore::PIXELS, 2.f); d2.put(3, 1, one.data()); // region (1, 0) of size 64 holds cells 2..3 x 0..1
+		d2.add_into_region(1, 0, 64, reg.data(), -1.f);
+		CHECK(reg[(32 + 0) * 64 + 32] == 8.f && reg[0] == 10.f && reg[63 * 64 + 63] == 8.f, "F1: a node's delta is taken out of a region's heights");
+
+		LayerParams rk; rk.name = "rk"; rk.seed = 401; rk.density = 0.004f; rk.min_spacing = 10.f; rk.footprint = 1.f; rk.scale_min = 1.f; rk.scale_max = 1.f; rk.mesh_ids = { 0 };
+		rk.influence.enabled = true; rk.influence.height = 0.5f; rk.influence.shape = 0; rk.influence.offset = 0.f; rk.influence.falloff = 2.f;
+		rk.influence.height_random = 0.f; rk.influence.size_random = 0.f; rk.influence.noise_amount = 0.f; rk.influence.bumpiness = 0.f;
+		LayerParams gr; gr.name = "gr"; gr.seed = 402; gr.density = 2.f; gr.footprint = 0.05f; gr.scale_min = 1.f; gr.scale_max = 1.f; gr.mesh_ids = { 1 };
+		Scene sm; sm.terrain = &tv; sm.layers = { rk, gr };
+		CellGenerator g(sm);
+		std::vector<Instance> rocks_all, grass_all;
+		for (int cz = 1; cz < 5; cz++) for (int cx = 1; cx < 5; cx++) {
+			CellResult r = g.generate(cx, cz);
+			rocks_all.insert(rocks_all.end(), r.per_layer[0].begin(), r.per_layer[0].end());
+			grass_all.insert(grass_all.end(), r.per_layer[1].begin(), r.per_layer[1].end());
+		}
+		// delta of one cell vs a direct evaluation
+		bool delta_ok = !rocks_all.empty();
+		float peak = 0.f;
+		for (int cz = 1; cz < 5 && delta_ok; cz++) for (int cx = 1; cx < 5; cx++) {
+			std::vector<float> pos(1024, 0.f), neg(1024, 0.f), out(1024, 0.f);
+			g.cell_influence(cx, cz, pos.data(), neg.data());
+			finish_cell_delta(sm, cx, cz, pos.data(), neg.data(), out.data());
+			for (int j = 0; j < 32; j++) for (int i = 0; i < 32; i++) {
+				const float x = (float)(cx * 32 + i), zz = (float)(cz * 32 + j);
+				float e = 0.f;
+				for (auto &o : rocks_all) e = std::max(e, influence_value(rk, o, x, zz));
+				if (std::fabs(e - out[j * 32 + i]) > 1e-4f && x > 40 && x < 120 && zz > 40 && zz < 120) delta_ok = false;
+				peak = std::max(peak, out[j * 32 + i]);
+			}
+		}
+		CHECK(delta_ok && std::fabs(peak - 0.5f) < 1e-3f, "F1: cell delta = highest mound at every pixel, peak = mound height");
+		// grass sits on the mounds
+		bool sits = true;
+		size_t on_mound = 0;
+		for (auto &gi : grass_all) {
+			if (gi.gx < 40.f || gi.gx > 120.f || gi.gz < 40.f || gi.gz > 120.f) continue; // rocks of uncollected cells nearby
+			float e = 0.f;
+			for (auto &o : rocks_all) e = std::max(e, influence_value(rk, o, gi.gx, gi.gz));
+			TerrainSample ts; TerrainView::Cursor cur; sample_terrain(tv, gi.gx, gi.gz, ts, cur);
+			if (std::fabs(gi.oy - (ts.y + e)) > 1e-3f) sits = false;
+			on_mound += e > 0.1f ? 1 : 0;
+		}
+		printf("      mounds: %zu rocks, %zu of %zu grass instances stand on a mound\n", rocks_all.size(), on_mound, grass_all.size());
+		CHECK(sits && on_mound > 0, "F1: a later layer stands on the mounds of earlier layers (no buried grass)");
+		// dips go down, overlap takes the deepest
+		LayerParams dp = rk; dp.influence.type = 1;
+		Instance o1{}; o1.gx = 0; o1.gz = 0; o1.r = 2.f; // scale 2
+		CHECK(std::fabs(influence_value(dp, o1, 0.f, 0.f) + 1.f) < 1e-5f && influence_value(dp, o1, 6.1f, 0.f) == 0.f && influence_value(dp, o1, 3.f, 0.f) < 0.f,
+				"F1: dip lowers, size and depth scale with the instance");
+		// protect: a square over half the area masks the delta inside, the other half is unchanged
+		Scene sp = sm;
+		sp.protect.push_back(build_mask({ { 0.f, 0.f }, { 96.f, 0.f }, { 96.f, 200.f }, { 0.f, 200.f } }, 4.f));
+		CellGenerator gp(sp);
+		float in_max = 0.f, out_diff = 0.f;
+		for (int cz = 1; cz < 5; cz++) for (int cx = 1; cx < 5; cx++) {
+			std::vector<float> pos(1024, 0.f), neg(1024, 0.f), a(1024, 0.f), b(1024, 0.f);
+			gp.cell_influence(cx, cz, pos.data(), neg.data());
+			finish_cell_delta(sp, cx, cz, pos.data(), neg.data(), a.data());
+			std::vector<float> pos2(1024, 0.f), neg2(1024, 0.f);
+			g.cell_influence(cx, cz, pos2.data(), neg2.data());
+			finish_cell_delta(sm, cx, cz, pos2.data(), neg2.data(), b.data());
+			for (int j = 0; j < 32; j++) for (int i = 0; i < 32; i++) {
+				const float x = (float)(cx * 32 + i);
+				if (x > 2.f && x < 92.f) in_max = std::max(in_max, std::fabs(a[j * 32 + i]));
+				if (x > 97.f) out_diff = std::max(out_diff, std::fabs(a[j * 32 + i] - b[j * 32 + i]));
+			}
+		}
+		std::vector<Instance> gprot;
+		for (int cz = 1; cz < 5; cz++) for (int cx = 1; cx < 5; cx++) { CellResult r = gp.generate(cx, cz); gprot.insert(gprot.end(), r.per_layer[1].begin(), r.per_layer[1].end()); }
+		bool prot_grass = true;
+		for (auto &gi : gprot) {
+			if (gi.gx < 2.f || gi.gx > 92.f) continue;
+			TerrainSample ts; TerrainView::Cursor cur; sample_terrain(tv, gi.gx, gi.gz, ts, cur);
+			if (std::fabs(gi.oy - ts.y) > 1e-3f) prot_grass = false;
+		}
+		printf("      protect: max change inside %.5f m, max difference outside %.5f m\n", in_max, out_diff);
+		CHECK(in_max < 1e-6f && out_diff < 1e-6f, "D5: protect masks terrain changes inside (feathered edge), nothing changes outside");
+		CHECK(prot_grass, "D5: inside a protect area later layers stand on the untouched terrain");
+		CHECK(gp.generate(3, 3).per_layer[1].size() == g.generate(3, 3).per_layer[1].size(), "D5: protect does not block scattering");
+	}
+
+	// F1: object-shaped mounds and randomness
+	{
+		// a 4 x 1 m box (long along local X), 2 m tall
+		auto box = [](float hx, float hz, float h) {
+			std::vector<float> t;
+			auto quad = [&](float ax, float ay, float az, float bx, float by, float bz, float cx, float cy, float cz, float dx, float dy, float dz) {
+				float q[] = { ax, ay, az, bx, by, bz, cx, cy, cz, ax, ay, az, cx, cy, cz, dx, dy, dz };
+				t.insert(t.end(), q, q + 18);
+			};
+			quad(-hx, 0, -hz, hx, 0, -hz, hx, 0, hz, -hx, 0, hz); // bottom
+			quad(-hx, h, -hz, hx, h, -hz, hx, h, hz, -hx, h, hz); // top (above the slice)
+			quad(-hx, 0, -hz, hx, 0, -hz, hx, h, -hz, -hx, h, -hz);
+			quad(-hx, 0, hz, hx, 0, hz, hx, h, hz, -hx, h, hz);
+			return t;
+		};
+		auto fp = build_footprint(box(2.f, 0.5f, 2.f), 0.3f);
+		CHECK(fp && fp->distance(0.f, 0.f) < -0.3f && std::fabs(fp->distance(3.f, 0.f) - 1.f) < 0.15f && std::fabs(fp->distance(0.f, 1.5f) - 1.f) < 0.15f && std::fabs(fp->extent - 2.06f) < 0.2f,
+				"F1: footprint of a box: inside < 0, 1 m beyond each side ~ 1 m, extent = half diagonal");
+		// a tree: thin trunk at the bottom, a wide canopy higher up: the outline is the trunk
+		std::vector<float> tree = box(0.2f, 0.2f, 3.f);
+		std::vector<float> canopy = box(3.f, 3.f, 1.f);
+		for (size_t i = 1; i < canopy.size(); i += 3) canopy[i] += 3.f;
+		tree.insert(tree.end(), canopy.begin(), canopy.end());
+		auto tf = build_footprint(tree, 0.3f);
+		CHECK(tf && tf->extent < 0.5f && tf->distance(1.f, 0.f) > 0.7f, "F1: only the base slice counts (a tree's outline is its trunk, not its canopy)");
+
+		LayerParams L; L.name = "b"; L.footprint = 1.f; L.scale_min = L.scale_max = 1.f; L.mesh_ids = { 0 };
+		L.influence.enabled = true; L.influence.shape = 1; L.influence.height = 1.f; L.influence.offset = 0.f; L.influence.falloff = 1.f;
+		L.influence.height_random = 0.f; L.influence.size_random = 0.f; L.influence.noise_amount = 0.f; L.influence.bumpiness = 0.f;
+		L.influence.extent = fp->extent;
+		L.footprints = { fp };
+		Instance o{}; o.gx = 10.f; o.gz = 10.f; o.r = 1.f; o.mesh_slot = 0;
+		o.b[0] = 1; o.b[4] = 1; o.b[8] = 1; // identity
+		const float along = influence_value(L, o, 12.5f, 10.f), across = influence_value(L, o, 10.f, 11.0f), far_ = influence_value(L, o, 10.f, 12.f);
+		CHECK(along > 0.2f && across > 0.2f && far_ < 0.01f && influence_value(L, o, 13.6f, 10.f) < 0.01f, "F1: the mound follows the box (long side long, short side short)");
+		Instance r = o; // yawed 90 degrees: x axis -> world -Z... long side now along world Z
+		r.b[0] = 0; r.b[2] = -1; r.b[6] = 1; r.b[8] = 0;
+		CHECK(influence_value(L, r, 10.f, 12.5f) > 0.2f && influence_value(L, r, 12.f, 10.f) < 0.01f, "F1: the outline turns with the instance");
+		Instance big = o; for (float &v : big.b) v *= 2.f; big.r = 2.f;
+		CHECK(influence_value(L, big, 15.f, 10.f) > 0.2f, "F1: the outline grows with the instance's scale");
+		// randomness: same instance = same value, different instances differ, noise wobbles the edge
+		LayerParams R = L; R.influence.height_random = 0.5f; R.influence.noise_amount = 0.3f; R.influence.bumpiness = 0.3f; R.influence.seed = 7; R.influence.noise_scale = 0.3f;
+		Instance o2 = o; o2.gx = 40.f;
+		const float a1 = influence_value(R, o, 10.f, 10.f), a2 = influence_value(R, o, 10.f, 10.f), b1 = influence_value(R, o2, 40.f, 10.f);
+		float emin = 1e9f, emax = -1e9f; // where does the mound end along +x at different z rows (inside the long side)?
+		for (int k = -4; k <= 4; k++) {
+			float e = 0.f;
+			for (float x = 12.f; x < 15.f; x += 0.02f) if (influence_value(R, o, x, 10.f + k * 0.1f) > 0.001f) e = x;
+			emin = std::min(emin, e); emax = std::max(emax, e);
+		}
+		printf("      random: same instance %.3f / %.3f, other instance %.3f; noisy edge between x = %.2f and %.2f\n", a1, a2, b1, emin, emax);
+		CHECK(a1 == a2 && std::fabs(a1 - b1) > 1e-3f, "F1: randomness is per instance and deterministic");
+		CHECK(emax - emin > 0.02f, "F1: noise makes the edge irregular");
+	}
+
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
 	return fails;
 }

@@ -114,6 +114,9 @@
 		<member name="noise_octaves" type="int" setter="set_noise_octaves" getter="get_noise_octaves" default="3">
 			Amount of fine detail in the patches.
 		</member>
+		<member name="terrain_influence" type="ScatterTerrainInfluence" setter="set_terrain_influence" getter="get_terrain_influence">
+			Changes the terrain around each instance: a small mound under a rock, a dip under a crater. Empty = the terrain is not changed. The change is kept apart from your terrain (see [member TerrainScatter.terrain_changes]), so removing the layer, emptying this field or moving the volume puts your terrain back. Layers placed after this one stand on the mounds; the instance itself is placed on the terrain without its own mound, so it looks slightly bedded in.
+		</member>
 		<member name="collision" type="ScatterCollisionShape" setter="set_collision" getter="get_collision">
 			Collision for this layer's instances (rocks, trees). Empty = no collision, which is what grass wants. Only used by a [ScatterCollider]; setting or changing it never re-scatters anything. A shape here applies to every mesh ID of the layer.
 		</member>
