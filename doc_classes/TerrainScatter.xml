@@ -28,6 +28,18 @@
 			Number of cells the last finished run left alone because they hold hand-painted instances of an owned mesh ID. Automatic (live) updates never overwrite such cells; [method scatter_all] asks. 0 when none.
 			</description>
 		</method>
+		<method name="get_stack_index" qualifiers="const">
+			<return type="int" />
+			<description>
+			Position of this node in the stack of TerrainScatter nodes on the same terrain: 0 = first (top in the Scene dock), -1 when it has no terrain. Earlier nodes are applied first; a later node builds on them.
+			</description>
+		</method>
+		<method name="get_upstream_layer_names" qualifiers="const">
+			<return type="PackedStringArray" />
+			<description>
+			The enabled layers of all earlier nodes in the stack, as [code]"&lt;node&gt;/&lt;layer&gt;"[/code]. Avoid rules of this node can point at these.
+			</description>
+		</method>
 		<method name="get_last_restarted_cells" qualifiers="const">
 			<return type="int" />
 			<description>

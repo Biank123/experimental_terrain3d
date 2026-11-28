@@ -7,6 +7,8 @@
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include "terrain_scatter.h"
+
 using namespace godot;
 
 #define SC_BIND(CLS, NAME, VT) \
@@ -104,6 +106,10 @@ PackedStringArray ScatterProfile::get_avoidable_names(const ScatterLayer *p_laye
 		if (l == p_layer) break;
 		const String n = l->get_layer_name();
 		if (!n.is_empty()) out.push_back(n);
+	}
+	// D7: layers of earlier TerrainScatter nodes in the stack, as "<node>/<layer>"
+	if (owner_scatter_id != 0) {
+		if (TerrainScatter *ts = Object::cast_to<TerrainScatter>(UtilityFunctions::instance_from_id(owner_scatter_id))) out.append_array(ts->get_upstream_layer_names());
 	}
 	return out;
 }

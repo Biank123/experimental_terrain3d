@@ -155,6 +155,9 @@ class ScatterProfile : public Resource {
 
 public:
 	SC_PROP(int, global_seed, 1337)
+	// D7: weak link (instance id) to the TerrainScatter that uses this profile, set by that node. Lets the avoid
+	// dropdown offer layers of earlier TerrainScatter nodes ("<node>/<layer>"). 0 = unknown.
+	int64_t owner_scatter_id = 0;
 	Array layers = Array(); // Array of ScatterLayer
 	void set_layers(Array v) { layers = v; relink(); emit_changed(); }
 	Array get_layers() const { return layers; }

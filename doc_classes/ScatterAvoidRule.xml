@@ -12,6 +12,7 @@
 	<members>
 		<member name="layer_name" type="String" setter="set_layer_name" getter="get_layer_name" default="&quot;&quot;">
 			The [member ScatterLayer.layer_name] to keep away from. Pick it from the dropdown; only layers with a higher priority than this layer are offered. You can still type a name by hand.
+			Layers of an earlier [TerrainScatter] on the same terrain (one above this node in the Scene dock) are offered as [code]&lt;node&gt;/&lt;layer&gt;[/code], for example [code]Rocks/boulders[/code]. They are kept clear of exactly as that node places them, inside its own volumes.
 		</member>
 		<member name="distance" type="float" setter="set_distance" getter="get_distance" default="0.0">
 			Overlap offset in metres, added to the two footprint radii. 0 = footprints just don't overlap. Above 0 keeps an extra gap (grass stays further from the rock). Below 0 allows that much overlap (grass may creep up to the rock's edge or tuck slightly under it). Going far below zero effectively switches the rule off.

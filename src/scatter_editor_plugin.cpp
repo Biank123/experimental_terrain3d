@@ -394,7 +394,9 @@ String ScatterEditorPlugin::compute_status() const {
 String ScatterEditorPlugin::status_for(TerrainScatter *t) const {
 	if (!t) return String();
 	const PackedStringArray isolated = t->get_isolated_layer_names();
-	const String prefix = isolated.is_empty() ? String() : String("Isolated: ") + String(", ").join(isolated) + "  |  ";
+	String prefix = isolated.is_empty() ? String() : String("Isolated: ") + String(", ").join(isolated) + "  |  ";
+	const std::vector<TerrainScatter *> stack = t->get_stack(); // D7: where this node sits in the stack
+	if (stack.size() > 1) prefix = String::num_int64(t->get_stack_index() + 1) + "/" + String::num_int64((int64_t)stack.size()) + " '" + String(t->get_name()) + "'  |  " + prefix;
 	return prefix + compute_status_body(t);
 }
 

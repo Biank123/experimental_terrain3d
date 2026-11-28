@@ -69,6 +69,9 @@
 		<member name="profile" type="ScatterProfile" setter="set_profile" getter="get_profile" default="null">
 			The layers used inside this shape. Leave empty to use the [TerrainScatter]'s profile.
 		</member>
+		<member name="scatter_node" type="NodePath" setter="set_scatter_node" getter="get_scatter_node" default="NodePath(&quot;&quot;)">
+			The [TerrainScatter] this volume belongs to. Empty = the nearest TerrainScatter above it in the scene tree (the usual case). Set it to keep a volume elsewhere in the scene, or to give a volume that sits under one TerrainScatter to another one.
+		</member>
 		<member name="shape_radius" type="float" setter="set_shape_radius" getter="get_shape_radius" default="10.0">
 			Radius in metres used when you reset the shape to a circle.
 		</member>

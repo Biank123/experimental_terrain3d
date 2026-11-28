@@ -45,6 +45,11 @@ private:
 	ProgressBar *progress = nullptr;
 	Button *cancel = nullptr;
 	Label *warnings = nullptr;
+	VBoxContainer *stack_box = nullptr; // D7: the TerrainScatter nodes on this terrain, in order
+	String stack_signature;
+	void refresh_stack(TerrainScatter *p_ts);
+	void on_stack_select(uint64_t p_id);
+	void on_stack_pause(bool p_on, uint64_t p_id);
 	float timer = 0.f;
 	float warn_timer = 0.f;
 	void refresh(bool p_warnings);

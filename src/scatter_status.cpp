@@ -3,6 +3,7 @@
 #include <set>
 
 #include <godot_cpp/classes/editor_interface.hpp>
+#include <godot_cpp/classes/check_box.hpp>
 #include <godot_cpp/classes/h_box_container.hpp>
 #include <godot_cpp/classes/standard_material3d.hpp>
 #include <godot_cpp/classes/texture2d.hpp>
@@ -113,6 +114,57 @@ ScatterStatusPanel::ScatterStatusPanel() {
 	warnings->add_theme_color_override("font_color", Color(1.f, 0.68f, 0.3f));
 	warnings->hide();
 	add_child(warnings);
+	stack_box = memnew(VBoxContainer);
+	stack_box->hide();
+	add_child(stack_box);
+}
+
+// D7: "Stack" list, shown when more than one TerrainScatter uses this terrain. Rebuilt only when the stack changes, and
+// only from _process (never inside one of its own button callbacks).
+void ScatterStatusPanel::refresh_stack(TerrainScatter *p_ts) {
+	const std::vector<TerrainScatter *> st = p_ts->get_stack();
+	String sig;
+	for (TerrainScatter *n : st) sig += String::num_uint64(n->get_instance_id()) + ":" + String(n->get_name()) + (n->get_pause_updates() ? "p" : "") + ";";
+	if (sig == stack_signature) return;
+	stack_signature = sig;
+	for (int i = stack_box->get_child_count() - 1; i >= 0; i--) stack_box->get_child(i)->queue_free();
+	stack_box->set_visible(st.size() > 1);
+	if (st.size() <= 1) return;
+	Label *title = memnew(Label);
+	title->set_text("Stack on this terrain (top is applied first, reorder in the Scene dock):");
+	title->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	title->set_custom_minimum_size(Vector2(50, 0));
+	stack_box->add_child(title);
+	for (size_t i = 0; i < st.size(); i++) {
+		TerrainScatter *n = st[i];
+		HBoxContainer *row = memnew(HBoxContainer);
+		Button *sel = memnew(Button);
+		sel->set_text(String::num_int64((int64_t)i + 1) + ". " + String(n->get_name()) + (n == p_ts ? "  (this node)" : ""));
+		sel->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+		sel->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
+		sel->set_clip_text(true);
+		sel->set_disabled(n == p_ts);
+		sel->set_tooltip_text("Select this TerrainScatter");
+		sel->connect("pressed", callable_mp(this, &ScatterStatusPanel::on_stack_select).bind(n->get_instance_id()));
+		row->add_child(sel);
+		CheckBox *pause = memnew(CheckBox);
+		pause->set_text("Paused");
+		pause->set_pressed_no_signal(n->get_pause_updates());
+		pause->set_tooltip_text("pause_updates of that node: hold its automatic re-scattering");
+		pause->connect("toggled", callable_mp(this, &ScatterStatusPanel::on_stack_pause).bind(n->get_instance_id()));
+		row->add_child(pause);
+		stack_box->add_child(row);
+	}
+}
+
+void ScatterStatusPanel::on_stack_select(uint64_t p_id) {
+	Node *n = Object::cast_to<Node>(UtilityFunctions::instance_from_id((int64_t)p_id));
+	// deferred: selecting another node rebuilds the inspector, which deletes this panel and the pressed button
+	if (n && EditorInterface::get_singleton()) EditorInterface::get_singleton()->call_deferred("edit_node", n);
+}
+
+void ScatterStatusPanel::on_stack_pause(bool p_on, uint64_t p_id) {
+	if (TerrainScatter *n = Object::cast_to<TerrainScatter>(UtilityFunctions::instance_from_id((int64_t)p_id))) n->set_pause_updates(p_on);
 }
 
 void ScatterStatusPanel::setup(TerrainScatter *p_scatter) {
@@ -138,6 +190,7 @@ void ScatterStatusPanel::refresh(bool p_warnings) {
 		progress->set_value(total > 0 ? (double)ts->get_progress_done_cells() / (double)total : 0.0);
 	}
 	if (p_warnings) {
+		refresh_stack(ts);
 		const PackedStringArray w = scatter_collect_warnings(ts);
 		String text;
 		for (int i = 0; i < w.size(); i++) text += (i ? "\n" : "") + String("Warning: ") + w[i];

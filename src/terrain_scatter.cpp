@@ -116,6 +116,7 @@ void TerrainScatter::connect_terrain() {
 
 void TerrainScatter::_ready() {
 	add_to_group(sc_groups::nodes); // volumes elsewhere in the scene find us through this group
+	ensure_uid(); // D7
 	set_process(true);
 	connect_terrain();
 	connect_volumes();
@@ -318,7 +319,8 @@ std::vector<ScatterVolume *> TerrainScatter::find_volumes() const {
 	TypedArray<Node> nodes = find_children("*", "ScatterVolume", true, false);
 	for (int i = 0; i < nodes.size(); i++) {
 		Object *o = nodes[i];
-		if (ScatterVolume *v = Object::cast_to<ScatterVolume>(o)) out.push_back(v);
+		ScatterVolume *v = Object::cast_to<ScatterVolume>(o);
+		if (v && (!v->is_inside_tree() || v->get_scatter() == this)) out.push_back(v); // D7: a child bound to another node via scatter_node is not ours
 	}
 	// A3: volumes anywhere else in the scene count too, if this node is the one that uses them
 	// (nearest TerrainScatter ancestor, or the first TerrainScatter in the scene for a volume with no such ancestor).
@@ -332,6 +334,204 @@ std::vector<ScatterVolume *> TerrainScatter::find_volumes() const {
 		}
 	}
 	return out;
+}
+
+// ------------------------------------------------------------------ D7: stack of TerrainScatter nodes
+std::vector<TerrainScatter *> TerrainScatter::get_stack() const {
+	std::vector<TerrainScatter *> out;
+	Object *terrain = get_terrain();
+	if (!is_inside_tree() || !get_tree() || !terrain) return out;
+	TypedArray<Node> nodes = get_tree()->get_nodes_in_group(sc_groups::nodes); // tree order
+	for (int i = 0; i < nodes.size(); i++) {
+		TerrainScatter *ts = Object::cast_to<TerrainScatter>((Object *)nodes[i]);
+		if (ts && ts->is_inside_tree() && ts->get_terrain() == terrain) out.push_back(ts);
+	}
+	return out;
+}
+
+int TerrainScatter::get_stack_index() const {
+	const std::vector<TerrainScatter *> st = get_stack();
+	for (size_t i = 0; i < st.size(); i++) {
+		if (st[i] == this) return (int)i;
+	}
+	return -1;
+}
+
+std::vector<int> TerrainScatter::raw_owned_ids() const {
+	std::vector<int> ids;
+	collect_owned_ids(profile, ids);
+	if (is_inside_tree()) {
+		for (ScatterVolume *v : find_volumes()) collect_owned_ids(v->get_profile(), ids);
+	}
+	return ids;
+}
+
+TerrainScatter *TerrainScatter::upstream_owner_of(int p_mesh_id) const {
+	for (TerrainScatter *ts : get_stack()) {
+		if (ts == this) break;
+		const std::vector<int> ids = ts->raw_owned_ids();
+		if (std::find(ids.begin(), ids.end(), p_mesh_id) != ids.end()) return ts;
+	}
+	return nullptr;
+}
+
+std::set<int> TerrainScatter::owned_mesh_ids() const {
+	std::set<int> upstream;
+	for (TerrainScatter *ts : get_stack()) {
+		if (ts == this) break;
+		for (int id : ts->raw_owned_ids()) upstream.insert(id);
+	}
+	std::set<int> out;
+	for (int id : raw_owned_ids()) {
+		if (!upstream.count(id)) out.insert(id); // an earlier node owns it: never written or cleared by this node
+	}
+	return out;
+}
+
+static void profiles_of(const TerrainScatter *p_ts, std::vector<Ref<ScatterProfile>> &r_out) {
+	if (p_ts->get_profile().is_valid()) r_out.push_back(p_ts->get_profile());
+	TypedArray<Node> vols = p_ts->find_children("*", "ScatterVolume", true, false);
+	for (int i = 0; i < vols.size(); i++) {
+		ScatterVolume *v = Object::cast_to<ScatterVolume>((Object *)vols[i]);
+		if (v && v->get_profile().is_valid()) r_out.push_back(v->get_profile());
+	}
+}
+
+PackedStringArray TerrainScatter::get_upstream_layer_names() const {
+	PackedStringArray out;
+	for (TerrainScatter *ts : get_stack()) {
+		if (ts == this) break;
+		std::vector<Ref<ScatterProfile>> profs;
+		profiles_of(ts, profs);
+		for (const Ref<ScatterProfile> &p : profs) {
+			Array ls = p->get_layers();
+			for (int i = 0; i < ls.size(); i++) {
+				Ref<ScatterLayer> l = ls[i];
+				if (l.is_null() || !l->get_enabled() || l->get_layer_name().is_empty()) continue;
+				const String q = String(ts->get_name()) + "/" + l->get_layer_name();
+				if (!out.has(q)) out.push_back(q);
+			}
+		}
+	}
+	return out;
+}
+
+bool TerrainScatter::references_node(const TerrainScatter *p_node) const {
+	if (!p_node) return false;
+	const String prefix = String(p_node->get_name()) + "/";
+	std::vector<Ref<ScatterProfile>> profs;
+	profiles_of(this, profs);
+	for (const Ref<ScatterProfile> &p : profs) {
+		Array ls = p->get_layers();
+		for (int i = 0; i < ls.size(); i++) {
+			Ref<ScatterLayer> l = ls[i];
+			if (l.is_null()) continue;
+			Array av = l->get_avoid();
+			for (int k = 0; k < av.size(); k++) {
+				Ref<ScatterAvoidRule> r = av[k];
+				if (r.is_valid() && r->get_layer_name().begins_with(prefix)) return true;
+			}
+		}
+	}
+	return false;
+}
+
+void TerrainScatter::mark_cells_dirty(const std::set<std::pair<int, int>> &p_cells, const char *p_reason) {
+	if (p_cells.empty()) return;
+	const size_t before = dirty.size();
+	dirty.insert(p_cells.begin(), p_cells.end());
+	if (before == 0) dirty_timer = SETTINGS_THROTTLE_SEC;
+	else dirty_timer = std::min(dirty_timer, SETTINGS_THROTTLE_SEC);
+	if (debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': ", p_reason, ", ", (int64_t)(dirty.size() - before), " cell(s) marked dirty.");
+}
+
+void TerrainScatter::cascade_dirty(const std::set<std::pair<int, int>> &p_cells) {
+	if (p_cells.empty()) return;
+	bool after = false;
+	std::set<std::pair<int, int>> ring; // a moved rock changes what grass may do in the neighbouring cells too
+	for (TerrainScatter *ts : get_stack()) {
+		if (ts == this) {
+			after = true;
+			continue;
+		}
+		if (!after || !ts->references_node(this)) continue;
+		if (ring.empty()) {
+			for (const auto &c : p_cells)
+				for (int dz = -1; dz <= 1; dz++)
+					for (int dx = -1; dx <= 1; dx++) ring.insert({ c.first + dx, c.second + dz });
+		}
+		ts->mark_cells_dirty(ring, (String("earlier TerrainScatter '") + String(get_name()) + "' changed").utf8().get_data());
+	}
+}
+
+void TerrainScatter::add_upstream_layers(const std::vector<Ref<ScatterLayer>> &p_layers, VolumeScene &r_vs, std::map<std::string, std::vector<int>> &r_names) {
+	// which layers of which earlier nodes do the rules point at?
+	const std::vector<TerrainScatter *> stack = get_stack();
+	std::map<TerrainScatter *, std::set<std::string>> wanted;
+	for (const Ref<ScatterLayer> &l : p_layers) {
+		Array av = l->get_avoid();
+		for (int k = 0; k < av.size(); k++) {
+			Ref<ScatterAvoidRule> r = av[k];
+			if (r.is_null()) continue;
+			const String q = r->get_layer_name();
+			const int slash = q.rfind("/");
+			if (slash <= 0) continue;
+			const String node_name = q.substr(0, slash), layer_name = q.substr(slash + 1);
+			for (TerrainScatter *ts : stack) {
+				if (ts == this) break; // only earlier nodes
+				if (String(ts->get_name()) == node_name) {
+					wanted[ts].insert(std::string(layer_name.utf8().get_data()));
+					break;
+				}
+			}
+		}
+	}
+	// rebuild those nodes' scenes (their own code, so placement matches exactly) and copy them in as obstacle-only layers
+	for (auto &kv : wanted) {
+		TerrainScatter *up = kv.first;
+		up->quiet_build = true;
+		std::shared_ptr<Snapshot> us = up->build_snapshot(false);
+		up->quiet_build = false;
+		if (!us) continue;
+		const std::string node_name(String(up->get_name()).utf8().get_data());
+		for (const std::unique_ptr<VolumeScene> &uvs : us->volumes) {
+			bool any = false;
+			for (const sc::LayerParams &L : uvs->scene.layers) any = any || (L.emit && kv.second.count(L.name));
+			if (!any) continue;
+			const int base = (int)r_vs.scene.layers.size();
+			for (size_t k = 0; k < uvs->scene.layers.size(); k++) {
+				sc::LayerParams c = uvs->scene.layers[k]; // the whole scene comes along: its own avoid rules shape it
+				const bool was_own = c.emit;
+				c.emit = false;
+				if (!c.has_own_masks) {
+					c.has_own_masks = true;
+					c.own_region = uvs->scene.region;
+					c.own_holes = uvs->scene.holes;
+				}
+				for (sc::AvoidRule &a : c.avoid) a.layer += base;
+				if (was_own && kv.second.count(c.name)) r_names[node_name + "/" + c.name].push_back(base + (int)k);
+				r_vs.scene.layers.push_back(std::move(c));
+				r_vs.layer_mesh_ids.push_back({});
+			}
+		}
+	}
+}
+
+void TerrainScatter::ensure_uid() {
+	if (!Engine::get_singleton()->is_editor_hint()) return; // the id is stored with the scene; a game only reads it
+	bool clash = false;
+	if (!scatter_uid.is_empty() && is_inside_tree() && get_tree()) {
+		// Ctrl+D copies the id. The copy comes later in the tree, so the later node gets a new one.
+		TypedArray<Node> nodes = get_tree()->get_nodes_in_group(sc_groups::nodes);
+		for (int i = 0; i < nodes.size(); i++) {
+			TerrainScatter *ts = Object::cast_to<TerrainScatter>((Object *)nodes[i]);
+			if (ts == this) break;
+			if (ts && ts->scatter_uid == scatter_uid) clash = true;
+		}
+	}
+	if (!scatter_uid.is_empty() && !clash) return;
+	const uint64_t a = Time::get_singleton()->get_ticks_usec() ^ ((uint64_t)UtilityFunctions::randi() << 20) ^ (uint64_t)get_instance_id();
+	scatter_uid = String::num_uint64(sc::splitmix64(a), 16).lpad(16, "0");
 }
 
 // Yellow warning icon in the scene tree (hover for the text). Needs no editor plugin.
@@ -357,6 +557,15 @@ PackedStringArray TerrainScatter::_get_configuration_warnings() const {
 	const PackedStringArray isolated = get_isolated_layer_names();
 	if (!isolated.is_empty()) {
 		w.push_back(String("Isolate is on (") + String(", ").join(isolated) + "): only isolated layers are scattered, the other layers' instances are cleared until you turn Isolate off. Turn it off before saving the terrain.");
+	}
+	{ // D7: meshes an earlier node in the stack owns are skipped here
+		std::set<int> seen;
+		for (int id : raw_owned_ids()) {
+			if (!seen.insert(id).second) continue;
+			if (TerrainScatter *up = upstream_owner_of(id)) {
+				w.push_back(String("Mesh ") + String::num_int64(id) + " is used by the earlier TerrainScatter '" + String(up->get_name()) + "', so this node skips it (one mesh belongs to one node). Use another mesh here, or move this node above that one.");
+			}
+		}
 	}
 	if (paused) w.push_back("pause_updates is on: edits are not re-scattered until you turn it off. Use scatter_all_now to scatter manually.");
 	return w;
@@ -429,6 +638,7 @@ void TerrainScatter::resync_watchers() {
 	auto add_profile = [&](const Ref<ScatterProfile> &p) {
 		if (p.is_null()) return;
 		p->relink(); // B5a: owner links for the avoid dropdown, also covers layers a script appended in place
+		p->owner_scatter_id = (int64_t)get_instance_id(); // D7: lets the dropdown list earlier nodes' layers
 		add(p.ptr());
 		Array ls = p->get_layers();
 		for (int i = 0; i < ls.size(); i++) {
@@ -449,12 +659,7 @@ void TerrainScatter::resync_watchers() {
 // Any profile / layer / avoid-rule / whole-terrain change lands here. Layers or rules may have been added or
 // removed, so the watch list is rebuilt first, then everything the volumes cover is queued again.
 std::set<int> TerrainScatter::current_owned_ids() const {
-	std::vector<int> ids;
-	collect_owned_ids(profile, ids);
-	if (is_inside_tree()) {
-		for (ScatterVolume *v : find_volumes()) collect_owned_ids(v->get_profile(), ids);
-	}
-	return std::set<int>(ids.begin(), ids.end());
+	return owned_mesh_ids(); // D7: never the ids an earlier node owns
 }
 
 void TerrainScatter::track_owned_ids() {
@@ -588,6 +793,7 @@ void TerrainScatter::track_volumes() {
 		AABB nb = v->get_bounds(), ob = v->get_baked_bounds();
 		rec.bounds = (ob.size == Vector3()) ? nb : ((nb.size == Vector3()) ? ob : nb.merge(ob));
 		if (!v->get_negative()) collect_owned_ids(v->get_profile().is_valid() ? v->get_profile() : profile, rec.mesh_ids);
+		rec.mesh_ids.erase(std::remove_if(rec.mesh_ids.begin(), rec.mesh_ids.end(), [&](int m) { return upstream_owner_of(m) != nullptr; }), rec.mesh_ids.end()); // D7
 		if (volume_records.find(id) == volume_records.end() && volumes_initialized) appeared = true;
 		volume_records[id] = rec;
 	}
@@ -664,6 +870,7 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 	std::stable_sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) { return a.layer->get_priority() > b.layer->get_priority(); });
 
 	std::map<std::string, int> name_to_index;
+	std::vector<std::vector<int>> own_mesh_ids; // per kept layer
 	std::vector<Entry> kept;
 	std::vector<float> kept_mesh_radius; // B5a: per kept layer, footprint taken from its meshes (-1 = not used / unknown)
 	for (const Entry &e : entries) {
@@ -673,6 +880,12 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		PackedInt32Array pid = L.mesh_ids;
 		for (int k = 0; k < pid.size(); k++) {
 			int id = pid[k];
+			if (TerrainScatter *up = upstream_owner_of(id)) { // D7: one mesh belongs to one node
+				if (!quiet_build && upstream_warned_ids.insert(id).second) {
+					UtilityFunctions::push_warning("TerrainScatter '", get_name(), "': layer '", L.layer_name, "' uses mesh id ", id, ", which the earlier TerrainScatter '", up->get_name(), "' owns. Skipped here.");
+				}
+				continue;
+			}
 			bool valid = true;
 			float offset = 0.f;
 			if (assets) {
@@ -684,7 +897,7 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 				}
 			}
 			if (!valid) {
-				UtilityFunctions::push_warning("TerrainScatter: layer '", L.layer_name, "' uses mesh id ", id, " which does not exist in Terrain3D assets. Skipped.");
+				if (!quiet_build) UtilityFunctions::push_warning("TerrainScatter: layer '", L.layer_name, "' uses mesh id ", id, " which does not exist in Terrain3D assets. Skipped.");
 				continue;
 			}
 			ids.push_back(id);
@@ -694,24 +907,35 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 			}
 		}
 		if (ids.empty()) {
-			UtilityFunctions::push_warning("TerrainScatter: layer '", L.layer_name, "' has no valid mesh ids. Layer ignored.");
+			if (!quiet_build) UtilityFunctions::push_warning("TerrainScatter: layer '", L.layer_name, "' has no valid mesh ids. Layer ignored.");
 			continue;
 		}
-		if (L.footprint_from_mesh && mesh_radius <= 0.f && footprint_warned.insert(std::string(L.layer_name.utf8().get_data())).second) {
+		if (L.footprint_from_mesh && mesh_radius <= 0.f && !quiet_build && footprint_warned.insert(std::string(L.layer_name.utf8().get_data())).second) {
 			UtilityFunctions::push_warning("TerrainScatter: layer '", L.layer_name, "' has footprint_from_mesh on, but no size could be read from its mesh(es). Using footprint_radius (", L.footprint_radius, " m) instead.");
 		}
 		name_to_index[std::string(L.layer_name.utf8().get_data())] = (int)kept.size();
 		kept.push_back(e);
 		kept_mesh_radius.push_back(L.footprint_from_mesh && mesh_radius > 0.f ? mesh_radius : -1.f);
-		vs.layer_mesh_ids.push_back(ids);
+		own_mesh_ids.push_back(ids);
 	}
+
+	// D7: layers of earlier nodes that rules point at ("<node>/<layer>") come first, as obstacle-only layers, so this
+	// node's own layers (and their indices) follow them.
+	std::map<std::string, std::vector<int>> upstream_names;
+	{
+		std::vector<Ref<ScatterLayer>> refs;
+		for (const Entry &e : kept) refs.push_back(e.layer);
+		add_upstream_layers(refs, vs, upstream_names);
+	}
+	const int offset = (int)vs.scene.layers.size();
+	for (const std::vector<int> &ids : own_mesh_ids) vs.layer_mesh_ids.push_back(ids);
 
 	const int64_t gseed = prof->get_global_seed();
 	for (size_t i = 0; i < kept.size(); i++) {
 		const ScatterLayer &L = *kept[i].layer.ptr();
 		sc::LayerParams p;
 		p.name = std::string(L.layer_name.utf8().get_data());
-		p.mesh_ids = vs.layer_mesh_ids[i];
+		p.mesh_ids = own_mesh_ids[i];
 		p.seed = sc::splitmix64((uint64_t)gseed * 0x9E3779B97F4A7C15ull ^ ((uint64_t)L.seed << 7) ^ ((uint64_t)L.layer_name.hash() << 21));
 		p.density = L.density * snap.density_scale; // B3: preview runs use a fraction of the density
 		p.min_spacing = L.min_spacing;
@@ -742,18 +966,25 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		for (int k = 0; k < L.avoid.size(); k++) {
 			Ref<ScatterAvoidRule> r = L.avoid[k];
 			if (r.is_null()) continue;
-			auto it = name_to_index.find(std::string(r->get_layer_name().utf8().get_data()));
-			if (it == name_to_index.end() || it->second >= (int)i) {
-				UtilityFunctions::push_warning("TerrainScatter: layer '", L.layer_name, "' avoids '", r->get_layer_name(), "' which is missing or not higher priority. Rule ignored.");
+			const std::string target(r->get_layer_name().utf8().get_data());
+			auto up = upstream_names.find(target);
+			if (up != upstream_names.end()) { // D7: a layer of an earlier node (in every volume of that node that has it)
+				for (int idx : up->second) p.avoid.push_back({ idx, r->get_distance() });
+				maxavoid = std::max(maxavoid, r->get_distance());
 				continue;
 			}
-			p.avoid.push_back({ it->second, r->get_distance() }); // B5a: negative offsets are allowed (the core clamps the summed distance)
+			auto it = name_to_index.find(target);
+			if (it == name_to_index.end() || it->second >= (int)i) {
+				if (!quiet_build) UtilityFunctions::push_warning("TerrainScatter: layer '", L.layer_name, "' avoids '", r->get_layer_name(), "' which is missing or not higher priority. Rule ignored.");
+				continue;
+			}
+			p.avoid.push_back({ it->second + offset, r->get_distance() }); // B5a: negative offsets are allowed (the core clamps the summed distance)
 			maxavoid = std::max(maxavoid, r->get_distance());
 		}
 		snap.dirty_margin = std::max(snap.dirty_margin, 2.f * (p.max_radius() + maxavoid + p.min_spacing) + snap.vertex_spacing);
 		vs.scene.layers.push_back(std::move(p));
 	}
-	return !vs.scene.layers.empty();
+	return !kept.empty();
 }
 
 static std::shared_ptr<const sc::Mask> mask_from_volume(const ScatterVolume *v, float p_falloff) {
@@ -795,7 +1026,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 
 	auto add_scene = [&](const Ref<ScatterProfile> &prof, std::shared_ptr<const sc::Mask> region) {
 		if (prof.is_null()) {
-			UtilityFunctions::push_error("TerrainScatter: no ScatterProfile assigned (on the node or on the volume).");
+			if (!quiet_build) UtilityFunctions::push_error("TerrainScatter: no ScatterProfile assigned (on the node or on the volume).");
 			return;
 		}
 		auto vs = std::make_unique<VolumeScene>();
@@ -814,7 +1045,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 			Ref<ScatterProfile> prof = v->get_profile().is_valid() ? v->get_profile() : profile;
 			auto m = mask_from_volume(v, v->get_edge_falloff());
 			if (!m) {
-				UtilityFunctions::push_warning("TerrainScatter: volume '", v->get_name(), "' needs at least 3 curve points.");
+				if (!quiet_build) UtilityFunctions::push_warning("TerrainScatter: volume '", v->get_name(), "' needs at least 3 curve points.");
 				continue;
 			}
 			add_scene(prof, m);
@@ -825,10 +1056,11 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 	// fewer than 3 points, volume removed). A batch without scenes then writes empty cells, which clears the old footprint
 	// instead of being dropped.
 	{
-		std::vector<int> owned;
-		collect_owned_ids(profile, owned);
-		for (ScatterVolume *v : find_volumes()) collect_owned_ids(v->get_profile(), owned);
-		for (int id : extra_clear_ids) owned.push_back(id);
+		const std::set<int> mine = owned_mesh_ids(); // D7: ids an earlier node owns are neither written nor cleared here
+		std::vector<int> owned(mine.begin(), mine.end());
+		for (int id : extra_clear_ids) {
+			if (!upstream_owner_of(id)) owned.push_back(id);
+		}
 		for (int id : owned) {
 			if (std::find(snap->mesh_ids.begin(), snap->mesh_ids.end(), id) != snap->mesh_ids.end()) continue;
 			float offset = 0.f;
@@ -995,6 +1227,7 @@ void TerrainScatter::scatter_all_impl(bool p_confirmed) {
 	begin_recording("Scatter all");
 	begin_run_if_idle(pending.empty() && !batch, run_start_usec, run_instances);
 	restarted_cells += drop_stale_batch_cells(want); // A1.5: Scatter all redoes them with the current settings
+	cascade_dirty(want); // D7
 	for (const auto &c : want) queue_cell(c.first, c.second);
 	for (ScatterVolume *v : all_volumes) v->set_baked_bounds(v->get_bounds());
 	UtilityFunctions::print("TerrainScatter: queued ", (int64_t)pending.size(), " cells", leftover_cells > 0 ? (String(" (") + String::num_int64(leftover_cells) + " of them clear leftovers of removed volumes)") : String(), ".");
@@ -1053,8 +1286,7 @@ void TerrainScatter::clear_all() {
 	if (is_busy()) cancel_run(); // a running batch would keep writing after the clear
 	// every mesh id any layer (node profile or volume profile) owns
 	std::vector<int> ids;
-	collect_owned_ids(profile, ids);
-	for (ScatterVolume *v : find_volumes()) collect_owned_ids(v->get_profile(), ids);
+	for (int id : owned_mesh_ids()) ids.push_back(id); // D7: not the ids an earlier node owns
 	std::sort(ids.begin(), ids.end());
 	ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
 	Variant iv = terrain->call("get_instancer");
@@ -1153,8 +1385,7 @@ void TerrainScatter::remove_scattered(Object *p_terrain) {
 	exit_cleanup_terrain = p_terrain; // get_terrain() and with it the record path work while the node is outside the tree
 	load_record();
 	std::vector<int> ids;
-	collect_owned_ids(profile, ids);
-	for (ScatterVolume *v : find_volumes()) collect_owned_ids(v->get_profile(), ids);
+	for (int id : owned_mesh_ids()) ids.push_back(id); // D7: not the ids an earlier node owns
 	for (const auto &vr : volume_records) ids.insert(ids.end(), vr.second.mesh_ids.begin(), vr.second.mesh_ids.end());
 	for (int id : extra_clear_ids) ids.push_back(id);
 	for (const auto &kv : record.cells) ids.push_back(kv.first.mid);
@@ -1417,6 +1648,7 @@ void TerrainScatter::_process(double p_delta) {
 		dirty_timer -= (float)p_delta;
 		if (dirty_timer <= 0.f) {
 			const bool dragging = preview_while_dragging && change_streak >= DRAG_MIN_STREAK && (now_usec - last_change_usec) < DRAG_WINDOW_USEC;
+			cascade_dirty(dirty); // D7: later nodes whose rules point at this node redo these cells too
 			const int64_t dropped = drop_stale_batch_cells(dirty); // A1.5: don't finish work the change makes stale
 			restarted_cells += dropped;
 			if (dropped > 0 && debug_log) UtilityFunctions::print("TerrainScatter: settings changed mid-run, ", dropped, " cell(s) of the running batch restarted with the new values.");
@@ -1520,7 +1752,8 @@ String TerrainScatter::get_record_path() const {
 	if (data && data->has_method("get_directory")) dir = data->call("get_directory");
 	if (dir.is_empty() && terrain && terrain->has_method("get_data_directory")) dir = terrain->call("get_data_directory");
 	if (dir.is_empty()) return String(); // terrain data not saved yet
-	return dir.path_join(String("scatter_record_") + String(get_name()) + ".txt");
+	if (scatter_uid.is_empty()) return dir.path_join(String("scatter_record_") + String(get_name()) + ".txt"); // game without an id
+	return dir.path_join(String("scatter_record_") + scatter_uid + ".txt"); // D7: stable id, survives renames
 }
 
 void TerrainScatter::load_record() {
@@ -1530,8 +1763,17 @@ void TerrainScatter::load_record() {
 	record_loaded = true;
 	record_loaded_path = path;
 	record_dirty = false;
-	if (path.is_empty() || !FileAccess::file_exists(path)) return;
-	Ref<FileAccess> f = FileAccess::open(path, FileAccess::READ);
+	String read_path = path;
+	if (!path.is_empty() && !FileAccess::file_exists(path)) {
+		// D7: records used to be named after the node; read the old file once (the next save uses the id)
+		const String legacy = path.get_base_dir().path_join(String("scatter_record_") + String(get_name()) + ".txt");
+		if (FileAccess::file_exists(legacy)) {
+			read_path = legacy;
+			record_dirty = true;
+		}
+	}
+	if (read_path.is_empty() || !FileAccess::file_exists(read_path)) return;
+	Ref<FileAccess> f = FileAccess::open(read_path, FileAccess::READ);
 	if (f.is_null()) return;
 	const CharString cs = f->get_as_text().utf8();
 	if (!sc::WriteRecord::parse(std::string(cs.get_data(), (size_t)cs.length()), record)) {
@@ -1742,6 +1984,12 @@ void TerrainScatter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("scatter_all_overwriting"), &TerrainScatter::scatter_all_overwriting);
 	ClassDB::bind_method(D_METHOD("get_last_skipped_foreign_cells"), &TerrainScatter::get_last_skipped_foreign_cells);
 	ClassDB::bind_method(D_METHOD("get_last_restarted_cells"), &TerrainScatter::get_last_restarted_cells);
+	// D7
+	ClassDB::bind_method(D_METHOD("set_scatter_uid", "uid"), &TerrainScatter::set_scatter_uid);
+	ClassDB::bind_method(D_METHOD("get_scatter_uid"), &TerrainScatter::get_scatter_uid);
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "scatter_uid", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_scatter_uid", "get_scatter_uid");
+	ClassDB::bind_method(D_METHOD("get_stack_index"), &TerrainScatter::get_stack_index);
+	ClassDB::bind_method(D_METHOD("get_upstream_layer_names"), &TerrainScatter::get_upstream_layer_names);
 	ClassDB::bind_method(D_METHOD("_apply_undo_snapshot", "id", "use_after"), &TerrainScatter::_apply_undo_snapshot);
 	ClassDB::bind_method(D_METHOD("set_undo_memory_mb", "megabytes"), &TerrainScatter::set_undo_memory_mb);
 	ClassDB::bind_method(D_METHOD("get_undo_memory_mb"), &TerrainScatter::get_undo_memory_mb);

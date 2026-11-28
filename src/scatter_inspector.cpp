@@ -92,6 +92,11 @@ static String rule_problem(const ScatterLayer *p_layer, const ScatterAvoidRule *
 	if (name.is_empty()) return "An avoid rule has no layer_name, so it does nothing.";
 	const ScatterProfile *prof = owner_profile(p_layer);
 	if (!prof) return String();
+	if (name.contains("/")) { // D7: a layer of an earlier TerrainScatter node
+		TerrainScatter *ts = prof->owner_scatter_id ? Object::cast_to<TerrainScatter>(UtilityFunctions::instance_from_id(prof->owner_scatter_id)) : nullptr;
+		if (!ts || ts->get_upstream_layer_names().has(name)) return String();
+		return String("Avoids '") + name + "', but no TerrainScatter above this one (in the Scene dock, on the same terrain) has an enabled layer with that name, so the rule does nothing.";
+	}
 	const ScatterLayer *target = nullptr;
 	Array ls = prof->get_layers();
 	for (int i = 0; i < ls.size(); i++) {

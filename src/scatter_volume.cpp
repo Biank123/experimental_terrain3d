@@ -42,6 +42,9 @@ void ScatterVolume::_ready() {
 }
 
 TerrainScatter *ScatterVolume::get_scatter() const {
+	if (!scatter_node.is_empty() && is_inside_tree()) { // D7: explicit binding wins
+		if (TerrainScatter *ts = Object::cast_to<TerrainScatter>(get_node_or_null(scatter_node))) return ts;
+	}
 	for (Node *n = get_parent(); n; n = n->get_parent()) {
 		if (TerrainScatter *ts = Object::cast_to<TerrainScatter>(n)) return ts;
 	}
@@ -61,17 +64,20 @@ TerrainScatter *ScatterVolume::get_scatter() const {
 PackedStringArray ScatterVolume::_get_configuration_warnings() const {
 	PackedStringArray w;
 	TerrainScatter *ts = get_scatter();
+	if (!scatter_node.is_empty() && !Object::cast_to<TerrainScatter>(get_node_or_null(scatter_node))) {
+		w.push_back("scatter_node does not point at a TerrainScatter, so the nearest TerrainScatter ancestor is used instead.");
+	}
 	if (!ts) {
 		w.push_back("No TerrainScatter node found in this scene, so this volume does nothing. Add a TerrainScatter node.");
 	} else {
-		bool is_child = false;
-		for (Node *n = get_parent(); n; n = n->get_parent()) {
+		bool is_child = !scatter_node.is_empty() && Object::cast_to<TerrainScatter>(get_node_or_null(scatter_node)) == ts; // bound on purpose
+		for (Node *n = get_parent(); n && !is_child; n = n->get_parent()) {
 			if (Object::cast_to<TerrainScatter>(n)) {
 				is_child = true;
 				break;
 			}
 		}
-		if (!is_child) w.push_back(String("This volume is not a child of a TerrainScatter. It is used by '") + String(ts->get_name()) + String("' because that is the first TerrainScatter in the scene. Move it under the node you want to use."));
+		if (!is_child) w.push_back(String("This volume is not a child of a TerrainScatter. It is used by '") + String(ts->get_name()) + String("' because that is the first TerrainScatter in the scene. Move it under the node you want to use, or set scatter_node."));
 	}
 	Ref<Curve3D> c = get_curve();
 	if (c.is_null() || c->get_point_count() < 3) w.push_back("The curve needs at least 3 points. Nothing is scattered by this volume until it has them.");
@@ -260,6 +266,9 @@ void ScatterVolume::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "negative"), "set_negative", "get_negative");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "edge_falloff", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"), "set_edge_falloff", "get_edge_falloff");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "profile", PROPERTY_HINT_RESOURCE_TYPE, "ScatterProfile"), "set_profile", "get_profile");
+	ClassDB::bind_method(D_METHOD("set_scatter_node", "path"), &ScatterVolume::set_scatter_node);
+	ClassDB::bind_method(D_METHOD("get_scatter_node"), &ScatterVolume::get_scatter_node);
+	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "scatter_node", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "TerrainScatter"), "set_scatter_node", "get_scatter_node");
 	ADD_GROUP("Shape", "");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "shape_radius", PROPERTY_HINT_RANGE, "0.5,500,0.5,or_greater,suffix:m"), "set_shape_radius", "get_shape_radius");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "reset_shape_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_reset_shape", "get_btn_reset_shape");

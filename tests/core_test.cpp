@@ -495,6 +495,50 @@ int main() {
 		CHECK(m2[0] == std::vector<int>({ 0 }) && m2[1].empty(), "presets: a mesh goes to one layer only (the first that matches)");
 	}
 
+	// D7: layers of an earlier TerrainScatter node, rebuilt as obstacle-only layers with their own volume mask
+	{
+		const std::vector<std::pair<float, float>> square = { { 0.f, 0.f }, { 128.f, 0.f }, { 128.f, 128.f }, { 0.f, 128.f } };
+		std::shared_ptr<const Mask> sq = build_mask(square, 0.f);
+		LayerParams big; big.name = "big"; big.seed = 91; big.density = 0.01f; big.footprint = 2.f; big.scale_min = 1.f; big.scale_max = 1.f; big.mesh_ids = { 0 };
+		LayerParams small; small.name = "small"; small.seed = 92; small.density = 1.f; small.footprint = 0.1f; small.scale_min = 1.f; small.scale_max = 1.f; small.mesh_ids = { 1 };
+		// the earlier node: big inside its square volume
+		Scene up; up.terrain = &tv; up.region = sq; up.layers = { big };
+		std::vector<Instance> B;
+		for (int cz = 0; cz < 8; cz++) for (int cx = 0; cx < 8; cx++) {
+			CellGenerator g(up);
+			CellResult r = g.generate(cx, cz);
+			B.insert(B.end(), r.per_layer[0].begin(), r.per_layer[0].end());
+		}
+		// the later node: no volume limit of its own, big copied in as obstacle-only with the earlier node's mask
+		LayerParams ghost = big; ghost.emit = false; ghost.has_own_masks = true; ghost.own_region = sq;
+		small.avoid = { { 0, 0.f } };
+		Scene down; down.terrain = &tv; down.layers = { ghost, small };
+		size_t emitted_ghost = 0;
+		std::vector<Instance> S;
+		for (int cz = 0; cz < 8; cz++) for (int cx = 0; cx < 8; cx++) {
+			CellGenerator g(down);
+			CellResult r = g.generate(cx, cz);
+			emitted_ghost += r.per_layer[0].size();
+			S.insert(S.end(), r.per_layer[1].begin(), r.per_layer[1].end());
+		}
+		bool inside_only = !B.empty();
+		for (auto &b : B) inside_only = inside_only && b.gx >= 0.f && b.gx <= 128.f && b.gz >= 0.f && b.gz <= 128.f;
+		float min_ratio = 1e9f;
+		size_t outside_square = 0;
+		for (auto &sm : S) {
+			if (sm.gx > 128.f || sm.gz > 128.f) outside_square++;
+			for (auto &bg : B) {
+				float d = std::sqrt((sm.gx - bg.gx) * (sm.gx - bg.gx) + (sm.gz - bg.gz) * (sm.gz - bg.gz));
+				min_ratio = std::min(min_ratio, d / bg.r);
+			}
+		}
+		printf("      earlier node: %zu big inside its volume; later node: %zu small, %zu of them outside that volume\n", B.size(), S.size(), outside_square);
+		CHECK(inside_only, "stack: the earlier node's layer is placed only inside its own volume");
+		CHECK(emitted_ghost == 0, "stack: an obstacle-only layer is never emitted by the later node");
+		CHECK(min_ratio >= (2.f + 0.1f) / 2.f - 0.01f, "stack: the later node keeps clear of the earlier node's instances");
+		CHECK(outside_square > 0, "stack: the later node still scatters where the earlier node has nothing");
+	}
+
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
 	return fails;
 }

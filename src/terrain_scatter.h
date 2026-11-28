@@ -162,6 +162,19 @@ private:
 	Object *exit_cleanup_terrain = nullptr; // only set while the delete cleanup runs: get_terrain() answers with it while outside the tree
 	std::set<std::string> footprint_warned; // layers already warned about an unreadable mesh size (no repeat on every live update)
 
+	// D7: stack of TerrainScatter nodes on one terrain (scene-tree order, top first)
+	String scatter_uid; // stable id: names the record file, survives renames; regenerated for duplicates
+	bool quiet_build = false; // set while an earlier node builds its layers for a later node: no warnings, no prints
+	std::set<int> upstream_warned_ids; // mesh ids already warned as owned by an earlier node
+	void ensure_uid();
+	// Mesh ids this node's profiles list, before removing the ones earlier nodes own.
+	std::vector<int> raw_owned_ids() const;
+	// D7: adds the layers of earlier nodes that this scene's avoid rules point at ("<node>/<layer>"), as obstacle-only
+	// layers in front of the scene's own layers. Fills r_names with the qualified name -> scene layer indices.
+	void add_upstream_layers(const std::vector<Ref<ScatterLayer>> &p_layers, VolumeScene &r_vs, std::map<std::string, std::vector<int>> &r_names);
+	// D7: later nodes whose rules point at this node get the cells this node is about to redo (plus a ring).
+	void cascade_dirty(const std::set<std::pair<int, int>> &p_cells);
+
 	uint64_t run_start_usec = 0;
 	int64_t run_instances = 0;
 	double last_duration_ms = 0.0;
@@ -291,6 +304,21 @@ public:
 	void scatter_area(const AABB &p_area);
 	void clear_all();
 	void clear_area(const AABB &p_area);
+	// D7: the TerrainScatter nodes on this node's terrain, in stack order (scene-tree order, top first).
+	std::vector<TerrainScatter *> get_stack() const;
+	int get_stack_index() const; // 0-based, -1 if not in a stack (no terrain)
+	// D7: mesh ids this node owns: its layers' ids minus the ones an earlier node in the stack owns.
+	std::set<int> owned_mesh_ids() const;
+	// D7: the earlier node that owns p_mesh_id, or null when no earlier node uses it.
+	TerrainScatter *upstream_owner_of(int p_mesh_id) const;
+	// D7: names "<node>/<layer>" of the enabled layers of all earlier nodes (for the avoid dropdown).
+	PackedStringArray get_upstream_layer_names() const;
+	// D7: true when one of this node's avoid rules points at a layer of p_node.
+	bool references_node(const TerrainScatter *p_node) const;
+	// D7: queue cells for a re-scatter (used by an earlier node whose output changed). Cells outside the volumes are cheap.
+	void mark_cells_dirty(const std::set<std::pair<int, int>> &p_cells, const char *p_reason);
+	String get_scatter_uid() const { return scatter_uid; }
+	void set_scatter_uid(const String &v) { scatter_uid = v; }
 	// B5b: names of the isolated layers in this node's profile and its volumes' profiles (empty = none isolated).
 	PackedStringArray get_isolated_layer_names() const;
 	// B2: the Terrain3D node this scatter writes to (null if none). Used by the outline editor for ray casts.

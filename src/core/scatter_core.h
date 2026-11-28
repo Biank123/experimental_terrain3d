@@ -269,6 +269,14 @@ struct LayerParams {
 	bool use_raster = false; // dense layers: O(1) exclusion lookups
 	float raster_res = 0.5f; // metres per texel
 
+	// D7: a layer of an earlier TerrainScatter node, rebuilt here only so this node's rules can see it. It is placed
+	// exactly as that node places it (same seed, same rules) but never emitted (never written by this node).
+	bool emit = true;
+	// D7: such a layer lives inside the earlier node's volumes, not this scene's: it brings its own masks.
+	bool has_own_masks = false;
+	std::shared_ptr<const Mask> own_region; // null = everywhere (that node scatters the whole terrain)
+	std::vector<std::shared_ptr<const Mask>> own_holes;
+
 	// derived
 	float max_radius() const { return footprint * scale_max; }
 };
@@ -313,6 +321,7 @@ public:
 			if (!scene.region->intersects(cx * cs, cz * cs, (cx + 1) * cs, (cz + 1) * cs)) return res; // untouched cell
 		}
 		for (size_t i = 0; i < scene.layers.size(); i++) {
+			if (!scene.layers[i].emit) continue; // D7: obstacle-only layer of an earlier node
 			res.per_layer[i] = placed((int)i, cx, cz); // copy out of memo
 		}
 		return res;
@@ -350,11 +359,13 @@ private:
 	bool terrain_ok(const LayerParams &L, float x, float z, uint64_t h, TerrainSample &ts) {
 		// volume mask first: cheap O(1), rejects most points outside the shape
 		float f = 1.f;
-		if (scene.region) {
-			f = scene.region->sample(x, z);
+		const std::shared_ptr<const Mask> &region = L.has_own_masks ? L.own_region : scene.region;
+		const std::vector<std::shared_ptr<const Mask>> &holes = L.has_own_masks ? L.own_holes : scene.holes;
+		if (region) {
+			f = region->sample(x, z);
 			if (f <= 0.f) return false;
 		}
-		for (const auto &hm : scene.holes) {
+		for (const auto &hm : holes) {
 			f *= 1.f - hm->sample(x, z);
 			if (f <= 0.f) return false;
 		}
