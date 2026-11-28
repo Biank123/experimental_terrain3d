@@ -26,15 +26,23 @@ static String typed_array_hint(const String &p_class) {
 	return String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":" + p_class;
 }
 
-void ScatterAvoidRule::_bind_methods() {
-	SC_BIND(ScatterAvoidRule, layer_name, Variant::STRING)
-	SC_BIND_RANGE(ScatterAvoidRule, distance, Variant::FLOAT, "-50,50,0.01,or_less,or_greater,suffix:m")
+void ScatterRule::_bind_methods() {
+	SC_BIND(ScatterRule, layer_name, Variant::STRING)
+	SC_BIND(ScatterRule, only_mesh_ids, Variant::PACKED_INT32_ARRAY)
+}
+
+void ScatterRule::set_curve_slot(Ref<Curve> &r_slot, const Ref<Curve> &p_value) {
+	const Callable cb = callable_mp(this, &ScatterRule::on_curve_changed);
+	if (r_slot.is_valid() && r_slot->is_connected("changed", cb)) r_slot->disconnect("changed", cb);
+	r_slot = p_value;
+	if (r_slot.is_valid() && !r_slot->is_connected("changed", cb)) r_slot->connect("changed", cb);
+	emit_changed();
 }
 
 // B5a: layer_name becomes a dropdown of the layers this rule may point at (typing another name is still possible, so a
 // name from an older scene or a layer that is temporarily disabled is never lost). Needs the owner links set by
 // ScatterLayer / ScatterProfile; without them the field stays a plain text box.
-void ScatterAvoidRule::_validate_property(PropertyInfo &p_property) const {
+void ScatterRule::validate_layer_name(PropertyInfo &p_property) const {
 	if (p_property.name != StringName("layer_name") || owner_layer_id == 0) return;
 	const ScatterLayer *layer = Object::cast_to<ScatterLayer>(UtilityFunctions::instance_from_id(owner_layer_id));
 	if (!layer || layer->owner_profile_id == 0) return;
@@ -42,6 +50,50 @@ void ScatterAvoidRule::_validate_property(PropertyInfo &p_property) const {
 	if (!prof) return;
 	p_property.hint = PROPERTY_HINT_ENUM_SUGGESTION;
 	p_property.hint_string = String(",").join(prof->get_avoidable_names(layer));
+}
+
+void ScatterAvoidRule::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_mode", "value"), &ScatterAvoidRule::set_mode);
+	ClassDB::bind_method(D_METHOD("get_mode"), &ScatterAvoidRule::get_mode);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "mode", PROPERTY_HINT_ENUM, "Hard,Soft"), "set_mode", "get_mode");
+	SC_BIND_RANGE(ScatterAvoidRule, distance, Variant::FLOAT, "-50,50,0.01,or_less,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterAvoidRule, hard_core, Variant::FLOAT, "0,50,0.01,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterAvoidRule, falloff_distance, Variant::FLOAT, "0,100,0.01,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterAvoidRule, scale_at_edge, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_RANGE(ScatterAvoidRule, density_at_edge, Variant::FLOAT, "0,1,0.01")
+	ClassDB::bind_method(D_METHOD("set_falloff_curve", "curve"), &ScatterAvoidRule::set_falloff_curve);
+	ClassDB::bind_method(D_METHOD("get_falloff_curve"), &ScatterAvoidRule::get_falloff_curve);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "falloff_curve", PROPERTY_HINT_RESOURCE_TYPE, "Curve"), "set_falloff_curve", "get_falloff_curve");
+}
+
+// Hard shows `distance`, Soft shows the falloff settings. Hidden values stay in the file.
+void ScatterAvoidRule::_validate_property(PropertyInfo &p_property) const {
+	validate_layer_name(p_property);
+	const StringName n = p_property.name;
+	bool hide = false;
+	if (n == StringName("distance")) hide = mode != 0;
+	else if (n == StringName("hard_core") || n == StringName("falloff_distance") || n == StringName("scale_at_edge") || n == StringName("density_at_edge") || n == StringName("falloff_curve")) hide = mode != 1;
+	if (hide) p_property.usage = PROPERTY_USAGE_STORAGE;
+}
+
+void ScatterAttractRule::_bind_methods() {
+	SC_BIND_RANGE(ScatterAttractRule, max_distance, Variant::FLOAT, "0,100,0.01,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterAttractRule, min_distance, Variant::FLOAT, "-50,50,0.01,or_less,or_greater,suffix:m")
+	SC_BIND(ScatterAttractRule, scale_with_target, Variant::BOOL)
+	SC_BIND(ScatterAttractRule, only_near, Variant::BOOL)
+	SC_BIND_RANGE(ScatterAttractRule, strength, Variant::FLOAT, "0,20,0.01,or_greater")
+	SC_BIND_RANGE(ScatterAttractRule, softness, Variant::FLOAT, "0,1,0.01")
+	ClassDB::bind_method(D_METHOD("set_falloff_curve", "curve"), &ScatterAttractRule::set_falloff_curve);
+	ClassDB::bind_method(D_METHOD("get_falloff_curve"), &ScatterAttractRule::get_falloff_curve);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "falloff_curve", PROPERTY_HINT_RESOURCE_TYPE, "Curve"), "set_falloff_curve", "get_falloff_curve");
+	ClassDB::bind_method(D_METHOD("set_orient", "value"), &ScatterAttractRule::set_orient);
+	ClassDB::bind_method(D_METHOD("get_orient"), &ScatterAttractRule::get_orient);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "orient", PROPERTY_HINT_ENUM, "None,Away from target,Toward target"), "set_orient", "get_orient");
+	SC_BIND_RANGE(ScatterAttractRule, inherit_scale, Variant::FLOAT, "0,1,0.01")
+}
+
+void ScatterAttractRule::_validate_property(PropertyInfo &p_property) const {
+	validate_layer_name(p_property);
 }
 
 void ScatterLayer::set_curve_ref(Ref<Curve> &r_slot, const Ref<Curve> &p_value) {
@@ -53,10 +105,18 @@ void ScatterLayer::set_curve_ref(Ref<Curve> &r_slot, const Ref<Curve> &p_value) 
 }
 
 void ScatterLayer::relink_rules() {
-	for (int i = 0; i < avoid.size(); i++) {
-		Ref<ScatterAvoidRule> r = avoid[i];
-		if (r.is_valid()) r->owner_layer_id = (int64_t)get_instance_id();
+	for (const Ref<ScatterRule> &r : get_rules()) r->owner_layer_id = (int64_t)get_instance_id();
+}
+
+std::vector<Ref<ScatterRule>> ScatterLayer::get_rules() const {
+	std::vector<Ref<ScatterRule>> out;
+	for (const Array *arr : { &avoid, &attract }) {
+		for (int i = 0; i < arr->size(); i++) {
+			Ref<ScatterRule> r = (*arr)[i];
+			if (r.is_valid()) out.push_back(r);
+		}
 	}
+	return out;
 }
 
 void ScatterLayer::refresh_sibling_rules() {
@@ -78,11 +138,7 @@ void ScatterProfile::notify_rules_changed() {
 	for (int i = 0; i < layers.size(); i++) {
 		Ref<ScatterLayer> l = layers[i];
 		if (l.is_null()) continue;
-		Array av = l->get_avoid();
-		for (int k = 0; k < av.size(); k++) {
-			Ref<ScatterAvoidRule> r = av[k];
-			if (r.is_valid()) r->notify_property_list_changed();
-		}
+		for (const Ref<ScatterRule> &r : l->get_rules()) r->notify_property_list_changed();
 	}
 }
 
@@ -223,6 +279,10 @@ void ScatterLayer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_avoid", "value"), &ScatterLayer::set_avoid);
 	ClassDB::bind_method(D_METHOD("get_avoid"), &ScatterLayer::get_avoid);
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "avoid", PROPERTY_HINT_TYPE_STRING, typed_array_hint("ScatterAvoidRule")), "set_avoid", "get_avoid");
+	ClassDB::bind_method(D_METHOD("set_attract", "value"), &ScatterLayer::set_attract);
+	ClassDB::bind_method(D_METHOD("get_attract"), &ScatterLayer::get_attract);
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "attract", PROPERTY_HINT_TYPE_STRING, typed_array_hint("ScatterAttractRule")), "set_attract", "get_attract");
+	SC_BIND(ScatterLayer, ignore_soft_rules, Variant::BOOL)
 }
 
 void ScatterProfile::_bind_methods() {

@@ -463,11 +463,8 @@ bool TerrainScatter::references_node(const TerrainScatter *p_node) const {
 		for (int i = 0; i < ls.size(); i++) {
 			Ref<ScatterLayer> l = ls[i];
 			if (l.is_null()) continue;
-			Array av = l->get_avoid();
-			for (int k = 0; k < av.size(); k++) {
-				Ref<ScatterAvoidRule> r = av[k];
-				if (r.is_valid() && r->get_layer_name().begins_with(prefix)) return true;
-			}
+			for (const Ref<ScatterRule> &r : l->get_rules())
+				if (r->get_layer_name().begins_with(prefix)) return true;
 		}
 	}
 	return false;
@@ -506,10 +503,7 @@ void TerrainScatter::add_upstream_layers(const std::vector<Ref<ScatterLayer>> &p
 	const std::vector<TerrainScatter *> stack = get_stack();
 	std::map<TerrainScatter *, std::set<std::string>> wanted;
 	for (const Ref<ScatterLayer> &l : p_layers) {
-		Array av = l->get_avoid();
-		for (int k = 0; k < av.size(); k++) {
-			Ref<ScatterAvoidRule> r = av[k];
-			if (r.is_null()) continue;
+		for (const Ref<ScatterRule> &r : l->get_rules()) { // D2 / D9: avoid and attract rules alike
 			const String q = r->get_layer_name();
 			const int slash = q.rfind("/");
 			if (slash <= 0) continue;
@@ -546,6 +540,7 @@ void TerrainScatter::add_upstream_layers(const std::vector<Ref<ScatterLayer>> &p
 					c.own_holes = uvs->scene.holes;
 				}
 				for (sc::AvoidRule &a : c.avoid) a.layer += base;
+				for (sc::AttractRule &a : c.attract) a.layer += base;
 				if (was_own && kv.second.count(c.name)) r_names[node_name + "/" + c.name].push_back(base + (int)k);
 				r_vs.scene.layers.push_back(std::move(c));
 				r_vs.layer_mesh_ids.push_back({});
@@ -673,11 +668,7 @@ void TerrainScatter::resync_watchers() {
 			Ref<ScatterLayer> l = ls[i];
 			if (l.is_null()) continue;
 			add(l.ptr());
-			Array av = l->get_avoid();
-			for (int k = 0; k < av.size(); k++) {
-				Ref<ScatterAvoidRule> r = av[k];
-				if (r.is_valid()) add(r.ptr());
-			}
+			for (const Ref<ScatterRule> &r : l->get_rules()) add(r.ptr());
 		}
 	};
 	add_profile(profile);
@@ -996,24 +987,73 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		p.height_curve_to = L.height_curve_to;
 		p.use_raster = L.use_exclusion_raster;
 		p.raster_res = L.raster_resolution;
+		// rule targets: a layer of this profile placed earlier, or "<node>/<layer>" of an earlier node (D7; then every
+		// volume of that node that has it)
+		auto targets = [&](const String &p_name, const char *p_verb) {
+			std::vector<int> out;
+			const std::string target(p_name.utf8().get_data());
+			auto up = upstream_names.find(target);
+			if (up != upstream_names.end()) return up->second;
+			auto it = name_to_index.find(target);
+			if (it == name_to_index.end() || it->second >= (int)i) {
+				if (!quiet_build) UtilityFunctions::push_warning("TerrainScatter: layer '", L.layer_name, "' ", p_verb, " '", p_name, "' which is missing or not higher priority. Rule ignored.");
+				return out;
+			}
+			out.push_back(it->second + offset);
+			return out;
+		};
+		auto ids_of = [](const PackedInt32Array &a) {
+			std::vector<int> v;
+			for (int k = 0; k < a.size(); k++) v.push_back(a[k]);
+			return v;
+		};
+		auto bake01 = [](const Ref<Curve> &c, std::vector<float> &out) { // a falloff curve over its own X range
+			if (c.is_null() || c->get_point_count() == 0) return;
+			const float a = c->get_min_domain(), b = c->get_max_domain();
+			out.resize(64);
+			for (int k = 0; k < 64; k++) out[k] = c->sample_baked(a + (b - a) * (float)k / 63.f);
+		};
+		p.ignore_soft_rules = L.ignore_soft_rules;
 		float maxavoid = 0.f;
 		for (int k = 0; k < L.avoid.size(); k++) {
 			Ref<ScatterAvoidRule> r = L.avoid[k];
 			if (r.is_null()) continue;
-			const std::string target(r->get_layer_name().utf8().get_data());
-			auto up = upstream_names.find(target);
-			if (up != upstream_names.end()) { // D7: a layer of an earlier node (in every volume of that node that has it)
-				for (int idx : up->second) p.avoid.push_back({ idx, r->get_distance() });
-				maxavoid = std::max(maxavoid, r->get_distance());
-				continue;
+			sc::AvoidRule a;
+			a.distance = r->get_distance(); // B5a: negative offsets are allowed (the core clamps the summed distance)
+			a.soft = r->get_mode() == 1; // D2
+			a.hard_core = std::max(0.f, r->get_hard_core());
+			a.falloff = std::max(0.f, r->get_falloff_distance());
+			a.scale_at_edge = r->get_scale_at_edge();
+			a.density_at_edge = r->get_density_at_edge();
+			bake01(r->get_falloff_curve(), a.falloff_lut);
+			a.only_mesh_ids = ids_of(r->get_only_mesh_ids());
+			for (int idx : targets(r->get_layer_name(), "avoids")) {
+				a.layer = idx;
+				p.avoid.push_back(a);
+				const float tr = vs.scene.layers[idx].max_radius();
+				maxavoid = std::max(maxavoid, a.soft ? tr + std::max(a.hard_core, a.falloff) : a.distance);
 			}
-			auto it = name_to_index.find(target);
-			if (it == name_to_index.end() || it->second >= (int)i) {
-				if (!quiet_build) UtilityFunctions::push_warning("TerrainScatter: layer '", L.layer_name, "' avoids '", r->get_layer_name(), "' which is missing or not higher priority. Rule ignored.");
-				continue;
+		}
+		for (int k = 0; k < L.attract.size(); k++) { // D9
+			Ref<ScatterAttractRule> r = L.attract[k];
+			if (r.is_null()) continue;
+			sc::AttractRule a;
+			a.max_distance = std::max(0.f, r->get_max_distance());
+			a.min_distance = r->get_min_distance();
+			a.scale_with_target = r->get_scale_with_target();
+			a.only_near = r->get_only_near();
+			a.strength = std::max(0.f, r->get_strength());
+			a.softness = r->get_softness();
+			bake01(r->get_falloff_curve(), a.falloff_lut);
+			a.orient = r->get_orient();
+			a.inherit_scale = r->get_inherit_scale();
+			a.only_mesh_ids = ids_of(r->get_only_mesh_ids());
+			for (int idx : targets(r->get_layer_name(), "is attracted to")) {
+				a.layer = idx;
+				p.attract.push_back(a);
+				const sc::LayerParams &T = vs.scene.layers[idx];
+				maxavoid = std::max(maxavoid, T.max_radius() + a.max_distance * (a.scale_with_target ? T.scale_max : 1.f));
 			}
-			p.avoid.push_back({ it->second + offset, r->get_distance() }); // B5a: negative offsets are allowed (the core clamps the summed distance)
-			maxavoid = std::max(maxavoid, r->get_distance());
 		}
 		snap.dirty_margin = std::max(snap.dirty_margin, 2.f * (p.max_radius() + maxavoid + p.min_spacing) + snap.vertex_spacing);
 		vs.scene.layers.push_back(std::move(p));

@@ -87,15 +87,21 @@ static const ScatterProfile *owner_profile(const ScatterLayer *p_layer) {
 }
 
 // ------------------------------------------------------------------ warnings
-static String rule_problem(const ScatterLayer *p_layer, const ScatterAvoidRule *p_rule) {
+static String rule_problem(const ScatterLayer *p_layer, const ScatterRule *p_rule) {
+	const bool attract = Object::cast_to<ScatterAttractRule>(p_rule) != nullptr;
+	const String kind = attract ? "An attract rule" : "An avoid rule";
+	const String verb = attract ? "Is attracted to '" : "Avoids '";
 	const String name = p_rule->get_layer_name();
-	if (name.is_empty()) return "An avoid rule has no layer_name, so it does nothing.";
+	if (name.is_empty()) return kind + String(" has no layer_name, so it does nothing.");
+	if (const ScatterAttractRule *a = Object::cast_to<ScatterAttractRule>(p_rule)) { // D9
+		if (a->get_max_distance() <= a->get_min_distance()) return String("Attract rule for '") + name + "': max_distance must be above min_distance, otherwise " + (a->get_only_near() ? "nothing is placed." : "the rule has no effect.");
+	}
 	const ScatterProfile *prof = owner_profile(p_layer);
 	if (!prof) return String();
 	if (name.contains("/")) { // D7: a layer of an earlier TerrainScatter node
 		TerrainScatter *ts = prof->owner_scatter_id ? Object::cast_to<TerrainScatter>(UtilityFunctions::instance_from_id(prof->owner_scatter_id)) : nullptr;
 		if (!ts || ts->get_upstream_layer_names().has(name)) return String();
-		return String("Avoids '") + name + "', but no TerrainScatter above this one (in the Scene dock, on the same terrain) has an enabled layer with that name, so the rule does nothing.";
+		return verb + name + String("', but no TerrainScatter above this one (in the Scene dock, on the same terrain) has an enabled layer with that name, so the rule does nothing.");
 	}
 	const ScatterLayer *target = nullptr;
 	Array ls = prof->get_layers();
@@ -106,10 +112,10 @@ static String rule_problem(const ScatterLayer *p_layer, const ScatterAvoidRule *
 			break;
 		}
 	}
-	if (!target) return String("Avoids '") + name + "', but this profile has no other layer with that name, so the rule does nothing.";
-	if (!target->get_enabled()) return String("Avoids '") + name + "', which is disabled, so the rule does nothing right now.";
+	if (!target) return verb + name + "', but this profile has no other layer with that name, so the rule does nothing.";
+	if (!target->get_enabled()) return verb + name + "', which is disabled, so the rule does nothing right now.";
 	if (!prof->get_avoidable_names(p_layer).has(name)) {
-		return String("Avoids '") + name + "', which is placed after this layer, so the rule is ignored. Rules only work against layers placed first: give '" + name + "' a higher priority.";
+		return verb + name + "', which is placed after this layer, so the rule is ignored. Rules only work against layers placed first: give '" + name + "' a higher priority.";
 	}
 	return String();
 }
@@ -183,18 +189,21 @@ std::vector<ScatterWarning> scatter_layer_warnings(const ScatterLayer *p_layer, 
 		w.push_back({ "noise_threshold", "noise_threshold is so high that the noise mask hides the whole layer." });
 	}
 
-	// overlap rules
-	Array av = p_layer->get_avoid();
-	for (int i = 0; i < av.size(); i++) {
-		Ref<ScatterAvoidRule> r = av[i];
-		if (r.is_null()) continue;
+	// overlap and attract rules
+	bool any_soft = false;
+	for (const Ref<ScatterRule> &r : p_layer->get_rules()) {
+		const bool attract = Object::cast_to<ScatterAttractRule>(r.ptr()) != nullptr;
+		if (const ScatterAvoidRule *a = Object::cast_to<ScatterAvoidRule>(r.ptr())) any_soft = any_soft || a->get_mode() == 1;
 		const String p = rule_problem(p_layer, r.ptr());
-		if (!p.is_empty()) w.push_back({ "avoid", p });
+		if (!p.is_empty()) w.push_back({ attract ? "attract" : "avoid", p });
+	}
+	if (p_layer->get_ignore_soft_rules() && any_soft) {
+		w.push_back({ "ignore_soft_rules", "ignore_soft_rules is on: this layer's Soft avoid rules only keep the footprints apart (no shrinking, no thinning)." });
 	}
 	return w;
 }
 
-std::vector<ScatterWarning> scatter_rule_warnings(const ScatterAvoidRule *p_rule) {
+std::vector<ScatterWarning> scatter_rule_warnings(const ScatterRule *p_rule) {
 	std::vector<ScatterWarning> w;
 	if (!p_rule || p_rule->owner_layer_id == 0) return w;
 	const ScatterLayer *layer = Object::cast_to<ScatterLayer>(UtilityFunctions::instance_from_id(p_rule->owner_layer_id));
@@ -222,7 +231,7 @@ void ScatterInlineWarning::recompute() {
 	Object *o = object_id ? UtilityFunctions::instance_from_id((int64_t)object_id) : nullptr;
 	std::vector<ScatterWarning> all;
 	if (ScatterLayer *l = Object::cast_to<ScatterLayer>(o)) all = scatter_layer_warnings(l, scatter_find_terrain_assets());
-	else if (ScatterAvoidRule *r = Object::cast_to<ScatterAvoidRule>(o)) all = scatter_rule_warnings(r);
+	else if (ScatterRule *r = Object::cast_to<ScatterRule>(o)) all = scatter_rule_warnings(r);
 	String text;
 	for (const ScatterWarning &w : all) {
 		if (w.key != key) continue;
@@ -428,7 +437,7 @@ void ScatterAssetPicker::on_ids_focus_exited() {
 
 // ------------------------------------------------------------------ inspector plugin
 bool ScatterInspectorPlugin::_can_handle(Object *p_object) const {
-	return Object::cast_to<ScatterLayer>(p_object) || Object::cast_to<ScatterAvoidRule>(p_object) || Object::cast_to<ScatterProfile>(p_object) ||
+	return Object::cast_to<ScatterLayer>(p_object) || Object::cast_to<ScatterRule>(p_object) || Object::cast_to<ScatterProfile>(p_object) ||
 			Object::cast_to<TerrainScatter>(p_object);
 }
 
@@ -452,8 +461,15 @@ bool ScatterInspectorPlugin::_parse_property(Object *p_object, Variant::Type p_t
 		add_property_editor(p_name, memnew(ScatterLayerList)); // B5c
 		return true;
 	}
+	if (Object::cast_to<ScatterRule>(p_object)) { // D2 / D9: pick only_mesh_ids from thumbnails like a layer's meshes
+		if (p_type != Variant::PACKED_INT32_ARRAY || p_name != "only_mesh_ids") return false;
+		ScatterAssetPicker *picker = memnew(ScatterAssetPicker);
+		picker->set_kind(ScatterAssetPicker::KIND_MESH);
+		add_property_editor(p_name, picker);
+		return true;
+	}
 	if (!Object::cast_to<ScatterLayer>(p_object)) return false;
-	static const char *warned[] = { "mesh_ids", "scale_max", "slope_max_degrees", "height_max", "allowed_textures", "forbidden_textures", "noise_threshold", "avoid", "height_curve_to" };
+	static const char *warned[] = { "mesh_ids", "scale_max", "slope_max_degrees", "height_max", "allowed_textures", "forbidden_textures", "noise_threshold", "avoid", "attract", "ignore_soft_rules", "height_curve_to" };
 	for (const char *k : warned) {
 		if (p_name == k) {
 			ScatterInlineWarning *w = memnew(ScatterInlineWarning);
@@ -819,12 +835,10 @@ void ScatterLayerList::on_name_submitted(const String &p_text, int p_index) {
 	ur->create_action("Rename scatter layer", UndoRedo::MERGE_DISABLE, l.ptr());
 	ur->add_do_method(l.ptr(), "set_layer_name", name);
 	ur->add_undo_method(l.ptr(), "set_layer_name", old_name);
-	// avoid rules that pointed at the old name follow the rename
+	// avoid and attract rules that pointed at the old name follow the rename
 	for (const Ref<ScatterLayer> &o : layers) {
-		Array av = o->get_avoid();
-		for (int k = 0; k < av.size(); k++) {
-			Ref<ScatterAvoidRule> r = av[k];
-			if (r.is_valid() && r->get_layer_name() == old_name) {
+		for (const Ref<ScatterRule> &r : o->get_rules()) {
+			if (r->get_layer_name() == old_name) {
 				ur->add_do_method(r.ptr(), "set_layer_name", name);
 				ur->add_undo_method(r.ptr(), "set_layer_name", old_name);
 			}

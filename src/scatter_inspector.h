@@ -19,7 +19,7 @@
 using namespace godot;
 
 class ScatterLayer;
-class ScatterAvoidRule;
+class ScatterRule;
 class ScatterProfile;
 
 // B5b: friendlier inspector for ScatterLayer and ScatterAvoidRule (editor only, registered by ScatterEditorPlugin).
@@ -34,8 +34,8 @@ struct ScatterWarning {
 };
 // Warnings for a layer. p_assets is the Terrain3DAssets object (null when no terrain was found: ID checks are skipped).
 std::vector<ScatterWarning> scatter_layer_warnings(const ScatterLayer *p_layer, Object *p_assets);
-// Warnings for one avoid rule (all with key "").
-std::vector<ScatterWarning> scatter_rule_warnings(const ScatterAvoidRule *p_rule);
+// Warnings for one avoid or attract rule (all with key "").
+std::vector<ScatterWarning> scatter_rule_warnings(const ScatterRule *p_rule);
 // The Terrain3DAssets of the terrain the editor is working on: the selected TerrainScatter's terrain, otherwise the
 // first Terrain3D in the edited scene. Null if there is none.
 Object *scatter_find_terrain_assets();

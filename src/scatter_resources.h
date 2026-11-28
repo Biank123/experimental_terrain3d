@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vector>
+
 #include <godot_cpp/classes/curve.hpp>
 #include <godot_cpp/classes/packed_scene.hpp>
 #include <godot_cpp/classes/resource.hpp>
@@ -16,18 +18,72 @@ using namespace godot;
 	void set_##N(T v) { N = v; emit_changed(); } \
 	T get_##N() const { return N; }
 
-// "Keep `distance` metres between this layer's footprint and `layer_name`'s footprints."
-// distance is an overlap offset: > 0 = extra gap, 0 = just don't overlap, < 0 = allow that much overlap (B5a).
-class ScatterAvoidRule : public Resource {
-	GDCLASS(ScatterAvoidRule, Resource);
+// D2 / D9: what avoid and attract rules have in common: the target layer and the dropdown of valid targets.
+// Not created directly.
+class ScatterRule : public Resource {
+	GDCLASS(ScatterRule, Resource);
 
 public:
 	SC_PROP(String, layer_name, String())
-	SC_PROP(float, distance, 0.f)
+	// D2 / D9: only these Terrain3D mesh ids of the target layer count (empty = all its meshes), e.g. shrink near
+	// boulders but not near pebbles of the same layer.
+	SC_PROP(PackedInt32Array, only_mesh_ids, PackedInt32Array())
 
 	// B5a: weak link (instance id) to the layer that holds this rule, set by ScatterLayer. Lets the inspector offer the
 	// names of the layers this rule may point at as a dropdown. 0 = unknown (then the field is a plain text box).
 	int64_t owner_layer_id = 0;
+
+	void on_curve_changed() { emit_changed(); }
+	// Stores a Curve and forwards its `changed` (editing points re-scatters).
+	void set_curve_slot(Ref<Curve> &r_slot, const Ref<Curve> &p_value);
+
+protected:
+	static void _bind_methods();
+	// layer_name as a dropdown of the valid targets; call from the subclasses' _validate_property.
+	void validate_layer_name(PropertyInfo &p_property) const;
+};
+
+// "Keep `distance` metres between this layer's footprint and `layer_name`'s footprints."
+// distance is an overlap offset: > 0 = extra gap, 0 = just don't overlap, < 0 = allow that much overlap (B5a).
+// D2: in Soft mode the layer shrinks and thins out near the target instead (distance is then unused).
+class ScatterAvoidRule : public ScatterRule {
+	GDCLASS(ScatterAvoidRule, ScatterRule);
+
+public:
+	SC_PROP(float, distance, 0.f)
+	// D2: 0 Hard (no overlap), 1 Soft (falloff)
+	int mode = 0;
+	void set_mode(int v) { mode = v; emit_changed(); notify_property_list_changed(); }
+	int get_mode() const { return mode; }
+	SC_PROP(float, hard_core, 0.f)
+	SC_PROP(float, falloff_distance, 2.f)
+	SC_PROP(float, scale_at_edge, 0.3f)
+	SC_PROP(float, density_at_edge, 0.2f)
+	Ref<Curve> falloff_curve;
+	void set_falloff_curve(const Ref<Curve> &v) { set_curve_slot(falloff_curve, v); }
+	Ref<Curve> get_falloff_curve() const { return falloff_curve; }
+
+protected:
+	static void _bind_methods();
+	void _validate_property(PropertyInfo &p_property) const;
+};
+
+// D9: the opposite of avoid: this layer stays near `layer_name`'s instances (branches under trees).
+class ScatterAttractRule : public ScatterRule {
+	GDCLASS(ScatterAttractRule, ScatterRule);
+
+public:
+	SC_PROP(float, max_distance, 4.f)
+	SC_PROP(float, min_distance, 0.f)
+	SC_PROP(bool, scale_with_target, false)
+	SC_PROP(bool, only_near, true)
+	SC_PROP(float, strength, 1.f)
+	SC_PROP(float, softness, 1.f)
+	Ref<Curve> falloff_curve;
+	void set_falloff_curve(const Ref<Curve> &v) { set_curve_slot(falloff_curve, v); }
+	Ref<Curve> get_falloff_curve() const { return falloff_curve; }
+	SC_PROP(int, orient, 0) // 0 None, 1 Away from target, 2 Toward target
+	SC_PROP(float, inherit_scale, 0.f)
 
 protected:
 	static void _bind_methods();
@@ -82,8 +138,10 @@ public:
 	int64_t owner_profile_id = 0;
 	// Tells every avoid rule of the owning profile to rebuild its dropdown (a layer was renamed or re-prioritised).
 	void refresh_sibling_rules();
-	// Points every rule in `avoid` back at this layer (called by set_avoid and by ScatterProfile::relink).
+	// Points every rule in `avoid` and `attract` back at this layer (called by set_avoid / set_attract and by ScatterProfile::relink).
 	void relink_rules();
+	// D9: avoid and attract rules together (valid ones only).
+	std::vector<Ref<ScatterRule>> get_rules() const;
 
 	SC_PROP(bool, enabled, true)
 	// B5b: editor-only "show just this layer" (Isolate in the layer list). While any layer of a profile is isolated, the
@@ -163,6 +221,12 @@ public:
 	Array avoid = Array();
 	void set_avoid(Array v) { avoid = v; relink_rules(); emit_changed(); }
 	Array get_avoid() const { return avoid; }
+	// D9: Array of ScatterAttractRule. Targets must have a higher priority, like avoid.
+	Array attract = Array();
+	void set_attract(Array v) { attract = v; relink_rules(); emit_changed(); }
+	Array get_attract() const { return attract; }
+	// D2: soft avoid rules of this layer act like hard ones (full size, full density, no overlap).
+	SC_PROP(bool, ignore_soft_rules, false)
 
 protected:
 	static void _bind_methods();

@@ -590,6 +590,138 @@ int main() {
 		CHECK(lut_sample({}, 0.3f) == 1.f && lut_sample({ 0.f, 2.f }, 1.f) == 1.f && std::fabs(lut_sample({ 0.f, 1.f }, 0.25f) - 0.25f) < 1e-6f, "D4: lookup: empty = 1, clamped to 0..1, linear");
 	}
 
+	// D2 / D9: soft avoid and attract
+	{
+		auto run = [&](const std::vector<LayerParams> &ls, std::vector<std::vector<Instance>> &out) {
+			Scene s2; s2.terrain = &tv; s2.layers = ls;
+			out.assign(ls.size(), {});
+			CellGenerator g(s2);
+			for (int cz = 0; cz < 8; cz++) for (int cx = 0; cx < 8; cx++) {
+				CellResult r = g.generate(cx, cz);
+				for (size_t l = 0; l < ls.size(); l++) out[l].insert(out[l].end(), r.per_layer[l].begin(), r.per_layer[l].end());
+			}
+		};
+		auto edge_dist = [](const Instance &a, const std::vector<Instance> &targets, const Instance **r_near = nullptr) {
+			float d = 1e30f;
+			for (auto &t : targets) {
+				const float e = std::sqrt((a.gx - t.gx) * (a.gx - t.gx) + (a.gz - t.gz) * (a.gz - t.gz)) - t.r;
+				if (e < d) { d = e; if (r_near) *r_near = &t; }
+			}
+			return d;
+		};
+		auto inner = [](const Instance &a) { return a.gx > 40.f && a.gx < 216.f && a.gz > 40.f && a.gz < 216.f; };
+		auto scale_of = [](const Instance &in) { return std::sqrt(in.b[0] * in.b[0] + in.b[1] * in.b[1] + in.b[2] * in.b[2]); };
+
+		LayerParams big; big.name = "big"; big.seed = 201; big.density = 0.004f; big.min_spacing = 12.f; big.footprint = 1.f;
+		big.scale_min = 1.f; big.scale_max = 2.f; big.mesh_ids = { 5, 6 };
+		LayerParams g; g.name = "g"; g.seed = 202; g.density = 1.f; g.footprint = 0.1f; g.scale_min = 1.f; g.scale_max = 1.f; g.mesh_ids = { 0 };
+
+		std::vector<std::vector<Instance>> plain, soft, ign, only;
+		run({ big, g }, plain);
+		LayerParams gs = g;
+		AvoidRule ar; ar.layer = 0; ar.soft = true; ar.hard_core = 0.3f; ar.falloff = 3.f; ar.scale_at_edge = 0.3f; ar.density_at_edge = 0.2f;
+		gs.avoid = { ar };
+		run({ big, gs }, soft);
+		bool core_ok = true, far_same = true, scale_ok = true;
+		size_t near_plain = 0, near_soft = 0;
+		for (auto &in : soft[1]) {
+			if (!inner(in)) continue;
+			const float d = edge_dist(in, soft[0]);
+			if (d < 0.3f) core_ok = false;
+			const float expect = d >= 3.f ? 1.f : 1.f - 0.7f * (1.f - std::max(0.f, d) / 3.f);
+			if (std::fabs(scale_of(in) - expect) > 0.02f) scale_ok = false;
+			near_soft += d < 1.f ? 1 : 0;
+		}
+		size_t far_plain = 0, far_soft = 0;
+		for (auto &in : plain[1]) if (inner(in)) { const float d = edge_dist(in, plain[0]); near_plain += (d < 1.f && d >= 0.3f) ? 1 : 0; far_plain += d > 3.f ? 1 : 0; }
+		for (auto &in : soft[1]) if (inner(in) && edge_dist(in, soft[0]) > 3.f) far_soft++;
+		far_same = far_plain == far_soft && far_plain > 0;
+		printf("      soft avoid: %zu big; near the edge (0.3..1 m) %zu -> %zu; beyond falloff %zu -> %zu\n", soft[0].size(), near_plain, near_soft, far_plain, far_soft);
+		CHECK(core_ok, "D2: nothing inside hard_core");
+		CHECK(scale_ok, "D2: scale goes linearly from scale_at_edge at the edge to 1 at falloff_distance");
+		CHECK(near_soft * 2 < near_plain && near_soft > 0, "D2: density thins out toward the target");
+		CHECK(far_same, "D2: beyond falloff_distance nothing changes (same instances)");
+
+		LayerParams gi = gs; gi.ignore_soft_rules = true;
+		run({ big, gi }, ign);
+		bool ign_ok = true;
+		for (auto &in : ign[1]) {
+			if (std::fabs(scale_of(in) - 1.f) > 1e-4f) ign_ok = false;
+			for (auto &b : ign[0]) {
+				const float dd = std::sqrt((in.gx - b.gx) * (in.gx - b.gx) + (in.gz - b.gz) * (in.gz - b.gz));
+				if (dd < b.r + in.r - 1e-4f) ign_ok = false;
+			}
+		}
+		CHECK(ign_ok, "D2: ignore_soft_rules = full size, rule acts as a plain no-overlap rule");
+
+		LayerParams go = gs; go.avoid[0].only_mesh_ids = { 5 };
+		run({ big, go }, only);
+		bool only_ok = true;
+		size_t near6 = 0;
+		for (auto &in : only[1]) {
+			if (!inner(in)) continue;
+			const Instance *nb = nullptr;
+			const float d = edge_dist(in, only[0], &nb);
+			if (nb && big.mesh_ids[nb->mesh_slot] == 6 && d < 0.3f) near6++; // allowed: mesh 6 does not count
+			if (nb && big.mesh_ids[nb->mesh_slot] == 5 && d < 0.3f) only_ok = false;
+		}
+		CHECK(only_ok && near6 > 0, "D2: only_mesh_ids limits a rule to some of the target's meshes");
+
+		// D9 attract, only near: branches under trees
+		LayerParams br = g; br.name = "branch"; br.seed = 203; br.density = 0.5f; br.yaw_random = 0.f;
+		AttractRule at; at.layer = 0; at.max_distance = 4.f; at.min_distance = 0.5f; at.only_near = true; at.strength = 1.f; at.softness = 1.f; at.orient = 1;
+		br.attract = { at };
+		std::vector<std::vector<Instance>> att;
+		run({ big, br }, att);
+		bool ring_ok = !att[1].empty(), orient_ok = true;
+		size_t inner_ring = 0, outer_ring = 0;
+		for (auto &in : att[1]) {
+			if (!inner(in)) continue;
+			const Instance *nb = nullptr;
+			const float d = edge_dist(in, att[0], &nb);
+			if (d < 0.5f - 1e-3f || d > 4.f + 1e-3f) ring_ok = false;
+			(d < 2.25f ? inner_ring : outer_ring)++;
+			float dx = in.gx - nb->gx, dz = in.gz - nb->gz;
+			const float l = std::sqrt(dx * dx + dz * dz);
+			const float zx = in.b[6], zz = in.b[8], zl = std::sqrt(zx * zx + zz * zz);
+			if (l > 1e-3f && zl > 1e-3f && (zx * dx + zz * dz) / (l * zl) < 0.99f) orient_ok = false;
+		}
+		printf("      attract only_near: %zu branches, %zu in the inner half of the ring, %zu in the outer half\n", att[1].size(), inner_ring, outer_ring);
+		CHECK(ring_ok, "D9: only_near keeps every instance between min_distance and max_distance of a target");
+		CHECK(inner_ring > outer_ring, "D9: denser close to the target, fading toward max_distance");
+		CHECK(orient_ok, "D9: orient away points local +Z away from the nearest target");
+
+		// D9 attract, not only near, strength 3: normal density far away, about 3x right at the target
+		LayerParams bs = g; bs.name = "boost"; bs.seed = 204; bs.density = 0.5f;
+		AttractRule a3; a3.layer = 0; a3.max_distance = 3.f; a3.only_near = false; a3.strength = 3.f; a3.softness = 0.f; // hard ring
+		bs.attract = { a3 };
+		LayerParams bp = bs; bp.attract.clear();
+		std::vector<std::vector<Instance>> boost, base_b;
+		run({ big, bs }, boost);
+		run({ big, bp }, base_b);
+		size_t far_b = 0, far_p = 0, near_b = 0, near_p = 0;
+		for (auto &in : boost[1]) if (inner(in)) (edge_dist(in, boost[0]) <= 3.f ? near_b : far_b)++;
+		for (auto &in : base_b[1]) if (inner(in)) (edge_dist(in, base_b[0]) <= 3.f ? near_p : far_p)++;
+		const float rf = (float)far_b / std::max<size_t>(1, far_p), rn = (float)near_b / std::max<size_t>(1, near_p);
+		printf("      attract strength 3: far %zu vs %zu (x%.2f), near %zu vs %zu (x%.2f)\n", far_b, far_p, rf, near_b, near_p, rn);
+		CHECK(rf > 0.85f && rf < 1.15f, "D9: away from targets the density stays as set");
+		CHECK(rn > 2.5f && rn < 3.5f, "D9: strength 3 triples the density near the target");
+
+		// seams: a cell generated alone equals the same cell in a full run
+		{
+			Scene s2; s2.terrain = &tv; s2.layers = { big, br };
+			CellGenerator lone(s2);
+			CellResult r = lone.generate(5, 3);
+			size_t match = 0, total = 0;
+			for (auto &in : att[1]) {
+				if ((int)std::floor(in.gx / 32.f) != 5 || (int)std::floor(in.gz / 32.f) != 3) continue;
+				total++;
+				for (auto &q : r.per_layer[1]) if (q.ox == in.ox && q.oz == in.oz) { match++; break; }
+			}
+			CHECK(total == r.per_layer[1].size() && match == total, "D9: a cell alone matches the full run (no seams)");
+		}
+	}
+
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
 	return fails;
 }

@@ -236,6 +236,31 @@ struct AvoidRule {
 	// Overlap offset in metres, added to the two footprint radii. > 0 keeps a gap, 0 = just don't overlap,
 	// < 0 lets the footprints overlap by that much (the summed distance never drops below 0).
 	float distance = 0.f;
+	// D2 soft mode: instead of only keeping the footprints apart, the layer shrinks and thins out near the target.
+	// Distances are measured from the edge of the target's footprint to the candidate's position.
+	bool soft = false;
+	float hard_core = 0.f; // nothing closer than this (m)
+	float falloff = 2.f; // the effect fades out over this distance from the edge (m)
+	float scale_at_edge = 0.3f; // scale multiplier right at the edge
+	float density_at_edge = 0.2f; // density multiplier right at the edge
+	std::vector<float> falloff_lut; // influence 1 (full effect) .. 0 (none) over t = 0 (edge) .. 1 (falloff); empty = linear
+	// D2: only these mesh ids of the target layer count (empty = all of them). Applies to hard rules too.
+	std::vector<int> only_mesh_ids;
+};
+
+// D9: the opposite of avoid: stay near the instances of a higher-priority layer.
+struct AttractRule {
+	int layer = -1; // index into the scene's layers (higher priority = lower index)
+	float max_distance = 4.f; // m from the target's footprint edge; beyond it no influence
+	float min_distance = 0.f; // m: nothing closer than this (keep out of the trunk)
+	bool scale_with_target = false; // both distances follow the target instance's scale
+	bool only_near = true; // nothing of this layer beyond max_distance
+	float strength = 1.f; // density multiplier right at the target
+	float softness = 1.f; // 0 = hard ring up to max_distance, 1 = smooth fade across the whole range
+	std::vector<float> falloff_lut; // replaces softness: influence 1..0 over t = 0 (min) .. 1 (max distance)
+	int orient = 0; // 0 none, 1 local +Z points away from the target, 2 toward it
+	float inherit_scale = 0.f; // 0..1: how much of the target's scale the instance takes on
+	std::vector<int> only_mesh_ids; // only these mesh ids of the target count (empty = all)
 };
 
 struct LayerParams {
@@ -272,6 +297,8 @@ struct LayerParams {
 	float height_curve_from = 0.f, height_curve_to = 100.f;
 
 	std::vector<AvoidRule> avoid;
+	std::vector<AttractRule> attract; // D9
+	bool ignore_soft_rules = false; // D2: soft avoid rules act like hard ones (full size, full density)
 	bool use_raster = false; // dense layers: O(1) exclusion lookups
 	float raster_res = 0.5f; // metres per texel
 
@@ -285,6 +312,24 @@ struct LayerParams {
 
 	// derived
 	float max_radius() const { return footprint * scale_max; }
+	bool rule_is_soft(const AvoidRule &a) const { return a.soft && !ignore_soft_rules; }
+	bool has_hard_rules() const {
+		for (const AvoidRule &a : avoid)
+			if (!rule_is_soft(a)) return true;
+		return false;
+	}
+	bool has_soft_rules() const {
+		for (const AvoidRule &a : avoid)
+			if (rule_is_soft(a)) return true;
+		return false;
+	}
+	// D9: attraction can make a layer denser than its density, so candidates come from a denser grid and the
+	// acceptance probability brings them back down (far from targets: exactly `density` again).
+	float grid_multiplier() const {
+		float g = 1.f;
+		for (const AttractRule &a : attract) g = std::max(g, a.strength);
+		return g;
+	}
 };
 
 struct Instance {
@@ -366,12 +411,15 @@ private:
 		uint64_t h;
 		float rank;
 		TerrainSample ts;
+		float mul = 1.f; // D2 / D9: scale multiplier from soft avoid and inherit_scale
+		bool has_yaw = false; // D9 orient: base yaw toward / away from the target
+		float yaw = 0.f;
 	};
 
 	// Candidates of a layer in [x0,x1) x [z0,z1) from the global jittered grid.
 	template <typename F>
 	void for_each_candidate(const LayerParams &L, float x0, float z0, float x1, float z1, F &&fn) {
-		float step = 1.f / std::sqrt(std::max(L.density, 1e-6f));
+		float step = 1.f / std::sqrt(std::max(L.density * L.grid_multiplier(), 1e-6f));
 		long long i0 = (long long)std::floor(x0 / step), i1 = (long long)std::floor(x1 / step);
 		long long j0 = (long long)std::floor(z0 / step), j1 = (long long)std::floor(z1 / step);
 		for (long long j = j0; j <= j1; j++) {
@@ -438,6 +486,23 @@ private:
 		const float cs = scene.cell_size();
 		const float x0 = cx * cs, z0 = cz * cs, x1 = x0 + cs, z1 = z0 + cs;
 
+		// 0) D9: targets of the attract rules. A layer that only lives near its targets skips cells without any.
+		std::vector<std::vector<const Instance *>> attract_obs(L.attract.size());
+		if (!L.attract.empty()) {
+			bool all_only_near = true, any = false;
+			for (size_t r = 0; r < L.attract.size(); r++) {
+				const AttractRule &a = L.attract[r];
+				all_only_near = all_only_near && a.only_near;
+				if (a.layer < 0 || a.layer >= (int)scene.layers.size()) continue;
+				std::vector<const Instance *> tmp;
+				obstacles_near(a.layer, x0, z0, x1, z1, attract_reach(a), tmp);
+				for (const Instance *o : tmp)
+					if (mesh_matches(a.only_mesh_ids, a.layer, *o)) attract_obs[r].push_back(o);
+				any = any || !attract_obs[r].empty();
+			}
+			if (all_only_near && !any) return memo.emplace(key, std::vector<Instance>()).first->second;
+		}
+
 		// 1) own candidates (+ neighbours within min_spacing for blue-noise ranking)
 		std::vector<Cand> own;
 		for_each_candidate(L, x0, z0, x1, z1, [&](float x, float z, uint64_t h) {
@@ -466,9 +531,12 @@ private:
 			own.swap(kept);
 		}
 
-		// 2) overlap rules against higher-priority layers
+		// 2a) D2 soft avoid and D9 attract: thin out, shrink, orient
+		if (L.has_soft_rules() || !L.attract.empty()) own = apply_soft(L, own, attract_obs, x0, z0, x1, z1);
+
+		// 2b) overlap rules against higher-priority layers
 		std::vector<Cand> accepted;
-		if (L.avoid.empty()) {
+		if (!L.has_hard_rules()) {
 			accepted.swap(own);
 		} else if (L.use_raster) {
 			accepted = filter_raster(L, own, x0, z0, x1, z1);
@@ -499,15 +567,16 @@ private:
 		std::vector<const Instance *> obs;
 		std::vector<std::pair<const Instance *, float>> list; // obstacle, extra distance
 		for (const AvoidRule &a : L.avoid) {
-			if (a.layer < 0 || a.layer >= (int)scene.layers.size()) continue;
+			if (a.layer < 0 || a.layer >= (int)scene.layers.size() || L.rule_is_soft(a)) continue;
 			float r = std::max(0.f, scene.layers[a.layer].max_radius() + a.distance + L.max_radius());
 			std::vector<const Instance *> tmp;
 			obstacles_near(a.layer, x0, z0, x1, z1, r, tmp);
-			for (auto *o : tmp) list.push_back({ o, a.distance });
+			for (auto *o : tmp)
+				if (mesh_matches(a.only_mesh_ids, a.layer, *o)) list.push_back({ o, a.distance });
 		}
 		std::vector<Cand> out;
 		for (const Cand &c : in) {
-			float rp = L.footprint * lerp_scale(L, c.h) * env_scale(L, c.ts); // D4: footprint shrinks with the instance
+			float rp = L.footprint * lerp_scale(L, c.h) * env_scale(L, c.ts) * c.mul; // D4 / D2: footprint shrinks with the instance
 			bool ok = true;
 			for (auto &pr : list) {
 				const Instance &o = *pr.first;
@@ -526,11 +595,12 @@ private:
 		const int n = (int)std::ceil((x1 - x0) / res);
 		std::vector<uint8_t> mask((size_t)n * n, 0);
 		for (const AvoidRule &a : L.avoid) {
-			if (a.layer < 0 || a.layer >= (int)scene.layers.size()) continue;
+			if (a.layer < 0 || a.layer >= (int)scene.layers.size() || L.rule_is_soft(a)) continue;
 			float reachMax = std::max(0.f, scene.layers[a.layer].max_radius() + a.distance + L.footprint);
 			std::vector<const Instance *> tmp;
 			obstacles_near(a.layer, x0, z0, x1, z1, reachMax, tmp);
 			for (const Instance *o : tmp) {
+				if (!mesh_matches(a.only_mesh_ids, a.layer, *o)) continue;
 				float R = o->r + a.distance + L.footprint;
 				if (R <= 0.f) continue; // negative offset larger than both footprints
 				int ia = std::max(0, (int)std::floor((o->gx - R - x0) / res));
@@ -557,11 +627,107 @@ private:
 		return out;
 	}
 
+	bool mesh_matches(const std::vector<int> &p_only, int p_layer, const Instance &o) const {
+		if (p_only.empty()) return true;
+		const LayerParams &T = scene.layers[p_layer];
+		if (o.mesh_slot < 0 || o.mesh_slot >= (int)T.mesh_ids.size()) return false;
+		return std::find(p_only.begin(), p_only.end(), T.mesh_ids[o.mesh_slot]) != p_only.end();
+	}
+	float target_scale(int p_layer, const Instance &o) const {
+		const float f = scene.layers[p_layer].footprint;
+		return f > 1e-6f ? o.r / f : 1.f;
+	}
+	float attract_reach(const AttractRule &a) const {
+		const LayerParams &T = scene.layers[a.layer];
+		return T.max_radius() + std::max(0.f, a.max_distance) * (a.scale_with_target ? T.scale_max : 1.f);
+	}
+
+	// D2 / D9: one pass over the candidates. Soft avoid rules multiply scale and density by how close the nearest
+	// target is; attract rules raise density near their targets (the strongest rule wins) and may orient and scale the
+	// instance after the target it is tied to. Every choice comes from the candidate's own hash: no seams.
+	std::vector<Cand> apply_soft(const LayerParams &L, const std::vector<Cand> &in, const std::vector<std::vector<const Instance *>> &attract_obs,
+			float x0, float z0, float x1, float z1) {
+		std::vector<std::pair<const AvoidRule *, std::vector<const Instance *>>> soft;
+		for (const AvoidRule &a : L.avoid) {
+			if (!L.rule_is_soft(a) || a.layer < 0 || a.layer >= (int)scene.layers.size()) continue;
+			std::vector<const Instance *> tmp, keep;
+			obstacles_near(a.layer, x0, z0, x1, z1, scene.layers[a.layer].max_radius() + std::max(a.hard_core, a.falloff), tmp);
+			for (const Instance *o : tmp)
+				if (mesh_matches(a.only_mesh_ids, a.layer, *o)) keep.push_back(o);
+			soft.push_back({ &a, std::move(keep) });
+		}
+		const float grid = L.grid_multiplier();
+		std::vector<Cand> out;
+		out.reserve(in.size());
+		for (Cand c : in) {
+			float dens = 1.f;
+			bool ok = true;
+			for (const auto &sr : soft) {
+				const AvoidRule &a = *sr.first;
+				float d = 1e30f; // nearest edge distance
+				for (const Instance *o : sr.second) {
+					const float dx = o->gx - c.x, dz = o->gz - c.z;
+					d = std::min(d, std::sqrt(dx * dx + dz * dz) - o->r);
+				}
+				if (d < a.hard_core) { ok = false; break; }
+				if (a.falloff <= 0.f || d >= a.falloff) continue;
+				const float t = std::max(0.f, d) / a.falloff;
+				const float infl = a.falloff_lut.empty() ? 1.f - t : lut_sample(a.falloff_lut, t);
+				c.mul *= 1.f - (1.f - std::max(0.f, a.scale_at_edge)) * infl;
+				dens *= 1.f - (1.f - std::min(1.f, std::max(0.f, a.density_at_edge))) * infl;
+			}
+			if (!ok) continue;
+			if (!L.attract.empty()) {
+				float best = -1.f; // strongest rule factor
+				const Instance *tie = nullptr; // target the instance is tied to (strongest influence)
+				const AttractRule *tie_rule = nullptr;
+				float tie_infl = -1.f;
+				for (size_t r = 0; r < L.attract.size() && ok; r++) {
+					const AttractRule &a = L.attract[r];
+					if (a.layer < 0 || a.layer >= (int)scene.layers.size()) continue;
+					float infl = 0.f;
+					const Instance *near_ = nullptr;
+					for (const Instance *o : attract_obs[r]) {
+						const float k = a.scale_with_target ? target_scale(a.layer, *o) : 1.f;
+						const float mind = a.min_distance * k, maxd = a.max_distance * k;
+						const float dx = o->gx - c.x, dz = o->gz - c.z;
+						const float d = std::sqrt(dx * dx + dz * dz) - o->r;
+						if (d < mind) { ok = false; break; }
+						if (d > maxd) continue;
+						const float t = maxd > mind ? (d - mind) / (maxd - mind) : 0.f;
+						const float v = !a.falloff_lut.empty() ? lut_sample(a.falloff_lut, t) : 1.f - smoothstep(1.f - std::min(1.f, std::max(0.f, a.softness)), 1.f, t);
+						if (v > infl || !near_) { infl = std::max(infl, v); near_ = o; }
+					}
+					if (!ok) break;
+					const float f = a.only_near ? a.strength * infl : 1.f + (a.strength - 1.f) * infl;
+					best = std::max(best, f);
+					if (near_ && infl > tie_infl) { tie_infl = infl; tie = near_; tie_rule = &a; }
+				}
+				if (!ok) continue;
+				dens *= std::max(0.f, best) / grid;
+				if (tie && tie_rule) {
+					if (tie_rule->orient != 0) {
+						float dx = c.x - tie->gx, dz = c.z - tie->gz; // away
+						if (tie_rule->orient == 2) { dx = -dx; dz = -dz; }
+						if (dx * dx + dz * dz > 1e-8f) {
+							c.has_yaw = true;
+							c.yaw = std::atan2(-dx, dz); // yaw 0 = local +Z along world +Z (see finalize)
+						}
+					}
+					if (tie_rule->inherit_scale > 0.f) c.mul *= 1.f + (target_scale(tie_rule->layer, *tie) - 1.f) * std::min(1.f, tie_rule->inherit_scale);
+				}
+			}
+			if (dens < 1.f && u01(c.h, 13) >= dens) continue;
+			out.push_back(c);
+		}
+		return out;
+	}
+
 	static float lerp_scale(const LayerParams &L, uint64_t h) { return L.scale_min + (L.scale_max - L.scale_min) * u01(h, 4); }
 
 	Instance finalize(const LayerParams &L, const Cand &c) {
 		Instance in{};
-		const float s = lerp_scale(L, c.h) * env_scale(L, c.ts); // D4: smaller on steep / high ground when asked
+		const float s = lerp_scale(L, c.h) * env_scale(L, c.ts) * c.mul; // D4: smaller on steep / high ground; D2 / D9
 		const float ys = s * (1.f + L.y_scale_variation * (u01(c.h, 5) * 2.f - 1.f));
 		// up vector: blend world-up with terrain normal, then random tilt
 		float ux = c.ts.nx * L.align_to_normal, uy = 1.f + (c.ts.ny - 1.f) * L.align_to_normal, uz = c.ts.nz * L.align_to_normal;
@@ -581,7 +747,8 @@ private:
 		// forward = cross(right, up)
 		float fx = ry * uz - rz * uy, fy = rz * ux - rx * uz, fz = rx * uy - ry * ux;
 		// yaw around up
-		float yaw = 6.2831853f * L.yaw_random * u01(c.h, 8);
+		// D9 orient: yaw_random then spreads around the direction (0.1 = +-18 degrees) instead of the full circle
+		float yaw = c.has_yaw ? c.yaw + 6.2831853f * L.yaw_random * (u01(c.h, 8) - 0.5f) : 6.2831853f * L.yaw_random * u01(c.h, 8);
 		float cy = std::cos(yaw), sy = std::sin(yaw);
 		float r2x = rx * cy + fx * sy, r2y = ry * cy + fy * sy, r2z = rz * cy + fz * sy;
 		// z axis = x cross y = r2 cross up (right-handed, like Godot's Basis). The old code used up cross r2,

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ScatterAttractRule" inherits="ScatterRule" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		Pulls a layer toward another, higher-priority layer: the opposite of [ScatterAvoidRule].
+	</brief_description>
+	<description>
+		Used in [member ScatterLayer.attract]. For example fallen branches only under trees: add a rule to the branch layer that points at the tree layer, keep [member only_near] on, and set [member max_distance] to roughly the canopy radius.
+		Distances are measured from the edge of the target's footprint. Placement stays deterministic and seam-free: moving or re-seeding the target layer moves the attracted instances with it.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="max_distance" type="float" setter="set_max_distance" getter="get_max_distance" default="4.0">
+			Metres from the target's footprint edge where the influence ends.
+		</member>
+		<member name="min_distance" type="float" setter="set_min_distance" getter="get_min_distance" default="0.0">
+			Metres from the target's footprint edge inside which nothing of this layer is placed (keeps branches out of the trunk). Below 0 lets instances move that far inside the footprint.
+		</member>
+		<member name="scale_with_target" type="bool" setter="set_scale_with_target" getter="get_scale_with_target" default="false">
+			Both distances follow each target instance's scale: a tree at scale 2 pulls branches from twice as far.
+		</member>
+		<member name="only_near" type="bool" setter="set_only_near" getter="get_only_near" default="true">
+			On: nothing of this layer is placed beyond [member max_distance], and the layer's density is what you get right at the target (times [member strength]). Off: the layer is placed everywhere at its normal density, with extra density near the target.
+		</member>
+		<member name="strength" type="float" setter="set_strength" getter="get_strength" default="1.0">
+			Density multiplier right at the target. With [member only_near] off, for example 3 = three times as dense next to the target, fading back to normal at [member max_distance]; below 1 makes the layer sparser near the target instead.
+		</member>
+		<member name="softness" type="float" setter="set_softness" getter="get_softness" default="1.0">
+			How the pull fades from [member min_distance] to [member max_distance]. 0 = a hard ring (full strength up to max_distance, then nothing), 1 = a smooth fade across the whole range. Ignored when [member falloff_curve] is set.
+		</member>
+		<member name="falloff_curve" type="Curve" setter="set_falloff_curve" getter="get_falloff_curve">
+			Optional, replaces [member softness]. The curve's X range stands for [member min_distance] (left) to [member max_distance] (right); its value is how strong the pull is there (0 to 1).
+		</member>
+		<member name="orient" type="int" setter="set_orient" getter="get_orient" default="0">
+			[b]None[/b]: normal random rotation. [b]Away from target[/b] / [b]Toward target[/b]: the instance's local +Z axis points away from / toward the nearest target (fallen branches pointing outward). [member ScatterLayer.yaw_random] then spreads around that direction (0.1 = about 18 degrees either way) instead of the full circle.
+		</member>
+		<member name="inherit_scale" type="float" setter="set_inherit_scale" getter="get_inherit_scale" default="0.0">
+			0 to 1: how much of the nearest target's scale the instance takes on. 1 = big trees drop big branches.
+		</member>
+	</members>
+</class>

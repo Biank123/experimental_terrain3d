@@ -1,21 +1,36 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<class name="ScatterAvoidRule" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+<class name="ScatterAvoidRule" inherits="ScatterRule" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
 	<brief_description>
-		Keeps a layer away from another, higher-priority layer.
+		Keeps a layer away from another, higher-priority layer, either strictly (Hard) or with a soft falloff (Soft).
 	</brief_description>
 	<description>
-		Used in [member ScatterLayer.avoid]. The target layer must have a higher priority than the layer that owns the rule, otherwise the rule is ignored with a warning. Rules work inside one profile, not across different volumes' profiles, and only against what the scatter itself places (not against objects you painted by hand).
-		[member layer_name] is a dropdown of the layers this rule may point at. To keep grass out of a big rock: give the rock layer a higher [member ScatterLayer.priority] than the grass layer, make sure the rock layer's footprint matches the rock (see [member ScatterLayer.footprint_from_mesh]), add a rule to the grass layer that points at the rock layer, and use [member distance] to tune how close the grass may get.
+		Used in [member ScatterLayer.avoid]. The target layer must have a higher priority than the layer that owns the rule, otherwise the rule is ignored with a warning. Rules work only against what the scatter itself places (not against objects you painted by hand).
+		[b]Hard[/b]: footprints never overlap. To keep grass out of a big rock: give the rock layer a higher [member ScatterLayer.priority] than the grass layer, make sure the rock layer's footprint matches the rock (see [member ScatterLayer.footprint_from_mesh]), add a rule to the grass layer that points at the rock layer, and use [member distance] to tune how close the grass may get.
+		[b]Soft[/b]: the layer gets smaller and sparser toward the target. Nothing grows within [member hard_core] of the target's footprint edge; from the edge out to [member falloff_distance], scale goes from [member scale_at_edge] up to full size and density from [member density_at_edge] up to full density. Beyond that nothing changes. Several soft rules multiply.
 	</description>
 	<tutorials>
 	</tutorials>
 	<members>
-		<member name="layer_name" type="String" setter="set_layer_name" getter="get_layer_name" default="&quot;&quot;">
-			The [member ScatterLayer.layer_name] to keep away from. Pick it from the dropdown; only layers with a higher priority than this layer are offered. You can still type a name by hand.
-			Layers of an earlier [TerrainScatter] on the same terrain (one above this node in the Scene dock) are offered as [code]&lt;node&gt;/&lt;layer&gt;[/code], for example [code]Rocks/boulders[/code]. They are kept clear of exactly as that node places them, inside its own volumes.
+		<member name="mode" type="int" setter="set_mode" getter="get_mode" default="0">
+			[b]Hard[/b] (0): no overlap. [b]Soft[/b] (1): shrink and thin out with distance. The inspector shows the settings of the chosen mode only.
 		</member>
 		<member name="distance" type="float" setter="set_distance" getter="get_distance" default="0.0">
-			Overlap offset in metres, added to the two footprint radii. 0 = footprints just don't overlap. Above 0 keeps an extra gap (grass stays further from the rock). Below 0 allows that much overlap (grass may creep up to the rock's edge or tuck slightly under it). Going far below zero effectively switches the rule off.
+			Hard mode. Overlap offset in metres, added to the two footprint radii. 0 = footprints just don't overlap. Above 0 keeps an extra gap (grass stays further from the rock). Below 0 allows that much overlap (grass may creep up to the rock's edge or tuck slightly under it). Going far below zero effectively switches the rule off.
+		</member>
+		<member name="hard_core" type="float" setter="set_hard_core" getter="get_hard_core" default="0.0">
+			Soft mode. Metres from the edge of the target's footprint inside which nothing of this layer is placed. 0 = the layer may grow right up to the edge (and the instance itself may still poke over it).
+		</member>
+		<member name="falloff_distance" type="float" setter="set_falloff_distance" getter="get_falloff_distance" default="2.0">
+			Soft mode. Metres from the edge of the target's footprint over which the effect fades out. Beyond it the layer is unchanged.
+		</member>
+		<member name="scale_at_edge" type="float" setter="set_scale_at_edge" getter="get_scale_at_edge" default="0.3">
+			Soft mode. Scale multiplier right at the target's edge, for example 0.3 = 30 % size. 1 = no shrinking.
+		</member>
+		<member name="density_at_edge" type="float" setter="set_density_at_edge" getter="get_density_at_edge" default="0.2">
+			Soft mode. Density multiplier right at the target's edge, for example 0.2 = one in five instances is kept. 1 = no thinning.
+		</member>
+		<member name="falloff_curve" type="Curve" setter="set_falloff_curve" getter="get_falloff_curve">
+			Soft mode, optional. Shape of the fade. The curve's X range stands for the edge (left) to [member falloff_distance] (right); its value is how strong the effect is there (1 = full [member scale_at_edge] / [member density_at_edge], 0 = none). Empty = a straight line from 1 to 0.
 		</member>
 	</members>
 </class>

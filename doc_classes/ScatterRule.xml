@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ScatterRule" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		Base of [ScatterAvoidRule] and [ScatterAttractRule].
+	</brief_description>
+	<description>
+		Holds what both rule types share: the target layer and an optional mesh filter. Not created directly.
+		The target layer must be placed before the layer that owns the rule (higher [member ScatterLayer.priority]); otherwise the rule is ignored with a warning.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="layer_name" type="String" setter="set_layer_name" getter="get_layer_name" default="&quot;&quot;">
+			The [member ScatterLayer.layer_name] this rule points at. Pick it from the dropdown; only layers with a higher priority than this layer are offered. You can still type a name by hand.
+			Layers of an earlier [TerrainScatter] on the same terrain (one above this node in the Scene dock) are offered as [code]&lt;node&gt;/&lt;layer&gt;[/code], for example [code]Rocks/boulders[/code]. The rule then works against exactly what that node places, inside its own volumes.
+		</member>
+		<member name="only_mesh_ids" type="PackedInt32Array" setter="set_only_mesh_ids" getter="get_only_mesh_ids" default="PackedInt32Array()">
+			Only the target's instances with these Terrain3D mesh IDs count. Empty = all of the target layer's meshes. For example: shrink grass near the boulder variant of a rock layer, not near its pebbles.
+		</member>
+	</members>
+</class>

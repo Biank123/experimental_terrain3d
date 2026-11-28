@@ -110,7 +110,13 @@
 			Collision for this layer's instances (rocks, trees). Empty = no collision, which is what grass wants. Only used by a [ScatterCollider]; setting or changing it never re-scatters anything. A shape here applies to every mesh ID of the layer.
 		</member>
 		<member name="avoid" type="Array" setter="set_avoid" getter="get_avoid" default="[]">
-			Rules ([ScatterAvoidRule]) that keep this layer away from higher-priority layers. Each rule's layer is picked from a dropdown, and its [member ScatterAvoidRule.distance] is the overlap offset.
+			Rules ([ScatterAvoidRule]) that keep this layer away from higher-priority layers. Each rule's layer is picked from a dropdown. In Hard mode [member ScatterAvoidRule.distance] is the overlap offset; in Soft mode this layer shrinks and thins out near the target instead (grass getting smaller toward a rock). No rule for a layer = no effect from it.
+		</member>
+		<member name="attract" type="Array" setter="set_attract" getter="get_attract" default="[]">
+			Rules ([ScatterAttractRule]) that pull this layer toward higher-priority layers: the opposite of [member avoid]. For example fallen branches only under trees, or mushrooms denser around stumps. When a layer has several attract rules, the strongest one at each spot wins.
+		</member>
+		<member name="ignore_soft_rules" type="bool" setter="set_ignore_soft_rules" getter="get_ignore_soft_rules" default="false">
+			Makes this layer's Soft avoid rules act like Hard ones: instances keep full size and density and only stay off the target's footprint. A quick way to compare, or to keep a layer full size without editing each rule.
 		</member>
 		<member name="slope_density_curve" type="Curve" setter="set_slope_density_curve" getter="get_slope_density_curve">
 			Thins the layer out by slope. The curve's X range stands for 0 to 90 degrees, its value is how much of the density is kept (0 to 1, clamped). For example 1 on the left falling to 0 at the right: dense on flat ground, sparse on steep ground, with no hard line. Empty = no effect. Works together with [member slope_min_degrees] / [member slope_max_degrees], which stay hard limits.

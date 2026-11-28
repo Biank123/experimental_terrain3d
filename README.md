@@ -39,7 +39,7 @@ with Godot's normal curve gizmo (shape is always treated as closed, in world XZ)
   node in the editor clears its footprint (see below); at runtime, or after reloading the editor, use `clear_area()` / `clear_all()`.
 
 ## Rules
-- Higher `priority` is placed first. A layer may `avoid` only higher-priority layers (ScatterAvoidRule: layer_name + distance).
+- Higher `priority` is placed first. A layer may `avoid` or be attracted to (`attract`) only higher-priority layers (ScatterAvoidRule, ScatterAttractRule).
 - Dense layers (grass): enable `use_exclusion_raster`.
 
 ## Keeping objects apart (avoid rules, B5a)
@@ -52,6 +52,29 @@ Example: no grass inside big rocks.
 The rules only see what the scatter places in the same profile; objects you painted by hand with the Terrain3D tool are not avoided.
 
 Without the dropdown (a rule inside a layer that is not in any profile yet) `layer_name` is a plain text box.
+
+## Soft avoid (D2)
+Example: grass gets smaller and sparser toward a rock instead of stopping at a hard line.
+1. Set up a normal avoid rule on the grass layer that points at the rock layer (see above).
+2. Set the rule's **`mode`** to **Soft**. The inspector now shows the soft settings instead of `distance`:
+   - `hard_core`: metres from the rock's footprint edge with no grass at all (0 = grass may reach the edge);
+   - `falloff_distance`: metres from the edge over which the effect fades out (beyond it: unchanged grass);
+   - `scale_at_edge` (0.3 = 30 % size at the edge) and `density_at_edge` (0.2 = one in five kept at the edge);
+   - `falloff_curve` (optional): shape of the fade, X = edge..falloff_distance, value = effect strength 1..0. Empty = linear.
+3. Exceptions: no rule for a layer = no effect (shrink near rocks but not near trees); `only_mesh_ids` on a rule limits it to some of the target's meshes (boulders, not pebbles); `ignore_soft_rules` on a layer makes its soft rules act like hard ones (full size).
+
+Several soft rules multiply. Distances use the obstacle's footprint, which scales with the obstacle. Placement stays deterministic: instances beyond `falloff_distance` are exactly the ones you had before. The soft rules work with `use_exclusion_raster` on; the raster only does the hard no-overlap part.
+
+## Attract rules, the magnet (D9)
+Example: fallen branches only under trees.
+1. The tree layer needs a higher priority than the branch layer.
+2. On the branch layer, open **Overlap** and add an entry to **`attract`** (a ScatterAttractRule). Pick the tree layer in `layer_name`.
+3. `max_distance`: how far from the tree's footprint edge branches may lie (about the canopy radius). `min_distance`: keep a gap to the trunk (below 0 = allow inside the footprint).
+4. `only_near` on (default): no branches anywhere else, and the layer's `density` is the density right at the tree (times `strength`). Off: the layer stays everywhere at its normal density, `strength` 3 makes it three times as dense near the target.
+5. `softness` 0 = hard ring, 1 = smooth fade out to `max_distance` (or draw it with `falloff_curve`).
+6. Optional: `orient` (Away from / Toward target: local +Z points away from / at the nearest tree; `yaw_random` then spreads around that direction, 0.1 = about 18 degrees), `inherit_scale` (big trees, big branches), `scale_with_target` (distances grow with the tree), `only_mesh_ids`.
+
+The attracted instances are tied to their nearest target by distance, not a stored link, so moving or re-seeding the trees moves the branches along. With several attract rules the strongest one wins at each spot. Like avoid, attract rules can point at a layer of an earlier TerrainScatter node (`<node>/<layer>`).
 
 ## Slope and height fades (D4)
 Each layer has four optional curves in its **Filters** group, for soft changes instead of hard limits:
@@ -69,7 +92,7 @@ You can add several TerrainScatter nodes to one terrain, each with its own rules
   - **Clear all** leaves shared meshes alone (the log says which): clearing them would remove the other nodes' instances too, and they would be merged back on the next update. Take the mesh out of this node's layers to remove this node's part.
   - **Deleting a node** wipes its unshared meshes; for shared ones, the other nodes redo the deleted node's cells without its part (they need `auto_update` on and must not be paused). Undo brings the node back and it scatters again.
   - A node merges in the other nodes' *current* settings, also those of a paused node.
-- **Rules across nodes:** an avoid rule can point at a layer of an earlier node. The `layer_name` dropdown lists them as `<node>/<layer>` (for example `Rocks & trees/boulders`). The later node keeps clear of those instances exactly where the earlier node places them, inside that node's volumes. It does not read them back from the terrain: it rebuilds them from the earlier node's settings, so both nodes can work at the same time.
+- **Rules across nodes:** an avoid rule (hard or soft) or an attract rule can point at a layer of an earlier node. The `layer_name` dropdown lists them as `<node>/<layer>` (for example `Rocks & trees/boulders`). The later node keeps clear of those instances exactly where the earlier node places them, inside that node's volumes. It does not read them back from the terrain: it rebuilds them from the earlier node's settings, so both nodes can work at the same time.
 - **Changes flow down the stack:** when an earlier node re-scatters some cells, later nodes whose rules point at it redo the same cells (plus one cell around them).
 - **Seeing the stack:** with more than one node on a terrain, the status shows `2/3 'Ground cover'`, and the TerrainScatter inspector lists the stack with a button to select each node and its **Paused** toggle.
 - **Volumes:** a volume belongs to the nearest TerrainScatter above it in the scene tree. Set its `scatter_node` to give it to another node, or to keep it elsewhere in the scene.
