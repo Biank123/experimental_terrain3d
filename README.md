@@ -52,6 +52,12 @@ Example: no grass inside big rocks.
 The rules only see what the scatter places in the same profile; objects you painted by hand with the Terrain3D tool are not avoided.
 
 Without the dropdown (a rule inside a layer that is not in any profile yet) `layer_name` is a plain text box.
+
+## Friendlier layer inspector (B5b)
+- **Mesh picker:** `mesh_ids` is a grid of the terrain's meshes (name, plus a thumbnail once Terrain3D has made one). Click a mesh to add or remove it; several selected = random variants. The text field under the grid still takes typed IDs (`0, 3`). The grid follows the terrain of the selected TerrainScatter (otherwise the first Terrain3D in the scene) and picks up meshes added in the Terrain3D dock within a second.
+- **Texture picker:** `allowed_textures` and `forbidden_textures` work the same way, with the terrain's textures.
+- **Inline warnings** (orange, right above the field that causes them, updated while you edit): no mesh selected; a mesh or texture ID that does not exist; `scale_max` below `scale_min`; `slope_max` or `height_max` below its minimum (nothing is placed); a texture in both lists; a noise threshold so high nothing shows; avoid rules that point at a missing or disabled layer, or at one placed after this layer. The same rule warning shows inside the rule itself.
+- **Solo:** tick a layer's `solo` to see only that layer (several can be soloed). The other layers are treated as disabled, so their instances are cleared until you turn solo off. Solo is not saved and does nothing in a running game. While it is on, the toolbar status starts with `Solo: <layers>` and the TerrainScatter node shows a warning: turn solo off before saving the terrain, or the saved data misses the other layers.
 - Per-layer filters: slope, height, texture id + weight, noise mask. Transform: scale, yaw, tilt, align to normal, sink, color variation.
 
 ## Layout
@@ -61,6 +67,7 @@ Without the dropdown (a rule inside a layer that is not in any profile yet) `lay
 - `src/terrain_scatter.*`: node, snapshotting, threading, Terrain3D write-back.
 - `src/scatter_editor_plugin.*`: editor-only plugin (toolbar, selection tracking, undo/redo access), registered at the editor init level.
 - `src/scatter_outline_editor.*`: B2 viewport outline editor (input, drawing, undo), owned by the editor plugin.
+- `src/scatter_inspector.*`: B5b inspector plugin (mesh and texture pickers, inline warnings).
 - `src/core/outline_edit.h`: engine-independent outline geometry for B2 (also tested).
 - `src/scatter_resources.*`: ScatterProfile / ScatterLayer / ScatterAvoidRule.
 

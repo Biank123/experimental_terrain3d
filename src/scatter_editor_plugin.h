@@ -4,6 +4,7 @@
 #include <godot_cpp/classes/camera3d.hpp>
 #include <godot_cpp/classes/input_event.hpp>
 #include <godot_cpp/classes/confirmation_dialog.hpp>
+#include <godot_cpp/classes/editor_inspector_plugin.hpp>
 #include <godot_cpp/classes/editor_plugin.hpp>
 #include <godot_cpp/classes/editor_undo_redo_manager.hpp>
 #include <godot_cpp/classes/h_box_container.hpp>
@@ -17,6 +18,7 @@ using namespace godot;
 
 class TerrainScatter;
 class ScatterOutlineEditor;
+class ScatterInspectorPlugin;
 
 // Phase 0: editor-side infrastructure. Registered at the EDITOR initialization level (see register_types.cpp), so it is
 // available as soon as the extension loads in the editor; there is nothing to enable in Project Settings > Plugins.
@@ -40,6 +42,7 @@ private:
 
 	// B2: outline editor for the selected ScatterVolume, and its part of the toolbar (only shown for a volume)
 	ScatterOutlineEditor *outline = nullptr;
+	Ref<EditorInspectorPlugin> inspector_plugin; // B5b: mesh/texture pickers and inline warnings
 	HBoxContainer *outline_box = nullptr;
 	Button *outline_toggle = nullptr;
 	Button *smooth_button = nullptr;
@@ -64,6 +67,7 @@ private:
 	void refresh_outline_toolbar();
 	Camera3D *camera_for_overlay(Control *p_overlay) const;
 	String compute_status() const;
+	String compute_status_body(TerrainScatter *p_target) const;
 	void refresh_toolbar(bool p_force);
 
 protected:

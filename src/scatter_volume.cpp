@@ -196,7 +196,7 @@ double ScatterVolume::estimate_instance_count() const {
 	Array ls = p->get_layers();
 	for (int i = 0; i < ls.size(); i++) {
 		Ref<ScatterLayer> l = ls[i];
-		if (l.is_valid() && l->get_enabled() && l->get_mesh_ids().size() > 0) density += l->get_density();
+		if (l.is_valid() && p->layer_is_active(l.ptr()) && l->get_mesh_ids().size() > 0) density += l->get_density();
 	}
 	const PackedVector2Array poly = get_polygon_xz();
 	double area = 0.0;

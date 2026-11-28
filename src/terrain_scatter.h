@@ -274,6 +274,8 @@ public:
 	void scatter_area(const AABB &p_area);
 	void clear_all();
 	void clear_area(const AABB &p_area);
+	// B5b: names of the soloed layers in this node's profile and its volumes' profiles (empty = no solo active).
+	PackedStringArray get_solo_layer_names() const;
 	// B2: the Terrain3D node this scatter writes to (null if none). Used by the outline editor for ray casts.
 	Object *get_terrain_object() const { return get_terrain(); }
 	// World-space terrain height at p_global's X/Z, or NAN when unknown (no terrain, no region, hole).

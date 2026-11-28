@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <vector>
 
+#include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
@@ -74,6 +75,20 @@ void ScatterProfile::notify_rules_changed() {
 	}
 }
 
+bool ScatterProfile::has_solo() const {
+	for (int i = 0; i < layers.size(); i++) {
+		Ref<ScatterLayer> l = layers[i];
+		if (l.is_valid() && l->get_enabled() && l->get_solo()) return true;
+	}
+	return false;
+}
+
+bool ScatterProfile::layer_is_active(const ScatterLayer *p_layer) const {
+	if (!p_layer || !p_layer->get_enabled()) return false;
+	if (Engine::get_singleton()->is_editor_hint() && has_solo()) return p_layer->get_solo();
+	return true;
+}
+
 PackedStringArray ScatterProfile::get_avoidable_names(const ScatterLayer *p_layer) const {
 	// same order the scatter uses: enabled layers, stable-sorted by priority (high first). The asking layer takes part
 	// even when disabled so that its own position is known.
@@ -126,6 +141,9 @@ void ScatterCollisionEntry::_bind_methods() {
 
 void ScatterLayer::_bind_methods() {
 	SC_BIND(ScatterLayer, enabled, Variant::BOOL)
+	ClassDB::bind_method(D_METHOD("set_solo", "value"), &ScatterLayer::set_solo);
+	ClassDB::bind_method(D_METHOD("get_solo"), &ScatterLayer::get_solo);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "solo", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_solo", "get_solo"); // not saved
 	SC_BIND(ScatterLayer, layer_name, Variant::STRING)
 	SC_BIND(ScatterLayer, priority, Variant::INT)
 	SC_BIND(ScatterLayer, mesh_ids, Variant::PACKED_INT32_ARRAY)
@@ -179,5 +197,6 @@ void ScatterProfile::_bind_methods() {
 	SC_BIND(ScatterProfile, global_seed, Variant::INT)
 	ClassDB::bind_method(D_METHOD("set_layers", "value"), &ScatterProfile::set_layers);
 	ClassDB::bind_method(D_METHOD("get_layers"), &ScatterProfile::get_layers);
+	ClassDB::bind_method(D_METHOD("has_solo"), &ScatterProfile::has_solo);
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "layers", PROPERTY_HINT_TYPE_STRING, typed_array_hint("ScatterLayer")), "set_layers", "get_layers");
 }

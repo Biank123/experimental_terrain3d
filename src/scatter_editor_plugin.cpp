@@ -8,6 +8,7 @@
 #include <godot_cpp/variant/callable_method_pointer.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include "scatter_inspector.h"
 #include "scatter_outline_editor.h"
 #include "scatter_volume.h"
 #include "terrain_scatter.h"
@@ -126,6 +127,9 @@ void ScatterEditorPlugin::_enter_tree() {
 		if (Control *base = ei->get_base_control()) base->add_child(overwrite_dialog);
 	}
 
+	inspector_plugin = Ref<EditorInspectorPlugin>(memnew(ScatterInspectorPlugin));
+	add_inspector_plugin(inspector_plugin);
+
 	toolbar->hide(); // shown by _make_visible when a TerrainScatter or ScatterVolume is selected
 	add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU, toolbar);
 	set_process(true);
@@ -133,6 +137,10 @@ void ScatterEditorPlugin::_enter_tree() {
 
 void ScatterEditorPlugin::_exit_tree() {
 	set_process(false);
+	if (inspector_plugin.is_valid()) {
+		remove_inspector_plugin(inspector_plugin);
+		inspector_plugin.unref();
+	}
 	if (toolbar) {
 		remove_control_from_container(CONTAINER_SPATIAL_EDITOR_MENU, toolbar);
 		toolbar->queue_free();
@@ -294,6 +302,12 @@ void ScatterEditorPlugin::on_cancel_pressed() {
 String ScatterEditorPlugin::compute_status() const {
 	TerrainScatter *t = get_target();
 	if (!t) return "No TerrainScatter found";
+	const PackedStringArray solo = t->get_solo_layer_names();
+	const String prefix = solo.is_empty() ? String() : String("Solo: ") + String(", ").join(solo) + "  |  ";
+	return prefix + compute_status_body(t);
+}
+
+String ScatterEditorPlugin::compute_status_body(TerrainScatter *t) const {
 	if (t->get_pause_updates()) return "Paused";
 	if (t->is_busy()) {
 		const int64_t total = t->get_progress_total_cells();

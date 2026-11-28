@@ -353,8 +353,29 @@ PackedStringArray TerrainScatter::_get_configuration_warnings() const {
 		w.push_back("Only negative or disabled volumes found, so there is nowhere to scatter. Add or enable a positive volume.");
 	}
 	if (profile.is_null() && !volume_with_profile) w.push_back("No ScatterProfile assigned. Assign one here, or on each volume.");
+	const PackedStringArray solo = get_solo_layer_names();
+	if (!solo.is_empty()) {
+		w.push_back(String("Solo is on (") + String(", ").join(solo) + "): only soloed layers are scattered, the other layers' instances are cleared until you turn solo off. Turn it off before saving the terrain.");
+	}
 	if (paused) w.push_back("pause_updates is on: edits are not re-scattered until you turn it off. Use scatter_all_now to scatter manually.");
 	return w;
+}
+
+PackedStringArray TerrainScatter::get_solo_layer_names() const {
+	PackedStringArray out;
+	auto add = [&](const Ref<ScatterProfile> &p) {
+		if (p.is_null() || !p->has_solo()) return;
+		Array ls = p->get_layers();
+		for (int i = 0; i < ls.size(); i++) {
+			Ref<ScatterLayer> l = ls[i];
+			if (l.is_valid() && l->get_enabled() && l->get_solo() && !out.has(l->get_layer_name())) out.push_back(l->get_layer_name());
+		}
+	};
+	add(profile);
+	if (is_inside_tree()) {
+		for (ScatterVolume *v : find_volumes()) add(v->get_profile());
+	}
+	return out;
 }
 
 void TerrainScatter::refresh_warnings() {
@@ -611,7 +632,7 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 	Array layers = prof->get_layers();
 	for (int i = 0; i < layers.size(); i++) {
 		Ref<ScatterLayer> l = layers[i];
-		if (l.is_null() || !l->get_enabled()) continue;
+		if (l.is_null() || !prof->layer_is_active(l.ptr())) continue; // B5b: in the editor, solo hides the other layers
 		entries.push_back({ l });
 	}
 	std::stable_sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) { return a.layer->get_priority() > b.layer->get_priority(); });

@@ -8,6 +8,7 @@
 
 #include "scatter_collider.h"
 #include "scatter_editor_plugin.h"
+#include "scatter_inspector.h"
 #include "scatter_resources.h"
 #include "scatter_volume.h"
 #include "terrain_scatter.h"
@@ -17,6 +18,9 @@ using namespace godot;
 void initialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
 	if (p_level == MODULE_INITIALIZATION_LEVEL_EDITOR) {
 		// Phase 0: editor-only classes. This level is only reached inside the editor, never in a game or export.
+		GDREGISTER_INTERNAL_CLASS(ScatterInlineWarning); // B5b inspector
+		GDREGISTER_INTERNAL_CLASS(ScatterAssetPicker);
+		GDREGISTER_INTERNAL_CLASS(ScatterInspectorPlugin);
 		GDREGISTER_INTERNAL_CLASS(ScatterEditorPlugin);
 		EditorPlugins::add_by_type<ScatterEditorPlugin>();
 		return;

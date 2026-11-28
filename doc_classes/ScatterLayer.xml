@@ -12,6 +12,9 @@
 		<member name="enabled" type="bool" setter="set_enabled" getter="get_enabled" default="true">
 			Turn this layer on or off.
 		</member>
+		<member name="solo" type="bool" setter="set_solo" getter="get_solo" default="false">
+			Show only this layer, to judge it on its own. While any layer of a profile is soloed, the editor scatters only the soloed layers (several can be soloed at once). The other layers are treated as disabled, so their instances are cleared until you turn solo off. Solo is never saved with the scene and is ignored in a running game. The TerrainScatter node and the toolbar say when solo is on: turn it off before saving the terrain, or the saved terrain data will miss the other layers.
+		</member>
 		<member name="layer_name" type="String" setter="set_layer_name" getter="get_layer_name" default="&quot;layer&quot;">
 			Name used by other layers' avoid rules. Keep names unique within a profile.
 		</member>
@@ -20,6 +23,7 @@
 		</member>
 		<member name="mesh_ids" type="PackedInt32Array" setter="set_mesh_ids" getter="get_mesh_ids" default="PackedInt32Array()">
 			Terrain3D mesh asset slot numbers to place. Several = random variants. These meshes are owned by this layer: their cells are rewritten on every scatter, so do not hand-paint them. IDs that do not exist in the Terrain3D assets are skipped with a warning.
+			In the inspector this is a grid of the terrain's meshes (with thumbnails once Terrain3D has made them): click to add or remove a mesh. You can also type the IDs in the text field under the grid.
 		</member>
 		<member name="seed" type="int" setter="set_seed" getter="get_seed" default="0">
 			Changes just this layer's random arrangement.
@@ -79,10 +83,10 @@
 			Only place at or below this world height, in metres.
 		</member>
 		<member name="allowed_textures" type="PackedInt32Array" setter="set_allowed_textures" getter="get_allowed_textures" default="PackedInt32Array()">
-			Only place where one of these Terrain3D texture IDs is painted (at least [member texture_min_weight]). Empty = anywhere.
+			Only place where one of these Terrain3D texture IDs is painted (at least [member texture_min_weight]). Empty = anywhere. In the inspector, pick textures from the terrain's texture grid (or type the IDs).
 		</member>
 		<member name="forbidden_textures" type="PackedInt32Array" setter="set_forbidden_textures" getter="get_forbidden_textures" default="PackedInt32Array()">
-			Never place where one of these Terrain3D texture IDs is painted. This check is stricter than the allowed list: even half of [member texture_min_weight] is enough to block.
+			Never place where one of these Terrain3D texture IDs is painted. This check is stricter than the allowed list: even half of [member texture_min_weight] is enough to block. A texture in both lists counts as forbidden.
 		</member>
 		<member name="texture_min_weight" type="float" setter="set_texture_min_weight" getter="get_texture_min_weight" default="0.5">
 			How strongly an allowed texture must be present at the spot (0 to 1).
