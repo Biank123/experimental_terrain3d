@@ -366,26 +366,63 @@ std::vector<int> TerrainScatter::raw_owned_ids() const {
 	return ids;
 }
 
-TerrainScatter *TerrainScatter::upstream_owner_of(int p_mesh_id) const {
-	for (TerrainScatter *ts : get_stack()) {
-		if (ts == this) break;
-		const std::vector<int> ids = ts->raw_owned_ids();
-		if (std::find(ids.begin(), ids.end(), p_mesh_id) != ids.end()) return ts;
+std::vector<TerrainScatter *> TerrainScatter::nodes_on_terrain(Object *p_terrain, const TerrainScatter *p_exclude) {
+	std::vector<TerrainScatter *> out;
+	SceneTree *tree = Object::cast_to<SceneTree>(Engine::get_singleton()->get_main_loop());
+	if (!tree || !p_terrain) return out;
+	TypedArray<Node> nodes = tree->get_nodes_in_group(sc_groups::nodes);
+	for (int i = 0; i < nodes.size(); i++) {
+		TerrainScatter *ts = Object::cast_to<TerrainScatter>((Object *)nodes[i]);
+		if (ts && ts != p_exclude && ts->is_inside_tree() && ts->get_terrain() == p_terrain) out.push_back(ts);
 	}
-	return nullptr;
+	return out;
+}
+
+std::vector<TerrainScatter *> TerrainScatter::partners_using(int p_mesh_id) const {
+	std::vector<TerrainScatter *> out;
+	for (TerrainScatter *ts : nodes_on_terrain(get_terrain(), this)) {
+		const std::vector<int> ids = ts->raw_owned_ids();
+		if (std::find(ids.begin(), ids.end(), p_mesh_id) != ids.end()) out.push_back(ts);
+	}
+	return out;
 }
 
 std::set<int> TerrainScatter::owned_mesh_ids() const {
-	std::set<int> upstream;
-	for (TerrainScatter *ts : get_stack()) {
-		if (ts == this) break;
-		for (int id : ts->raw_owned_ids()) upstream.insert(id);
+	const std::vector<int> ids = raw_owned_ids();
+	return std::set<int>(ids.begin(), ids.end());
+}
+
+void TerrainScatter::add_partner_scenes(Snapshot &r_snap) {
+	const std::set<int> mine(r_snap.mesh_ids.begin(), r_snap.mesh_ids.end()); // owned + ids being cleared
+	for (TerrainScatter *p : nodes_on_terrain(get_terrain(), this)) {
+		std::set<int> shared;
+		for (int id : p->raw_owned_ids()) {
+			if (mine.count(id)) shared.insert(id);
+		}
+		if (shared.empty()) continue;
+		// the partner's own code builds its scenes, so its part of a shared cell is exactly what it would write itself
+		p->quiet_build = true;
+		std::shared_ptr<Snapshot> ps = p->build_snapshot(false); // quiet: no partners of its own (no recursion)
+		p->quiet_build = false;
+		if (ps) {
+			for (std::unique_ptr<VolumeScene> &pvs : ps->volumes) {
+				bool any = false;
+				for (size_t k = 0; k < pvs->scene.layers.size(); k++) {
+					bool uses = false;
+					for (int id : pvs->layer_mesh_ids[k]) uses = uses || shared.count(id) > 0;
+					if (!uses) pvs->scene.layers[k].emit = false; // still placed (others may avoid it), never merged
+					else any = any || pvs->scene.layers[k].emit;
+				}
+				if (!any) continue;
+				pvs->scene.terrain = &r_snap.terrain; // the partner snapshot has no terrain view of its own
+				r_snap.partners.push_back(std::move(pvs));
+			}
+		}
+		for (int id : shared) {
+			r_snap.shared_ids.insert(id);
+			r_snap.partner_nodes[id].push_back(p->get_instance_id());
+		}
 	}
-	std::set<int> out;
-	for (int id : raw_owned_ids()) {
-		if (!upstream.count(id)) out.insert(id); // an earlier node owns it: never written or cleared by this node
-	}
-	return out;
 }
 
 static void profiles_of(const TerrainScatter *p_ts, std::vector<Ref<ScatterProfile>> &r_out) {
@@ -557,15 +594,6 @@ PackedStringArray TerrainScatter::_get_configuration_warnings() const {
 	const PackedStringArray isolated = get_isolated_layer_names();
 	if (!isolated.is_empty()) {
 		w.push_back(String("Isolate is on (") + String(", ").join(isolated) + "): only isolated layers are scattered, the other layers' instances are cleared until you turn Isolate off. Turn it off before saving the terrain.");
-	}
-	{ // D7: meshes an earlier node in the stack owns are skipped here
-		std::set<int> seen;
-		for (int id : raw_owned_ids()) {
-			if (!seen.insert(id).second) continue;
-			if (TerrainScatter *up = upstream_owner_of(id)) {
-				w.push_back(String("Mesh ") + String::num_int64(id) + " is used by the earlier TerrainScatter '" + String(up->get_name()) + "', so this node skips it (one mesh belongs to one node). Use another mesh here, or move this node above that one.");
-			}
-		}
 	}
 	if (paused) w.push_back("pause_updates is on: edits are not re-scattered until you turn it off. Use scatter_all_now to scatter manually.");
 	return w;
@@ -793,7 +821,6 @@ void TerrainScatter::track_volumes() {
 		AABB nb = v->get_bounds(), ob = v->get_baked_bounds();
 		rec.bounds = (ob.size == Vector3()) ? nb : ((nb.size == Vector3()) ? ob : nb.merge(ob));
 		if (!v->get_negative()) collect_owned_ids(v->get_profile().is_valid() ? v->get_profile() : profile, rec.mesh_ids);
-		rec.mesh_ids.erase(std::remove_if(rec.mesh_ids.begin(), rec.mesh_ids.end(), [&](int m) { return upstream_owner_of(m) != nullptr; }), rec.mesh_ids.end()); // D7
 		if (volume_records.find(id) == volume_records.end() && volumes_initialized) appeared = true;
 		volume_records[id] = rec;
 	}
@@ -880,12 +907,6 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		PackedInt32Array pid = L.mesh_ids;
 		for (int k = 0; k < pid.size(); k++) {
 			int id = pid[k];
-			if (TerrainScatter *up = upstream_owner_of(id)) { // D7: one mesh belongs to one node
-				if (!quiet_build && upstream_warned_ids.insert(id).second) {
-					UtilityFunctions::push_warning("TerrainScatter '", get_name(), "': layer '", L.layer_name, "' uses mesh id ", id, ", which the earlier TerrainScatter '", up->get_name(), "' owns. Skipped here.");
-				}
-				continue;
-			}
 			bool valid = true;
 			float offset = 0.f;
 			if (assets) {
@@ -1056,11 +1077,9 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 	// fewer than 3 points, volume removed). A batch without scenes then writes empty cells, which clears the old footprint
 	// instead of being dropped.
 	{
-		const std::set<int> mine = owned_mesh_ids(); // D7: ids an earlier node owns are neither written nor cleared here
+		const std::set<int> mine = owned_mesh_ids();
 		std::vector<int> owned(mine.begin(), mine.end());
-		for (int id : extra_clear_ids) {
-			if (!upstream_owner_of(id)) owned.push_back(id);
-		}
+		for (int id : extra_clear_ids) owned.push_back(id); // D7: if another node still uses it, its part is merged back in
 		for (int id : owned) {
 			if (std::find(snap->mesh_ids.begin(), snap->mesh_ids.end(), id) != snap->mesh_ids.end()) continue;
 			float offset = 0.f;
@@ -1073,6 +1092,8 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 			snap->mesh_height_offset.push_back(offset);
 		}
 	}
+
+	if (!quiet_build) add_partner_scenes(*snap); // D7 shared meshes (not while building for another node: no recursion)
 
 	if (p_with_terrain) {
 		Array regions = data->call("get_regions_active");
@@ -1286,7 +1307,15 @@ void TerrainScatter::clear_all() {
 	if (is_busy()) cancel_run(); // a running batch would keep writing after the clear
 	// every mesh id any layer (node profile or volume profile) owns
 	std::vector<int> ids;
-	for (int id : owned_mesh_ids()) ids.push_back(id); // D7: not the ids an earlier node owns
+	PackedStringArray kept_shared;
+	for (int id : owned_mesh_ids()) {
+		// D7: a mesh another node also uses stays: clearing it would take that node's instances too, and the nodes merge
+		// each other's part back in on their next update anyway. Take it out of this node's layers to remove this part.
+		const std::vector<TerrainScatter *> users = partners_using(id);
+		if (users.empty()) ids.push_back(id);
+		else kept_shared.push_back(String::num_int64(id) + " (also used by '" + String(users[0]->get_name()) + "')");
+	}
+	if (!kept_shared.is_empty()) UtilityFunctions::print("TerrainScatter: Clear all left shared mesh(es) alone: ", String(", ").join(kept_shared), ".");
 	std::sort(ids.begin(), ids.end());
 	ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
 	Variant iv = terrain->call("get_instancer");
@@ -1392,15 +1421,37 @@ void TerrainScatter::remove_scattered(Object *p_terrain) {
 	std::sort(ids.begin(), ids.end());
 	ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
 
+	// D7: a mesh another node still uses is not wiped (that would take the other node's instances too). Instead the other
+	// nodes redo the cells this node wrote; this node is out of the tree, so their merge leaves its part out.
+	const std::vector<TerrainScatter *> others = nodes_on_terrain(p_terrain, this);
+	const int rc = (int)(int64_t)p_terrain->call("get_region_size") / T3D_CELL;
+	int shared_count = 0;
 	Variant iv = p_terrain->call("get_instancer");
 	Object *instancer = iv;
 	if (instancer) {
 		for (int id : ids) {
-			instancer->call("clear_by_mesh", id);
+			std::vector<TerrainScatter *> users;
+			for (TerrainScatter *o : others) {
+				const std::vector<int> oi = o->raw_owned_ids();
+				if (std::find(oi.begin(), oi.end(), id) != oi.end()) users.push_back(o);
+			}
+			if (users.empty()) {
+				instancer->call("clear_by_mesh", id);
+			} else {
+				shared_count++;
+				std::set<std::pair<int, int>> cells;
+				for (const auto &kv : record.cells) {
+					if (kv.first.mid == id) cells.insert({ kv.first.rx * rc + kv.first.kx, kv.first.rz * rc + kv.first.kz });
+				}
+				for (TerrainScatter *u : users) u->mark_cells_dirty(cells, "a TerrainScatter sharing a mesh was deleted");
+			}
 			record.erase_mesh(id);
 		}
 		record_dirty = true;
 		save_record();
+	}
+	if (shared_count > 0) {
+		UtilityFunctions::print(String("TerrainScatter: ") + String::num_int64(shared_count) + " of its mesh(es) are shared with other TerrainScatter nodes; they redo those cells without this node's part (needs auto_update on and not paused there).");
 	}
 	exit_cleanup_terrain = nullptr;
 	extra_clear_ids.clear();
@@ -1440,6 +1491,16 @@ void TerrainScatter::clear_area(const AABB &p_area) {
 }
 
 void TerrainScatter::on_maps_edited(const AABB &p_area) {
+	// D1: sculpting under a volume moves its ground: put its points back on the surface (no re-scatter, X/Z unchanged)
+	if (Engine::get_singleton()->is_editor_hint()) {
+		for (ScatterVolume *v : find_volumes()) {
+			const AABB b = v->get_bounds().grow(2.f);
+			if (b.size == Vector3()) continue;
+			const bool x = b.position.x <= p_area.position.x + p_area.size.x && p_area.position.x <= b.position.x + b.size.x;
+			const bool z = b.position.z <= p_area.position.z + p_area.size.z && p_area.position.z <= b.position.z + b.size.z;
+			if (x && z) v->drape_on_terrain();
+		}
+	}
 	if (!auto_update) return;
 	std::shared_ptr<Snapshot> s = build_snapshot(false);
 	if (!s || s->volumes.empty()) return;
@@ -1463,6 +1524,11 @@ void TerrainScatter::run_job(int p_index) {
 	for (size_t v = 0; v < b->snap->volumes.size(); v++) {
 		sc::CellGenerator gen(b->snap->volumes[v]->scene);
 		out.parts[v] = gen.generate(out.cx, out.cz);
+	}
+	out.partner_parts.resize(b->snap->partners.size()); // D7: the other nodes' part of shared meshes in this cell
+	for (size_t v = 0; v < b->snap->partners.size(); v++) {
+		sc::CellGenerator gen(b->snap->partners[v]->scene);
+		out.partner_parts[v] = gen.generate(out.cx, out.cz);
 	}
 }
 
@@ -1532,6 +1598,13 @@ void TerrainScatter::apply_cell(const CellParts &p_res, Snapshot &p_snap, Object
 	std::vector<PackedColorArray> col(nm);
 	const float ox = (float)rx * p_snap.region_size * p_snap.vertex_spacing;
 	const float oz = (float)rz * p_snap.region_size * p_snap.vertex_spacing;
+	auto add = [&](size_t mi, const sc::Instance &in) {
+		Basis basis(Vector3(in.b[0], in.b[1], in.b[2]), Vector3(in.b[3], in.b[4], in.b[5]), Vector3(in.b[6], in.b[7], in.b[8]));
+		Vector3 origin(in.ox - ox, in.oy, in.oz - oz);
+		origin += basis.get_column(1) * p_snap.mesh_height_offset[mi]; // same as Terrain3DInstancer::add_transforms
+		xf[mi].push_back(Transform3D(basis, origin));
+		col[mi].push_back(Color(in.color, in.color, in.color, 1.f));
+	};
 	// all volumes overlapping this cell are merged before writing, so shared mesh ids don't overwrite each other
 	for (size_t v = 0; v < p_res.parts.size(); v++) {
 		const sc::CellResult &part = p_res.parts[v];
@@ -1539,15 +1612,33 @@ void TerrainScatter::apply_cell(const CellParts &p_res, Snapshot &p_snap, Object
 			for (const sc::Instance &in : part.per_layer[l]) {
 				int mid = p_snap.volumes[v]->layer_mesh_ids[l][in.mesh_slot];
 				size_t mi = std::find(p_snap.mesh_ids.begin(), p_snap.mesh_ids.end(), mid) - p_snap.mesh_ids.begin();
-				Basis basis(Vector3(in.b[0], in.b[1], in.b[2]), Vector3(in.b[3], in.b[4], in.b[5]), Vector3(in.b[6], in.b[7], in.b[8]));
-				Vector3 origin(in.ox - ox, in.oy, in.oz - oz);
-				origin += basis.get_column(1) * p_snap.mesh_height_offset[mi]; // same as Terrain3DInstancer::add_transforms
-				xf[mi].push_back(Transform3D(basis, origin));
-				col[mi].push_back(Color(in.color, in.color, in.color, 1.f));
+				add(mi, in);
 				run_instances++;
 			}
 		}
 	}
+	// D7: the same goes for other TerrainScatter nodes that use some of these meshes: their part of the cell is merged in
+	for (size_t v = 0; v < p_res.partner_parts.size(); v++) {
+		const sc::CellResult &part = p_res.partner_parts[v];
+		for (size_t l = 0; l < part.per_layer.size(); l++) {
+			for (const sc::Instance &in : part.per_layer[l]) {
+				const int mid = p_snap.partners[v]->layer_mesh_ids[l][in.mesh_slot];
+				if (!p_snap.shared_ids.count(mid)) continue; // only the meshes both nodes use
+				const size_t mi = std::find(p_snap.mesh_ids.begin(), p_snap.mesh_ids.end(), mid) - p_snap.mesh_ids.begin();
+				if (mi < nm) add(mi, in);
+			}
+		}
+	}
+	// D7: other nodes sharing a mesh keep the same count in their record, so neither sees the merged cell as hand-painted
+	auto partners_of = [&](int mid) {
+		std::vector<TerrainScatter *> out;
+		auto it = p_snap.partner_nodes.find(mid);
+		if (it == p_snap.partner_nodes.end()) return out;
+		for (uint64_t id : it->second) {
+			if (TerrainScatter *p = Object::cast_to<TerrainScatter>(UtilityFunctions::instance_from_id((int64_t)id))) out.push_back(p);
+		}
+		return out;
+	};
 
 	// B6 (editor only): the record says which cells are the scatter's own output. A cell that holds instances of an owned mesh id
 	// which the record does not explain was painted or changed by hand: leave it alone unless the run was confirmed to overwrite.
@@ -1575,8 +1666,15 @@ void TerrainScatter::apply_cell(const CellParts &p_res, Snapshot &p_snap, Object
 				}
 			}
 			if (guard && record.classify(ck, existing) == sc::CellState::Foreign) {
-				skipped_foreign_cells++;
-				continue;
+				bool explained = false; // D7: a node sharing this mesh may have written the cell last
+				for (TerrainScatter *p : partners_of(mid)) {
+					p->load_record();
+					explained = explained || p->record.classify(ck, existing) == sc::CellState::Ours;
+				}
+				if (!explained) {
+					skipped_foreign_cells++;
+					continue;
+				}
 			}
 			note_before(ck, before, existing);
 		}
@@ -1592,6 +1690,12 @@ void TerrainScatter::apply_cell(const CellParts &p_res, Snapshot &p_snap, Object
 		if (editor) {
 			record.set(ck, (int)xf[mi].size());
 			record_dirty = true;
+			for (TerrainScatter *p : partners_of(mid)) {
+				p->load_record();
+				p->record.set(ck, (int)xf[mi].size());
+				p->record_dirty = true;
+				partner_records_touched.insert(p->get_instance_id());
+			}
 		}
 	}
 }
@@ -1624,6 +1728,10 @@ void TerrainScatter::finish_run() {
 	}
 	warned_foreign_cells = skipped_foreign_cells;
 	skipped_foreign_cells = 0;
+	for (uint64_t id : partner_records_touched) { // D7: records of the nodes sharing meshes with this one
+		if (TerrainScatter *p = Object::cast_to<TerrainScatter>(UtilityFunctions::instance_from_id((int64_t)id))) p->save_record();
+	}
+	partner_records_touched.clear();
 	end_run_cleanup("");
 	if (debug_log) UtilityFunctions::print("TerrainScatter: run finished", use_preview ? " (low-density preview)" : "", ", ", last_instance_count, " instances in ", last_duration_ms, " ms.");
 	emit_signal("scatter_finished", last_instance_count, last_duration_ms);

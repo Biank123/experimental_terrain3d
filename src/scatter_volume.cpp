@@ -2,19 +2,19 @@
 
 #include <cmath>
 
+#include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/typed_array.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include "core/outline_edit.h"
 #include "terrain_scatter.h"
 #include <godot_cpp/core/math.hpp>
 #include <godot_cpp/variant/callable_method_pointer.hpp>
 #include <godot_cpp/variant/transform3d.hpp>
 
 using namespace godot;
-
-static constexpr float DRAPE_LIFT = 0.15f; // metres above the surface so the outline is never z-fighting with the ground
 
 void ScatterVolume::notify_changed() {
 	if (suppress_notify) return;
@@ -23,7 +23,23 @@ void ScatterVolume::notify_changed() {
 }
 
 void ScatterVolume::on_curve_changed() {
+	update_gizmos(); // D1: the thin outline in the viewport follows every change, draping included
 	notify_changed();
+}
+
+void ScatterVolume::set_curve(const Ref<Curve3D> &p_curve) {
+	const Callable cb = callable_mp(this, &ScatterVolume::on_curve_changed);
+	if (curve.is_valid() && curve->is_connected("changed", cb)) curve->disconnect("changed", cb);
+	curve = p_curve;
+	if (curve.is_valid()) curve->connect("changed", cb);
+	update_gizmos();
+	notify_changed();
+}
+
+void ScatterVolume::set_surface_offset(float v) {
+	surface_offset = v < 0.f ? 0.f : v;
+	if (is_inside_tree()) drape_on_terrain(); // the outline moves up or down; X/Z (and so the scatter) stay the same
+	update_gizmos();
 }
 
 void ScatterVolume::_ready() {
@@ -31,14 +47,30 @@ void ScatterVolume::_ready() {
 	set_notify_transform(true);
 	if (get_curve().is_null()) {
 		reset_to_circle(shape_radius); // new node: smooth closed circle you can drag
-		call_deferred("drape_on_terrain"); // terrain data may not be ready yet during the first _ready, so try once more
 	} else if (!get_curve()->is_closed()) {
 		get_curve()->set_closed(true);
 	}
-	if (!is_connected("curve_changed", callable_mp(this, &ScatterVolume::on_curve_changed))) {
-		connect("curve_changed", callable_mp(this, &ScatterVolume::on_curve_changed));
-	}
+	// terrain data may not be ready during the first _ready; drape once it is (also lifts volumes from older builds)
+	if (Engine::get_singleton()->is_editor_hint()) call_deferred("drape_on_terrain");
 	refresh_warnings();
+}
+
+float ScatterVolume::draped_height(float p_x, float p_z, float p_fallback) const {
+	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
+	const float h = ts ? ts->get_terrain_height(Vector3(p_x, 0.f, p_z)) : NAN;
+	return std::isfinite(h) ? h + surface_offset : p_fallback;
+}
+
+PackedVector3Array ScatterVolume::get_draped_outline(float p_spacing, int p_max_points) const {
+	PackedVector3Array out;
+	const PackedVector2Array poly = get_polygon_xz();
+	if (poly.size() < 3) return out;
+	std::vector<sc::P2> pts;
+	pts.reserve(poly.size());
+	for (int i = 0; i < poly.size(); i++) pts.emplace_back(poly[i].x, poly[i].y);
+	const float fallback = is_inside_tree() ? get_global_position().y : get_position().y;
+	for (const sc::P2 &p : sc::resample_closed(pts, p_spacing, (size_t)std::max(3, p_max_points))) out.push_back(Vector3(p.x, draped_height(p.x, p.z, fallback), p.z));
+	return out;
 }
 
 TerrainScatter *ScatterVolume::get_scatter() const {
@@ -93,7 +125,13 @@ void ScatterVolume::refresh_warnings() {
 }
 
 void ScatterVolume::_notification(int p_what) {
-	if (p_what == NOTIFICATION_TRANSFORM_CHANGED) notify_changed();
+	if (p_what == NOTIFICATION_TRANSFORM_CHANGED) {
+		// D1: moving the volume (or its parent) moves the outline over other ground: put the points back on it.
+		// Draping changes only heights, so it does not re-scatter; the move itself does (notify_changed).
+		if (Engine::get_singleton()->is_editor_hint()) drape_on_terrain();
+		update_gizmos();
+		notify_changed();
+	}
 }
 
 // Smooth closed circle made of bezier points (handle length = 4/3 * tan(pi / 2N) * r gives a near-perfect circle).
@@ -129,9 +167,11 @@ bool ScatterVolume::drape_on_terrain() {
 	const Transform3D xf = get_global_transform();
 	const Vector3 up = xf.basis.get_column(1);
 	if (std::fabs(up.x) > 1e-3f || std::fabs(up.z) > 1e-3f) {
-		UtilityFunctions::push_warning("ScatterVolume '", get_name(), "': node is tilted, so its curve cannot be draped without changing its shape. Keep the node upright.");
+		if (!tilt_warned) UtilityFunctions::push_warning("ScatterVolume '", get_name(), "': node is tilted, so its curve cannot be draped without changing its shape. Keep the node upright.");
+		tilt_warned = true;
 		return false;
 	}
+	tilt_warned = false;
 	const Transform3D inv = xf.affine_inverse();
 	const bool was = suppress_notify;
 	suppress_notify = true;
@@ -143,7 +183,8 @@ bool ScatterVolume::drape_on_terrain() {
 			all_ok = false;
 			continue;
 		}
-		c->set_point_position(i, inv.xform(Vector3(g.x, h + DRAPE_LIFT, g.z)));
+		const Vector3 local = inv.xform(Vector3(g.x, h + surface_offset, g.z));
+		if (!c->get_point_position(i).is_equal_approx(local)) c->set_point_position(i, local); // D1: no change, no signal
 	}
 	suppress_notify = was;
 	return all_ok;
@@ -238,6 +279,11 @@ AABB ScatterVolume::get_bounds() const {
 }
 
 void ScatterVolume::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_curve", "curve"), &ScatterVolume::set_curve);
+	ClassDB::bind_method(D_METHOD("get_curve"), &ScatterVolume::get_curve);
+	ClassDB::bind_method(D_METHOD("set_surface_offset", "metres"), &ScatterVolume::set_surface_offset);
+	ClassDB::bind_method(D_METHOD("get_surface_offset"), &ScatterVolume::get_surface_offset);
+	ClassDB::bind_method(D_METHOD("get_draped_outline", "spacing", "max_points"), &ScatterVolume::get_draped_outline, DEFVAL(1.f), DEFVAL(1500));
 	ClassDB::bind_method(D_METHOD("set_enabled", "enabled"), &ScatterVolume::set_enabled);
 	ClassDB::bind_method(D_METHOD("get_enabled"), &ScatterVolume::get_enabled);
 	ClassDB::bind_method(D_METHOD("set_negative", "negative"), &ScatterVolume::set_negative);
@@ -270,6 +316,8 @@ void ScatterVolume::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_scatter_node"), &ScatterVolume::get_scatter_node);
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "scatter_node", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "TerrainScatter"), "set_scatter_node", "get_scatter_node");
 	ADD_GROUP("Shape", "");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "curve", PROPERTY_HINT_RESOURCE_TYPE, "Curve3D"), "set_curve", "get_curve"); // same name as Path3D's, so older scenes load
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "surface_offset", PROPERTY_HINT_RANGE, "0,10,0.05,or_greater,suffix:m"), "set_surface_offset", "get_surface_offset");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "shape_radius", PROPERTY_HINT_RANGE, "0.5,500,0.5,or_greater,suffix:m"), "set_shape_radius", "get_shape_radius");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "reset_shape_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_reset_shape", "get_btn_reset_shape");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "drape_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_drape", "get_btn_drape");

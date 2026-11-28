@@ -47,10 +47,16 @@ private:
 		float vertex_spacing = 1.f;
 		float dirty_margin = 0.f;
 		float density_scale = 1.f; // B3: 1 = full density, < 1 while a low-density preview is running
+		// D7 shared meshes: scenes of other TerrainScatter nodes on this terrain that use some of this node's mesh ids.
+		// Their instances of those meshes are merged into every cell this node writes, so nodes never wipe each other.
+		std::vector<std::unique_ptr<VolumeScene>> partners;
+		std::set<int> shared_ids; // mesh ids this node shares with at least one other node
+		std::map<int, std::vector<uint64_t>> partner_nodes; // shared mesh id -> the other nodes using it
 	};
 	struct CellParts {
 		int cx = 0, cz = 0;
 		std::vector<sc::CellResult> parts; // one per VolumeScene
+		std::vector<sc::CellResult> partner_parts; // D7 shared meshes: one per Snapshot::partners scene
 	};
 	struct Batch {
 		std::shared_ptr<Snapshot> snap;
@@ -165,10 +171,14 @@ private:
 	// D7: stack of TerrainScatter nodes on one terrain (scene-tree order, top first)
 	String scatter_uid; // stable id: names the record file, survives renames; regenerated for duplicates
 	bool quiet_build = false; // set while an earlier node builds its layers for a later node: no warnings, no prints
-	std::set<int> upstream_warned_ids; // mesh ids already warned as owned by an earlier node
 	void ensure_uid();
 	// Mesh ids this node's profiles list, before removing the ones earlier nodes own.
 	std::vector<int> raw_owned_ids() const;
+	// D7 shared meshes: copies the scenes of the other nodes that use this snapshot's mesh ids into snap.partners.
+	void add_partner_scenes(Snapshot &r_snap);
+	// D7: TerrainScatter nodes on p_terrain (also works while this node is leaving the tree), without p_exclude.
+	static std::vector<TerrainScatter *> nodes_on_terrain(Object *p_terrain, const TerrainScatter *p_exclude);
+	std::set<uint64_t> partner_records_touched; // other nodes whose record this node updated (saved when the run ends)
 	// D7: adds the layers of earlier nodes that this scene's avoid rules point at ("<node>/<layer>"), as obstacle-only
 	// layers in front of the scene's own layers. Fills r_names with the qualified name -> scene layer indices.
 	void add_upstream_layers(const std::vector<Ref<ScatterLayer>> &p_layers, VolumeScene &r_vs, std::map<std::string, std::vector<int>> &r_names);
@@ -307,10 +317,10 @@ public:
 	// D7: the TerrainScatter nodes on this node's terrain, in stack order (scene-tree order, top first).
 	std::vector<TerrainScatter *> get_stack() const;
 	int get_stack_index() const; // 0-based, -1 if not in a stack (no terrain)
-	// D7: mesh ids this node owns: its layers' ids minus the ones an earlier node in the stack owns.
+	// Mesh ids this node writes: every id its layers use. D7: ids may be shared with other nodes (merged on write).
 	std::set<int> owned_mesh_ids() const;
-	// D7: the earlier node that owns p_mesh_id, or null when no earlier node uses it.
-	TerrainScatter *upstream_owner_of(int p_mesh_id) const;
+	// D7: the other nodes on this terrain whose layers use p_mesh_id (empty = not shared).
+	std::vector<TerrainScatter *> partners_using(int p_mesh_id) const;
 	// D7: names "<node>/<layer>" of the enabled layers of all earlier nodes (for the avoid dropdown).
 	PackedStringArray get_upstream_layer_names() const;
 	// D7: true when one of this node's avoid rules points at a layer of p_node.

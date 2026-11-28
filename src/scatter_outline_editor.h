@@ -19,18 +19,19 @@ class ScatterVolume;
 // B2: mouse-only editor for a ScatterVolume's outline, drawn over the 3D viewport. Not a Godot class: it is owned by
 // ScatterEditorPlugin, which forwards viewport input and drawing to it while a ScatterVolume is selected.
 //
-// Bindings (chosen so they never collide with Godot's own Path3D editor, which also edits the volume, see README):
+// Bindings (the volume is not a Path3D any more, D1, so this is the only editor acting on it):
 //   drag a point          move it; it follows the terrain surface under the mouse
 //   Shift+click           add a point on the nearest edge
 //   Alt+click a point     delete it (refused below 3 points)
 //   double-click a point  toggle smooth / sharp
+//   drag a tangent knob   bend the curve at the selected (smooth) point; both sides stay mirrored
 //   drag the centre       move the whole shape
 //   drag the radius knob  resize; Ctrl+wheel over the shape does the same in steps
 //   Esc / right-click     cancel the running drag
 // Every edit is one undo step (EditorUndoRedoManager).
 class ScatterOutlineEditor {
 public:
-	enum HitKind { HIT_NONE, HIT_POINT, HIT_CENTER, HIT_RADIUS };
+	enum HitKind { HIT_NONE, HIT_POINT, HIT_CENTER, HIT_RADIUS, HIT_TANGENT_IN, HIT_TANGENT_OUT };
 
 	explicit ScatterOutlineEditor(ScatterEditorPlugin *p_plugin) : plugin(p_plugin) {}
 
@@ -82,6 +83,8 @@ private:
 	HitKind pick(Camera3D *p_camera, const Vector2 &p_mouse, int &r_index) const;
 	bool mouse_inside_shape(Camera3D *p_camera, const Vector2 &p_mouse) const;
 	bool point_is_smooth(int p_index) const;
+	// D1: world position of the in / out tangent knob of point p_index, draped like the points. False for a sharp point.
+	bool tangent_world(int p_index, bool p_out, Vector3 &r_world) const;
 
 	// editing
 	void begin_drag(HitKind p_kind, int p_index, const Vector3 &p_hit);

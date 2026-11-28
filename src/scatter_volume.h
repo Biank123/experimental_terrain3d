@@ -1,11 +1,12 @@
 #pragma once
 
 #include <godot_cpp/classes/curve3d.hpp>
-#include <godot_cpp/classes/path3d.hpp>
+#include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/variant/aabb.hpp>
 #include <godot_cpp/variant/node_path.hpp>
 #include <godot_cpp/variant/packed_string_array.hpp>
 #include <godot_cpp/variant/packed_vector2_array.hpp>
+#include <godot_cpp/variant/packed_vector3_array.hpp>
 #include <godot_cpp/variant/string.hpp>
 
 #include "scatter_resources.h"
@@ -20,12 +21,17 @@ inline constexpr const char *volumes = "terrain3d_scatter_volumes";
 inline constexpr const char *nodes = "terrain3d_scatter_nodes";
 } // namespace sc_groups
 
-// A closed spline (edit it with Godot's Path3D gizmo) that limits where scattering happens.
+// A closed spline that limits where scattering happens, edited with the plugin's viewport editor (B2).
 // Child of a TerrainScatter node. Positive volumes scatter inside the shape; negative volumes cut holes.
-class ScatterVolume : public Path3D {
-	GDCLASS(ScatterVolume, Path3D);
+// D1: a plain Node3D with its own `curve` (it used to be a Path3D). Godot's Path3D editor drew a second, thin line that did
+// not follow the node and fought the plugin's editor; scenes saved before keep working because `curve` is unchanged.
+class ScatterVolume : public Node3D {
+	GDCLASS(ScatterVolume, Node3D);
 
 private:
+	Ref<Curve3D> curve;
+	float surface_offset = 0.5f; // D1: points and outline sit this far above the terrain
+	bool tilt_warned = false;
 	bool enabled = true;
 	bool negative = false;
 	float edge_falloff = 3.f;
@@ -44,9 +50,9 @@ protected:
 	void _notification(int p_what);
 
 public:
-	void set_enabled(bool v) { enabled = v; notify_changed(); }
+	void set_enabled(bool v) { enabled = v; update_gizmos(); notify_changed(); }
 	bool get_enabled() const { return enabled; }
-	void set_negative(bool v) { negative = v; notify_changed(); }
+	void set_negative(bool v) { negative = v; update_gizmos(); notify_changed(); }
 	bool get_negative() const { return negative; }
 	void set_edge_falloff(float v) { edge_falloff = v < 0.f ? 0.f : v; notify_changed(); }
 	float get_edge_falloff() const { return edge_falloff; }
@@ -54,6 +60,14 @@ public:
 	void set_scatter_node(const NodePath &p) { scatter_node = p; notify_changed(); update_configuration_warnings(); }
 	NodePath get_scatter_node() const { return scatter_node; }
 	Ref<ScatterProfile> get_profile() const { return profile; }
+	void set_curve(const Ref<Curve3D> &p_curve);
+	Ref<Curve3D> get_curve() const { return curve; }
+	void set_surface_offset(float v);
+	float get_surface_offset() const { return surface_offset; }
+	// D1: world height of the draped outline at (x, z): terrain height + surface_offset, or p_fallback when unknown.
+	float draped_height(float p_x, float p_z, float p_fallback) const;
+	// D1: the outline in world space, sampled about every p_spacing metres and draped on the terrain (closed, no repeat).
+	PackedVector3Array get_draped_outline(float p_spacing = 1.f, int p_max_points = 1500) const;
 	void set_shape_radius(float v) { shape_radius = v < 0.5f ? 0.5f : v; }
 	float get_shape_radius() const { return shape_radius; }
 	void set_btn_reset_shape(bool v) { if (v) reset_to_circle(shape_radius); }

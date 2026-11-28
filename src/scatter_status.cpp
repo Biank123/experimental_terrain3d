@@ -16,6 +16,7 @@
 #include "scatter_resources.h"
 #include "scatter_volume.h"
 #include "terrain_scatter.h"
+#include <godot_cpp/variant/transform3d.hpp>
 
 using namespace godot;
 
@@ -59,11 +60,33 @@ PackedStringArray scatter_collect_warnings(TerrainScatter *p_scatter) {
 
 // ------------------------------------------------------------------ gizmo
 bool ScatterGizmoPlugin::_has_gizmo(Node3D *p_node) const {
-	return Object::cast_to<TerrainScatter>(p_node) != nullptr;
+	return Object::cast_to<TerrainScatter>(p_node) != nullptr || Object::cast_to<ScatterVolume>(p_node) != nullptr;
 }
 
 void ScatterGizmoPlugin::_redraw(const Ref<EditorNode3DGizmo> &p_gizmo) {
 	p_gizmo->clear();
+	if (ScatterVolume *v = Object::cast_to<ScatterVolume>(p_gizmo->get_node_3d())) {
+		if (!volume_materials_ready) {
+			create_material("volume_scatter", Color(0.35f, 0.88f, 0.45f));
+			create_material("volume_hole", Color(0.95f, 0.33f, 0.28f));
+			create_material("volume_off", Color(0.62f, 0.62f, 0.62f));
+			volume_materials_ready = true;
+		}
+		const PackedVector3Array world = v->get_draped_outline(1.f, 1500);
+		if (world.size() < 3) return;
+		const Transform3D inv = v->get_global_transform().affine_inverse(); // gizmo lines are in the node's local space
+		PackedVector3Array lines;
+		lines.resize(world.size() * 2);
+		Vector3 *w = lines.ptrw();
+		for (int i = 0; i < world.size(); i++) {
+			w[i * 2] = inv.xform(world[i]);
+			w[i * 2 + 1] = inv.xform(world[(i + 1) % world.size()]);
+		}
+		const char *mat = !v->get_enabled() ? "volume_off" : (v->get_negative() ? "volume_hole" : "volume_scatter");
+		p_gizmo->add_lines(lines, get_material(mat, p_gizmo));
+		p_gizmo->add_collision_segments(lines); // click the outline to select the volume
+		return;
+	}
 	if (!material_ready) {
 		EditorInterface *ei = EditorInterface::get_singleton();
 		Ref<Theme> th = ei ? ei->get_editor_theme() : Ref<Theme>();

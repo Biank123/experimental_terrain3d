@@ -104,7 +104,7 @@ void ScatterEditorPlugin::_enter_tree() {
 	outline_toggle->set_text("Edit outline");
 	outline_toggle->set_toggle_mode(true);
 	outline_toggle->set_pressed_no_signal(true);
-	outline_toggle->set_tooltip_text("Edit the volume's outline in the viewport: drag points (they follow the terrain), Shift+click to add, Alt+click to delete, double-click for smooth/sharp, drag the centre to move, drag the diamond or Ctrl+wheel to resize. Turn off to use only Godot's Path3D tools.");
+	outline_toggle->set_tooltip_text("Edit the volume's outline in the viewport: drag points (they follow the terrain), Shift+click to add, Alt+click to delete, double-click for smooth/sharp, drag the yellow knobs of the selected point to bend the curve, drag the centre to move, drag the diamond or Ctrl+wheel to resize. Turn off to hide the editor (the thin outline stays)");
 	outline_toggle->connect("toggled", callable_mp(this, &ScatterEditorPlugin::on_outline_toggled));
 	outline_box->add_child(outline_toggle);
 	smooth_button = memnew(Button);

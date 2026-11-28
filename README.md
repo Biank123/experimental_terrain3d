@@ -26,7 +26,7 @@ Copy `project/addons/terrain3d_scatter` into your project's `addons/` (next to `
    unless you want runtime generation (`scatter_on_ready`).
 
 ## Volumes (limit where it scatters)
-Add `ScatterVolume` nodes as **children of the TerrainScatter node** (recommended). A volume placed anywhere else in the scene also works: it is used by the first TerrainScatter in the scene, and shows a warning icon telling you so. A volume with no TerrainScatter in the scene shows a warning icon and does nothing. It is a `Path3D`, so you edit the closed outline
+Add `ScatterVolume` nodes as **children of the TerrainScatter node** (recommended). A volume placed anywhere else in the scene also works: it is used by the first TerrainScatter in the scene, and shows a warning icon telling you so. A volume with no TerrainScatter in the scene shows a warning icon and does nothing. You edit the closed outline in the viewport (see B2 below)
 with Godot's normal curve gizmo (shape is always treated as closed, in world XZ).
 - No volumes: **nothing is scattered** (a warning is printed). To scatter the whole terrain on purpose, tick `whole_terrain_without_volumes` on the TerrainScatter node.
 - Positive volumes: scatter only inside the shape. Each can carry its own `profile`; empty = the node's profile.
@@ -55,7 +55,12 @@ Without the dropdown (a rule inside a layer that is not in any profile yet) `lay
 
 ## Several TerrainScatter nodes: the stack (D7)
 You can add several TerrainScatter nodes to one terrain, each with its own rules. They form a **stack**: they are applied in Scene-dock order (top first), and each one builds on the ones above it. Reorder them by dragging in the Scene dock.
-- **One mesh belongs to one node.** A mesh ID used by an earlier node is skipped by later nodes (a warning on the node and on the layer says so), so two nodes never overwrite each other's instances, and a later node never clears an earlier node's instances.
+- **Nodes can share meshes.** The same mesh ID can be used by several nodes (for example the same rock in "Rocks & trees" and in "Riverbank"). Terrain3D keeps one list of instances per mesh per 32 m cell, so whichever node writes a cell also adds the other nodes' instances of the shared meshes in that cell. It works them out from their settings, the same way volumes of one node are merged. Nobody overwrites anybody, and the result is the same whichever node updates last.
+  - Only shared meshes cost extra, and only in cells where another node places them.
+  - The scatter record (B6) of every node sharing a mesh keeps the merged count, so a cell another node wrote is not mistaken for hand-painting.
+  - **Clear all** leaves shared meshes alone (the log says which): clearing them would remove the other nodes' instances too, and they would be merged back on the next update. Take the mesh out of this node's layers to remove this node's part.
+  - **Deleting a node** wipes its unshared meshes; for shared ones, the other nodes redo the deleted node's cells without its part (they need `auto_update` on and must not be paused). Undo brings the node back and it scatters again.
+  - A node merges in the other nodes' *current* settings, also those of a paused node.
 - **Rules across nodes:** an avoid rule can point at a layer of an earlier node. The `layer_name` dropdown lists them as `<node>/<layer>` (for example `Rocks & trees/boulders`). The later node keeps clear of those instances exactly where the earlier node places them, inside that node's volumes. It does not read them back from the terrain: it rebuilds them from the earlier node's settings, so both nodes can work at the same time.
 - **Changes flow down the stack:** when an earlier node re-scatters some cells, later nodes whose rules point at it redo the same cells (plus one cell around them).
 - **Seeing the stack:** with more than one node on a terrain, the status shows `2/3 'Ground cover'`, and the TerrainScatter inspector lists the stack with a button to select each node and its **Paused** toggle.
@@ -98,7 +103,7 @@ Select a `TerrainScatter` (or a `ScatterVolume`, which controls the TerrainScatt
 - **Viewport overlay:** while a run is going, each 3D view shows a small panel at the top with the status, a progress bar and a clickable **Cancel**. It shows while the TerrainScatter or one of its volumes is selected.
 - **Icon:** every TerrainScatter has an icon in the 3D view (click it to select the node). It turns orange while a scatter runs and white when done.
 - **Warnings in the status line:** the toolbar shows `| N warnings` after the status; hover it for the list. The list combines the node's own warnings, its volumes' warnings (too few points, not a child...) and every layer's inline warnings (missing mesh, mesh ID that does not exist, ignored avoid rule, ...), each prefixed with where it comes from (`Layer 'Grass': ...`).
-`ScatterVolume` is still a `Path3D` (Godot's normal curve gizmo), so scenes saved with earlier builds keep working.
+`ScatterVolume` is no longer a `Path3D` (D1, see below); its `curve` property is unchanged, so scenes saved with earlier builds keep working.
 
 ## Editing the outline in the viewport (B2)
 Select a `ScatterVolume` and its outline is drawn on the terrain surface (sampled about every metre): thick and green for a scattering volume, red for a hole, grey when disabled, with a soft fill and a thin inner line where `edge_falloff` begins. Handles have a constant size on screen, so they stay easy to hit at any distance, and they sit on the terrain, so they are never hidden underground. A live estimate (`~8,400 instances · 8 points`) is shown under the shape.
@@ -116,7 +121,12 @@ Select a `ScatterVolume` and its outline is drawn on the terrain surface (sample
 
 Every edit is one undo step (Ctrl+Z). Off the terrain (over a hole, outside regions) points move on a flat plane at the volume's average height. **Edit outline** in the toolbar turns the editor off, for example to use only Godot's tools.
 
-Godot's own Path3D editor also edits the volume, because it is a `Path3D`, and both receive the same mouse events. The bindings above were chosen to avoid its bindings: Godot's **Ctrl+click** adds a point on a flat plane (not on the terrain), and Godot's **right-click** on a point deletes it without the 3-point limit. Both still work, but prefer the bindings above. Godot's tangent handles (the small dots beside a point) still bend the curve. Keep the Path3D toolbar on its Select tool; in its Create or Delete tool, Godot acts on plain clicks too. The **Delete** key is not used, because in Godot it deletes the selected node before the viewport sees the key.
+**Bending the curve:** select a smooth point (circle) and two yellow tangent knobs appear; drag one to bend the curve at that point, the other side mirrors it. The **Delete** key is not used, because in Godot it deletes the selected node before the viewport sees the key.
+
+**One outline, always on the terrain (D1).** `ScatterVolume` used to be a Godot `Path3D`, so Godot drew a second, thin curve with its own handles. That curve did not follow when you moved the parent node and only snapped back once you clicked a point. The volume is now a plain node with the same `curve` property, so Godot's Path3D editor leaves it alone and there is only the plugin's outline:
+- Selected: the thick green editor outline (as before). Not selected: a thin outline in the same colour, on exactly the same path; click it to select the volume.
+- Points and outline sit `surface_offset` (default 0.5 m) above the terrain, the same everywhere. They are re-draped automatically when you sculpt under the volume or move it (or its parent), so they are never buried and never left floating. Re-draping changes heights only, so it never re-scatters.
+- Old scenes load unchanged and their points are lifted to `surface_offset` once when opened.
 
 The estimate is area times the summed density of the enabled layers, so filters, noise, falloff and overlap rules make the real number lower.
 
@@ -187,4 +197,4 @@ Notes: it never writes anything into the scene or terrain. It rebuilds by itself
 
 ## Shape
 A new volume starts as a smooth closed circle (10 m) with its points placed on the terrain surface. Set `shape_radius` and tick `reset_shape_now` to rebuild it (also draped). Edit it in the viewport (see "Editing the outline in the viewport (B2)" above); Godot's tangent handles still bend the curve.
-Tick `drape_now` to put all current points back on the terrain surface (keeps X/Z, adds 0.15 m lift), for example after sculpting or for volumes made before this feature. It does not follow the terrain by itself, and it does not re-scatter, because the outline in X/Z does not change. The node must stay upright (no tilt) for draping; the node's own height does not matter for scattering.
+Points follow the terrain by themselves (D1): they are re-draped `surface_offset` above it when you sculpt under the volume or move it. `drape_now` does the same on demand. Draping does not re-scatter, because the outline in X/Z does not change. The node must stay upright (no tilt) for draping; the node's own height does not matter for scattering.

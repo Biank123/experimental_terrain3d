@@ -23,7 +23,6 @@
 
 using namespace godot;
 
-static constexpr float LIFT = 0.15f; // same lift as ScatterVolume::drape_on_terrain, so points never sink into the ground
 static constexpr float PICK_PX = 12.f; // handle pick radius in screen pixels
 static constexpr float HANDLE_PX = 7.f; // drawn handle radius (constant on screen, so it "scales with camera distance")
 static constexpr float WHEEL_STEP = 1.08f;
@@ -100,9 +99,20 @@ void ScatterOutlineEditor::tick(double p_delta) {
 // ------------------------------------------------------------------ geometry
 float ScatterOutlineEditor::draped_y(float p_x, float p_z, float p_fallback) const {
 	ScatterVolume *v = get_volume();
-	TerrainScatter *ts = v ? v->get_scatter() : nullptr;
-	const float h = ts ? ts->get_terrain_height(Vector3(p_x, 0.f, p_z)) : NAN;
-	return std::isfinite(h) ? h + LIFT : p_fallback;
+	return v ? v->draped_height(p_x, p_z, p_fallback) : p_fallback; // D1: the volume's surface_offset, same as its points
+}
+
+bool ScatterOutlineEditor::tangent_world(int p_index, bool p_out, Vector3 &r_world) const {
+	ScatterVolume *v = get_volume();
+	Ref<Curve3D> c = v ? v->get_curve() : Ref<Curve3D>();
+	if (c.is_null() || p_index < 0 || p_index >= c->get_point_count()) return false;
+	const Transform3D xf = v->get_global_transform();
+	const Vector3 t = xf.basis.xform(p_out ? c->get_point_out(p_index) : c->get_point_in(p_index));
+	if (t.length_squared() < 1e-8f) return false;
+	const Vector3 p = xf.xform(c->get_point_position(p_index));
+	r_world = Vector3(p.x + t.x, 0.f, p.z + t.z);
+	r_world.y = draped_y(r_world.x, r_world.z, p.y); // never under the terrain either
+	return true;
 }
 
 // Where the mouse ray meets the terrain. Off the terrain (or without one) it meets the horizontal plane at the
@@ -190,6 +200,15 @@ ScatterOutlineEditor::HitKind ScatterOutlineEditor::pick(Camera3D *p_camera, con
 		}
 	}
 	if (r_index >= 0) return HIT_POINT;
+	// D1: tangent knobs of the selected point
+	for (int side = 0; side < 2 && selected >= 0; side++) {
+		Vector3 tw;
+		Vector2 ts;
+		if (tangent_world(selected, side == 1, tw) && to_screen(p_camera, tw, ts) && ts.distance_to(p_mouse) < PICK_PX) {
+			r_index = selected;
+			return side == 1 ? HIT_TANGENT_OUT : HIT_TANGENT_IN;
+		}
+	}
 	if (c->get_point_count() < 3) return HIT_NONE;
 	Vector2 s;
 	if (to_screen(p_camera, centre_world(), s) && s.distance_to(p_mouse) < PICK_PX) return HIT_CENTER;
@@ -279,9 +298,20 @@ void ScatterOutlineEditor::update_drag(const Vector3 &p_hit) {
 			w.z = drag_centre.y + (w.z - drag_centre.y) * f;
 			hi *= f;
 			ho *= f;
+		} else if ((drag_kind == HIT_TANGENT_IN || drag_kind == HIT_TANGENT_OUT) && i == drag_index) {
+			// D1: the knob follows the mouse in X/Z; the other side mirrors it so the curve stays smooth
+			Vector3 local = inv.basis.xform(Vector3(p_hit.x - w.x, 0.f, p_hit.z - w.z));
+			local.y = 0.f;
+			if (drag_kind == HIT_TANGENT_OUT) {
+				ho = local;
+				hi = -local;
+			} else {
+				hi = local;
+				ho = -local;
+			}
 		}
-		const bool moved = drag_kind != HIT_POINT || i == drag_index;
-		if (moved) w.y = draped_y(w.x, w.z, drag_kind == HIT_POINT ? p_hit.y + LIFT : drag_start_world[i].y);
+		const bool moved = (drag_kind == HIT_POINT && i == drag_index) || drag_kind == HIT_CENTER || drag_kind == HIT_RADIUS;
+		if (moved) w.y = draped_y(w.x, w.z, drag_kind == HIT_POINT ? p_hit.y + v->get_surface_offset() : drag_start_world[i].y);
 		pos.set(i, inv.xform(w));
 		in.set(i, hi);
 		out.set(i, ho);
@@ -304,7 +334,7 @@ void ScatterOutlineEditor::end_drag(bool p_commit) {
 		redraw();
 		return;
 	}
-	static const char *names[] = { "", "Move scatter volume point", "Move scatter volume", "Resize scatter volume" };
+	static const char *names[] = { "", "Move scatter volume point", "Move scatter volume", "Resize scatter volume", "Bend scatter volume curve", "Bend scatter volume curve" };
 	commit(names[drag_kind], drag_before, v->get_curve_data());
 	redraw();
 }
@@ -333,7 +363,7 @@ void ScatterOutlineEditor::insert_point(const Vector3 &p_hit) {
 		}
 		insert_at = sc::nearest_segment(segs, sc::P2(p_hit.x, p_hit.z)) + 1;
 	}
-	const Vector3 w(p_hit.x, draped_y(p_hit.x, p_hit.z, p_hit.y + LIFT), p_hit.z);
+	const Vector3 w(p_hit.x, draped_y(p_hit.x, p_hit.z, p_hit.y + v->get_surface_offset()), p_hit.z);
 	const Vector3 local = inv.xform(w);
 	Vector3 tin, tout;
 	if (n >= 2) {
@@ -528,8 +558,7 @@ int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent
 	}
 
 	if (button != MOUSE_BUTTON_LEFT || !mb->is_pressed()) return PASS;
-	// Ctrl+click is Godot's Path3D "add point" (on a flat plane); leave it alone so both editors never act on one click.
-	if (mb->is_command_or_control_pressed()) return PASS;
+	if (mb->is_command_or_control_pressed()) return PASS; // Ctrl+click stays a normal viewport click (Ctrl+wheel resizes)
 
 	int idx = -1;
 	const HitKind k = pick(p_camera, mp, idx);
@@ -550,7 +579,7 @@ int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent
 		toggle_smooth(idx);
 		return STOP;
 	}
-	if (k == HIT_NONE) return PASS; // normal viewport click (selection, Path3D tangent handles, ...)
+	if (k == HIT_NONE) return PASS; // normal viewport click (selection, ...)
 	Vector3 hit;
 	if (!ray_hit(p_camera, mp, hit)) return PASS;
 	if (k == HIT_POINT) selected = idx;
@@ -637,6 +666,29 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 		}
 	}
 
+	// D1: tangent knobs of the selected smooth point (drag to bend); drawn under the point handles
+	if (selected >= 0 && selected < c->get_point_count()) {
+		Vector2 ps;
+		if (to_screen(p_camera, xf.xform(c->get_point_position(selected)), ps)) {
+			for (int side = 0; side < 2; side++) {
+				Vector3 tw;
+				Vector2 ts;
+				if (!tangent_world(selected, side == 1, tw) || !to_screen(p_camera, tw, ts)) continue;
+				const HitKind kind = side == 1 ? HIT_TANGENT_OUT : HIT_TANGENT_IN;
+				const bool hot = hover_kind == kind || (dragging && drag_kind == kind);
+				p_overlay->draw_line(ps, ts, Color(0, 0, 0, 0.6f), 3.5f, true);
+				p_overlay->draw_line(ps, ts, Color(1.f, 0.85f, 0.2f, 0.9f), 1.5f, true);
+				const float r = hot ? 7.f : 5.f;
+				PackedVector2Array d;
+				d.push_back(ts + Vector2(0, -r));
+				d.push_back(ts + Vector2(r, 0));
+				d.push_back(ts + Vector2(0, r));
+				d.push_back(ts + Vector2(-r, 0));
+				p_overlay->draw_colored_polygon(d, hot ? Color(1, 1, 1) : Color(1.f, 0.85f, 0.2f));
+			}
+		}
+	}
+
 	// point handles: circle = smooth, square = sharp
 	for (int i = 0; i < c->get_point_count(); i++) {
 		Vector2 s;
@@ -698,7 +750,7 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 	// help line (and the last refusal message) in the bottom-left corner
 	const Vector2 size = p_overlay->get_size();
 	const float line = (float)fsize + 6.f;
-	text(Vector2(12.f, size.y - 12.f), "Drag: move point / centre / radius knob   Shift+click: add point   Alt+click: delete point   Double-click: smooth/sharp   Ctrl+wheel: resize",
+	text(Vector2(12.f, size.y - 12.f), "Drag: move point / centre / radius knob / tangent knob   Shift+click: add point   Alt+click: delete point   Double-click: smooth/sharp   Ctrl+wheel: resize",
 			HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(1, 1, 1, 0.85f));
 	if (!message.is_empty()) text(Vector2(12.f, size.y - 12.f - line), message, HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(1.f, 0.7f, 0.35f));
 }
