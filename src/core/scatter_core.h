@@ -13,6 +13,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "variant_import.h"
+
 namespace sc {
 
 // ---------------------------------------------------------------- hashing / rng
@@ -266,6 +268,7 @@ struct AttractRule {
 struct LayerParams {
 	std::string name;
 	std::vector<int> mesh_ids; // owned Terrain3D mesh asset ids (variants)
+	std::vector<float> mesh_weights; // D8: relative weight per mesh_ids entry (empty = all equal)
 	uint64_t seed = 0;
 
 	float density = 0.05f; // candidates per m^2 (one per jittered grid cell)
@@ -763,7 +766,7 @@ private:
 		in.r = L.footprint * s;
 		in.rank = c.rank;
 		in.color = 1.f - L.color_variation * u01(c.h, 9);
-		in.mesh_slot = L.mesh_ids.empty() ? 0 : (int)(u01(c.h, 10) * L.mesh_ids.size()) % (int)L.mesh_ids.size();
+		in.mesh_slot = L.mesh_ids.empty() ? 0 : pick_weighted(L.mesh_weights, (int)L.mesh_ids.size(), u01(c.h, 10)); // D8 weights
 		in.gx = c.x;
 		in.gz = c.z;
 		return in;

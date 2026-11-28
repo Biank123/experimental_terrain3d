@@ -889,11 +889,14 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 
 	std::map<std::string, int> name_to_index;
 	std::vector<std::vector<int>> own_mesh_ids; // per kept layer
+	std::vector<std::vector<float>> own_mesh_weights; // D8: per kept layer, empty = equal
 	std::vector<Entry> kept;
 	std::vector<float> kept_mesh_radius; // B5a: per kept layer, footprint taken from its meshes (-1 = not used / unknown)
 	for (const Entry &e : entries) {
 		const ScatterLayer &L = *e.layer.ptr();
 		std::vector<int> ids;
+		std::vector<float> weights; // D8: kept in step with ids (a skipped id drops its weight too)
+		const PackedFloat32Array vw = L.variant_weights;
 		float mesh_radius = -1.f;
 		PackedInt32Array pid = L.mesh_ids;
 		for (int k = 0; k < pid.size(); k++) {
@@ -913,6 +916,7 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 				continue;
 			}
 			ids.push_back(id);
+			if (!vw.is_empty()) weights.push_back(k < vw.size() ? vw[k] : 1.f);
 			if (std::find(snap.mesh_ids.begin(), snap.mesh_ids.end(), id) == snap.mesh_ids.end()) {
 				snap.mesh_ids.push_back(id);
 				snap.mesh_height_offset.push_back(offset);
@@ -929,6 +933,7 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		kept.push_back(e);
 		kept_mesh_radius.push_back(L.footprint_from_mesh && mesh_radius > 0.f ? mesh_radius : -1.f);
 		own_mesh_ids.push_back(ids);
+		own_mesh_weights.push_back(weights);
 	}
 
 	// D7: layers of earlier nodes that rules point at ("<node>/<layer>") come first, as obstacle-only layers, so this
@@ -948,6 +953,7 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		sc::LayerParams p;
 		p.name = std::string(L.layer_name.utf8().get_data());
 		p.mesh_ids = own_mesh_ids[i];
+		p.mesh_weights = own_mesh_weights[i];
 		p.seed = sc::splitmix64((uint64_t)gseed * 0x9E3779B97F4A7C15ull ^ ((uint64_t)L.seed << 7) ^ ((uint64_t)L.layer_name.hash() << 21));
 		p.density = L.density * snap.density_scale; // B3: preview runs use a fraction of the density
 		p.min_spacing = L.min_spacing;

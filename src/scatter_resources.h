@@ -6,6 +6,7 @@
 #include <godot_cpp/classes/packed_scene.hpp>
 #include <godot_cpp/classes/resource.hpp>
 #include <godot_cpp/variant/array.hpp>
+#include <godot_cpp/variant/packed_float32_array.hpp>
 #include <godot_cpp/variant/packed_int32_array.hpp>
 #include <godot_cpp/variant/packed_string_array.hpp>
 #include <godot_cpp/variant/string.hpp>
@@ -158,6 +159,13 @@ public:
 	// Terrain3D mesh asset IDs this layer owns. Several IDs = random variants.
 	// A mesh ID used by a scatter layer is owned by the scatter: its cells are rewritten on every scatter.
 	SC_PROP(PackedInt32Array, mesh_ids, PackedInt32Array())
+	// D8: a scene whose root's direct children are the variants (rocks laid out side by side). "Import variants" in the
+	// inspector turns each child into its own Terrain3D mesh asset and puts their ids into mesh_ids.
+	Ref<PackedScene> variant_source;
+	void set_variant_source(const Ref<PackedScene> &v) { variant_source = v; } // only the import button acts on it
+	Ref<PackedScene> get_variant_source() const { return variant_source; }
+	// D8: how often each mesh_ids entry is picked, one number per entry (same order). Empty = all equal, missing = 1.
+	SC_PROP(PackedFloat32Array, variant_weights, PackedFloat32Array())
 	SC_PROP(int, seed, 0)
 
 	// Placement

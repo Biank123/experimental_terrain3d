@@ -9,6 +9,7 @@
 #include "scatter_collider.h"
 #include "scatter_editor_plugin.h"
 #include "scatter_inspector.h"
+#include "scatter_variants.h"
 #include "scatter_status.h"
 #include "scatter_resources.h"
 #include "scatter_volume.h"
@@ -21,6 +22,7 @@ void initialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
 		// Phase 0: editor-only classes. This level is only reached inside the editor, never in a game or export.
 		GDREGISTER_INTERNAL_CLASS(ScatterInlineWarning); // B5b inspector
 		GDREGISTER_INTERNAL_CLASS(ScatterAssetPicker);
+		GDREGISTER_INTERNAL_CLASS(ScatterVariantImport);
 		GDREGISTER_INTERNAL_CLASS(ScatterLayerRow); // B5c layer list
 		GDREGISTER_INTERNAL_CLASS(ScatterLayerList);
 		GDREGISTER_INTERNAL_CLASS(ScatterInspectorPlugin);

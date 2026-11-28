@@ -25,6 +25,14 @@
 			Terrain3D mesh asset slot numbers to place. Several = random variants. These meshes are owned by this layer: their cells are rewritten on every scatter, so do not hand-paint them. IDs that do not exist in the Terrain3D assets are skipped with a warning.
 			In the inspector this is a grid of the terrain's meshes (with thumbnails once Terrain3D has made them): click to add or remove a mesh. You can also type the IDs in the text field under the grid.
 		</member>
+		<member name="variant_source" type="PackedScene" setter="set_variant_source" getter="get_variant_source">
+			A scene that holds several variants side by side, one per direct child of its root (for example five rocks in one [code].glb[/code]). Press [b]Import variants[/b] under this field to turn each child into its own Terrain3D mesh asset and add their IDs to [member mesh_ids]. Setting the field alone changes nothing.
+			Rules: children whose name starts with [code]_[/code] are skipped (helpers, a ground plane). Every mesh inside a child is merged into that variant, with the child's rotation and scale kept and its position dropped, because Terrain3D itself would ignore node transforms and treat extra meshes as LODs. Meshes named [code]...LOD0[/code] to [code]...LOD3[/code] inside a child become that variant's LOD levels. Collision shapes inside a child are copied too, so [ScatterCollisionShape] "From scene" works per variant.
+			The variants are saved as [code]&lt;source folder&gt;/&lt;source name&gt;_variants/&lt;child&gt;.scn[/code]. Importing again after editing the source updates them in place (same mesh IDs), adds new children, and asks before removing variants whose child is gone (removing clears their instances). Not undoable with Ctrl+Z.
+		</member>
+		<member name="variant_weights" type="PackedFloat32Array" setter="set_variant_weights" getter="get_variant_weights" default="PackedFloat32Array()">
+			How often each entry of [member mesh_ids] is picked, in the same order: [code][3, 1, 1][/code] makes the first mesh three times as common as each of the others, 0 never picks it. Empty = all equal. Missing entries count as 1. Changing weights only swaps which mesh an instance shows; positions stay the same.
+		</member>
 		<member name="seed" type="int" setter="set_seed" getter="get_seed" default="0">
 			Changes just this layer's random arrangement.
 		</member>

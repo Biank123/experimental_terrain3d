@@ -1,4 +1,5 @@
 #include "scatter_inspector.h"
+#include "scatter_variants.h"
 
 #include <algorithm>
 #include <set>
@@ -143,6 +144,13 @@ std::vector<ScatterWarning> scatter_layer_warnings(const ScatterLayer *p_layer, 
 			w.push_back({ "mesh_ids", String(missing.size() > 1 ? "Meshes " : "Mesh ") + id_list(missing) + (missing.size() > 1 ? " do" : " does") +
 					" not exist in Terrain3D's assets" + (count >= 0 ? String(" (it has ") + String::num_int64(count) + " mesh" + (count == 1 ? "" : "es") + ")" : String()) + "." });
 		}
+	}
+
+	// D8: weights per mesh
+	const PackedFloat32Array vw = p_layer->get_variant_weights();
+	if (!vw.is_empty() && vw.size() != ids.size()) {
+		w.push_back({ "variant_weights", String("variant_weights has ") + String::num_int64(vw.size()) + " entr" + (vw.size() == 1 ? "y" : "ies") + " for " + String::num_int64(ids.size()) +
+				" mesh" + (ids.size() == 1 ? "" : "es") + ". They pair up in order; missing weights count as 1, extra ones are ignored." });
 	}
 
 	// ranges
@@ -469,7 +477,12 @@ bool ScatterInspectorPlugin::_parse_property(Object *p_object, Variant::Type p_t
 		return true;
 	}
 	if (!Object::cast_to<ScatterLayer>(p_object)) return false;
-	static const char *warned[] = { "mesh_ids", "scale_max", "slope_max_degrees", "height_max", "allowed_textures", "forbidden_textures", "noise_threshold", "avoid", "attract", "ignore_soft_rules", "height_curve_to" };
+	static const char *warned[] = { "mesh_ids", "scale_max", "slope_max_degrees", "height_max", "allowed_textures", "forbidden_textures", "noise_threshold", "avoid", "attract", "ignore_soft_rules", "height_curve_to", "variant_weights" };
+	if (p_name == "variant_weights") { // D8: the import button sits between variant_source and the weights
+		ScatterVariantImport *imp = memnew(ScatterVariantImport);
+		imp->setup(Object::cast_to<ScatterLayer>(p_object));
+		add_custom_control(imp);
+	}
 	for (const char *k : warned) {
 		if (p_name == k) {
 			ScatterInlineWarning *w = memnew(ScatterInlineWarning);

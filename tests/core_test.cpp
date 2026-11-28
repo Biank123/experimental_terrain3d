@@ -722,6 +722,39 @@ int main() {
 		}
 	}
 
+	// D8: variants from one scene
+	{
+		CHECK(variant_is_helper("_ground") && !variant_is_helper("Pine") && !variant_is_helper(""), "D8: '_' children are helpers");
+		CHECK(variant_lod_index("Pine_LOD0") == 0 && variant_lod_index("PineLOD3") == 3 && variant_lod_index("Pine") == -1 && variant_lod_index("LODx") == -1 && variant_lod_index("Pine_LOD") == -1,
+				"D8: LOD suffix like Terrain3D's *LOD# (digit only)");
+		const std::vector<std::string> f = variant_file_names({ "Rock A", "Rock_A", "a/b:c", "..." });
+		CHECK(f[0] == "Rock_A" && f[1] == "Rock_A_2" && f[2] == "a_b_c" && f[3] == "variant", "D8: safe, unique variant file names");
+		const VariantSyncPlan p = plan_variant_sync({ "Pine", "Oak", "Birch" }, { { "Pine", 7 }, { "Fir", 9 }, { "Oak", 3 }, { "Elm", 4 } });
+		CHECK(p.update.size() == 2 && p.update[0].first == "Pine" && p.update[0].second == 7 && p.update[1].second == 3, "D8 sync: variants matched by name keep their mesh id");
+		CHECK(p.add.size() == 1 && p.add[0] == "Birch", "D8 sync: new children become new variants");
+		CHECK(p.missing.size() == 2 && p.missing[0] == 4 && p.missing[1] == 9, "D8 sync: removed children are reported (not removed yet)");
+		bool uni = true;
+		for (int k = 0; k < 1000; k++) {
+			const float u = (float)k / 1000.f;
+			if (pick_weighted({}, 3, u) != (int)(u * 3) % 3) uni = false;
+		}
+		CHECK(uni, "D8: no weights = the old uniform pick (instances do not change)");
+		int hist[3] = { 0, 0, 0 };
+		for (int k = 0; k < 10000; k++) hist[pick_weighted({ 1.f, 0.f, 3.f }, 3, (k + 0.5f) / 10000.f)]++;
+		CHECK(hist[1] == 0 && std::abs(hist[0] - 2500) < 10 && std::abs(hist[2] - 7500) < 10, "D8: weights 1/0/3 give 25 % / 0 % / 75 %");
+		CHECK(pick_weighted({ 2.f }, 3, 0.99f) == 2 && pick_weighted({ 0.f, 0.f }, 2, 0.7f) == 1, "D8: missing weights count as 1, all zero = uniform");
+		// in the generator
+		LayerParams v; v.name = "v"; v.seed = 301; v.density = 0.5f; v.footprint = 0.1f; v.mesh_ids = { 10, 11 };
+		LayerParams vw = v; vw.mesh_weights = { 0.f, 1.f };
+		Scene s1; s1.terrain = &tv; s1.layers = { v };
+		Scene s2; s2.terrain = &tv; s2.layers = { vw };
+		CellGenerator g1(s1), g2(s2);
+		CellResult r1 = g1.generate(2, 2), r2 = g2.generate(2, 2);
+		bool only11 = !r2.per_layer[0].empty() && r1.per_layer[0].size() == r2.per_layer[0].size();
+		for (auto &in : r2.per_layer[0]) if (in.mesh_slot != 1) only11 = false;
+		CHECK(only11, "D8: weight 0 removes a variant, positions stay the same");
+	}
+
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
 	return fails;
 }

@@ -220,6 +220,10 @@ void ScatterLayer::_bind_methods() {
 	SC_BIND(ScatterLayer, layer_name, Variant::STRING)
 	SC_BIND(ScatterLayer, priority, Variant::INT)
 	SC_BIND(ScatterLayer, mesh_ids, Variant::PACKED_INT32_ARRAY)
+	ClassDB::bind_method(D_METHOD("set_variant_source", "scene"), &ScatterLayer::set_variant_source);
+	ClassDB::bind_method(D_METHOD("get_variant_source"), &ScatterLayer::get_variant_source);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "variant_source", PROPERTY_HINT_RESOURCE_TYPE, "PackedScene"), "set_variant_source", "get_variant_source");
+	SC_BIND(ScatterLayer, variant_weights, Variant::PACKED_FLOAT32_ARRAY)
 	SC_BIND(ScatterLayer, seed, Variant::INT)
 
 	ADD_GROUP("Placement", "");

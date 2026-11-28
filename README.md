@@ -53,6 +53,16 @@ The rules only see what the scatter places in the same profile; objects you pain
 
 Without the dropdown (a rule inside a layer that is not in any profile yet) `layer_name` is a plain text box.
 
+## Variants from one scene (D8)
+Example: five rocks modelled side by side in `rocks.glb`.
+1. On the layer, set **`variant_source`** to that scene and press **Import variants** right under it.
+2. Every direct child of the scene's root that holds a mesh becomes one Terrain3D mesh asset, saved as `rocks_variants/<child>.scn` next to the source, with a thumbnail. Their IDs are added to `mesh_ids` (other IDs you had stay in front).
+3. Children named `_something` are skipped. All meshes inside a child are merged into one variant (rotation and scale kept, the side-by-side position dropped). Meshes named `..._LOD0` to `..._LOD3` inside a child become that variant's LODs. Collision shapes inside a child are copied too, so collision **From scene** (C1) works per variant.
+4. After editing the source, press **Import variants** again: variants are rebuilt in place (same IDs, so nothing moves), new children are added, and for children you deleted you get a dialog: **Remove them** (clears that Terrain3D mesh asset and all its instances) or **Keep them**.
+5. **`variant_weights`**: one number per `mesh_ids` entry, for example `[3, 1, 1]` makes the first variant three times as common. Empty = equal. Changing weights never moves instances, it only swaps which mesh they show.
+
+Why baking: Terrain3D only reads the Mesh of each MeshInstance3D (node transforms are ignored) and treats several meshes in one scene as LOD levels, so a raw child scene would lose its rotation and scale, and a two-mesh tree would turn into LOD0 + LOD1. The import is not undoable with Ctrl+Z; the variant files are plain scenes you can inspect or delete.
+
 ## Soft avoid (D2)
 Example: grass gets smaller and sparser toward a rock instead of stopping at a hard line.
 1. Set up a normal avoid rule on the grass layer that points at the rock layer (see above).
