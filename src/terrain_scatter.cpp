@@ -500,6 +500,7 @@ void TerrainScatter::leave_preview() {
 	change_streak = 0;
 	if (preview_cells.empty()) return;
 	begin_run_if_idle(pending.empty() && !batch, run_start_usec, run_instances);
+	restarted_cells += drop_stale_batch_cells(preview_cells); // A1.5: a running preview batch is redone at full density anyway
 	for (const auto &c : preview_cells) queue_cell(c.first, c.second);
 	if (debug_log) UtilityFunctions::print("TerrainScatter: settled, re-scattering ", (int64_t)preview_cells.size(), " preview cell(s) at full density.");
 	preview_cells.clear();
@@ -993,6 +994,7 @@ void TerrainScatter::scatter_all_impl(bool p_confirmed) {
 	// 4. go
 	begin_recording("Scatter all");
 	begin_run_if_idle(pending.empty() && !batch, run_start_usec, run_instances);
+	restarted_cells += drop_stale_batch_cells(want); // A1.5: Scatter all redoes them with the current settings
 	for (const auto &c : want) queue_cell(c.first, c.second);
 	for (ScatterVolume *v : all_volumes) v->set_baked_bounds(v->get_bounds());
 	UtilityFunctions::print("TerrainScatter: queued ", (int64_t)pending.size(), " cells", leftover_cells > 0 ? (String(" (") + String::num_int64(leftover_cells) + " of them clear leftovers of removed volumes)") : String(), ".");
@@ -1225,11 +1227,29 @@ void TerrainScatter::run_job(int p_index) {
 	CellParts &out = b->results[p_index];
 	out.cx = b->cells[p_index].x;
 	out.cz = b->cells[p_index].y;
+	if (b->stale && b->stale[p_index].load(std::memory_order_relaxed)) return; // A1.5: a newer change will redo this cell
 	out.parts.resize(b->snap->volumes.size());
 	for (size_t v = 0; v < b->snap->volumes.size(); v++) {
 		sc::CellGenerator gen(b->snap->volumes[v]->scene);
 		out.parts[v] = gen.generate(out.cx, out.cz);
 	}
+}
+
+// A1.5: cancel-and-restart. Every batch takes a fresh snapshot of the settings, so queued cells always use the latest
+// values; only the batch that is running when a change arrives holds old ones. Its unwritten cells that the change queues
+// again are dropped here (workers skip them if not started, the main thread never writes them). Cells outside the change
+// keep their results, they are still valid. A cell that is being generated right now finishes; its result is discarded.
+int64_t TerrainScatter::drop_stale_batch_cells(const std::set<std::pair<int, int>> &p_cells) {
+	if (!batch || !batch->stale || p_cells.empty()) return 0;
+	int64_t n = 0;
+	for (size_t i = batch->applied; i < batch->cells.size(); i++) {
+		if (batch->stale[i].load(std::memory_order_relaxed)) continue;
+		if (p_cells.count({ batch->cells[i].x, batch->cells[i].y })) {
+			batch->stale[i].store(true, std::memory_order_relaxed);
+			n++;
+		}
+	}
+	return n;
 }
 
 void TerrainScatter::start_next_batch() {
@@ -1262,6 +1282,8 @@ void TerrainScatter::start_next_batch() {
 		b->cells.push_back(c);
 	}
 	b->results.resize(b->cells.size());
+	b->stale.reset(new std::atomic<bool>[b->cells.size()]);
+	for (size_t i = 0; i < b->cells.size(); i++) b->stale[i].store(false, std::memory_order_relaxed);
 	batch = std::move(b);
 	batch->group_id = WorkerThreadPool::get_singleton()->add_group_task(callable_mp(this, &TerrainScatter::run_job), (int)batch->cells.size(), -1, false, "TerrainScatter");
 }
@@ -1363,6 +1385,8 @@ void TerrainScatter::finish_run() {
 	if (dirty.empty() && pending.empty()) extra_clear_ids.clear();
 	reset_progress();
 	last_skipped_foreign_cells = skipped_foreign_cells;
+	last_restarted_cells = restarted_cells;
+	restarted_cells = 0;
 	if (skipped_foreign_cells > 0) {
 		UtilityFunctions::push_warning(String("TerrainScatter: left ") + String::num_int64(skipped_foreign_cells) + " cell(s) alone because they hold instances of an owned mesh id that this scatter did not write (hand-painted?). Use Scatter all to review and overwrite them.");
 	}
@@ -1387,6 +1411,9 @@ void TerrainScatter::_process(double p_delta) {
 		dirty_timer -= (float)p_delta;
 		if (dirty_timer <= 0.f) {
 			const bool dragging = preview_while_dragging && change_streak >= DRAG_MIN_STREAK && (now_usec - last_change_usec) < DRAG_WINDOW_USEC;
+			const int64_t dropped = drop_stale_batch_cells(dirty); // A1.5: don't finish work the change makes stale
+			restarted_cells += dropped;
+			if (dropped > 0 && debug_log) UtilityFunctions::print("TerrainScatter: settings changed mid-run, ", dropped, " cell(s) of the running batch restarted with the new values.");
 			begin_run_if_idle(pending.empty() && !batch, run_start_usec, run_instances);
 			if (dragging) enter_preview();
 			for (const auto &c : dirty) {
@@ -1427,6 +1454,12 @@ void TerrainScatter::_process(double p_delta) {
 			const uint64_t budget = (uint64_t)(apply_budget_ms * 1000.f);
 			const uint64_t t0 = Time::get_singleton()->get_ticks_usec();
 			while (batch->applied < batch->cells.size()) {
+				if (batch->stale && batch->stale[batch->applied].load(std::memory_order_relaxed)) { // A1.5: requeued, skip
+					batch->results[batch->applied] = CellParts();
+					batch->applied++;
+					run_done_cells++; // its requeued copy was added to the total, so progress stays consistent
+					continue;
+				}
 				apply_cell(batch->results[batch->applied], *batch->snap, data);
 				batch->results[batch->applied] = CellParts(); // free memory early
 				batch->applied++;
@@ -1465,6 +1498,7 @@ void TerrainScatter::cancel_run() {
 	reset_progress();
 	last_skipped_foreign_cells = skipped_foreign_cells;
 	skipped_foreign_cells = 0;
+	restarted_cells = 0;
 	end_run_cleanup(" (cancelled)"); // B6: what was written before the cancel becomes one undo step
 	if (debug_log) UtilityFunctions::print("TerrainScatter: cancelled.");
 	if (was_busy) emit_signal("scatter_cancelled");
@@ -1701,6 +1735,7 @@ void TerrainScatter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("scatter_all"), &TerrainScatter::scatter_all);
 	ClassDB::bind_method(D_METHOD("scatter_all_overwriting"), &TerrainScatter::scatter_all_overwriting);
 	ClassDB::bind_method(D_METHOD("get_last_skipped_foreign_cells"), &TerrainScatter::get_last_skipped_foreign_cells);
+	ClassDB::bind_method(D_METHOD("get_last_restarted_cells"), &TerrainScatter::get_last_restarted_cells);
 	ClassDB::bind_method(D_METHOD("_apply_undo_snapshot", "id", "use_after"), &TerrainScatter::_apply_undo_snapshot);
 	ClassDB::bind_method(D_METHOD("set_undo_memory_mb", "megabytes"), &TerrainScatter::set_undo_memory_mb);
 	ClassDB::bind_method(D_METHOD("get_undo_memory_mb"), &TerrainScatter::get_undo_memory_mb);

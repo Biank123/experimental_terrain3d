@@ -122,6 +122,7 @@ Nothing is cleared when you move or re-parent the node, switch scenes, close the
 
 ## Live updates and debugging
 - Settings edits are throttled (not debounced), so dragging a slider keeps updating instead of waiting for you to let go.
+- **Cancel and restart (A1):** a change that arrives while a scatter is running does not wait for stale work. Queued cells always use the newest values (each batch of cells reads the settings when it starts). Unwritten cells of the running batch that the change affects are dropped: worker threads skip them if they have not started, and they are never written. They are generated again with the new values. Cells the change does not touch keep their results. A cell that is being generated at that moment finishes, and its result is thrown away. The toolbar's Done line says how many cells were restarted; scripts can read `get_last_restarted_cells()`.
 - `redraw_after_scatter` (on by default, editor only) forces one viewport redraw when a run finishes, in case the
   editor 3D view does not redraw by itself. Turn it off if you see hitching.
 - **Pause (B3):** `pause_updates` holds all automatic re-scattering. Edits are remembered and flushed once, at full density, when you turn it off. Work already queued still finishes; `scatter_all_now` still works. The node shows a warning icon while paused.

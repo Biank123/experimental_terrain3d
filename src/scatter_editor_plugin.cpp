@@ -322,7 +322,9 @@ String ScatterEditorPlugin::compute_status_body(TerrainScatter *t) const {
 		return String("Done, ") + with_commas(t->get_last_skipped_foreign_cells()) + " cell(s) skipped: hand-painted instances (Scatter all to overwrite)";
 	}
 	if (t->get_last_instance_count() > 0) {
-		return String("Done: ") + String::num_int64(t->get_last_instance_count()) + " instances in " + String::num(t->get_last_duration_ms(), 0) + " ms";
+		String s = String("Done: ") + String::num_int64(t->get_last_instance_count()) + " instances in " + String::num(t->get_last_duration_ms(), 0) + " ms";
+		if (t->get_last_restarted_cells() > 0) s += String(" (") + with_commas(t->get_last_restarted_cells()) + " cells restarted after a change)";
+		return s;
 	}
 	return "Idle";
 }

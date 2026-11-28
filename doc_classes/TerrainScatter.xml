@@ -28,6 +28,12 @@
 			Number of cells the last finished run left alone because they hold hand-painted instances of an owned mesh ID. Automatic (live) updates never overwrite such cells; [method scatter_all] asks. 0 when none.
 			</description>
 		</method>
+		<method name="get_last_restarted_cells" qualifiers="const">
+			<return type="int" />
+			<description>
+			Number of cells the last finished run dropped mid-run because a newer change (a setting, a volume edit, sculpting, Scatter all) made them stale, and generated again with the new values. 0 when nothing changed during the run.
+			</description>
+		</method>
 		<method name="scatter_area">
 			<return type="void" />
 			<param index="0" name="area" type="AABB" />

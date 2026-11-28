@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <deque>
 #include <map>
 #include <memory>
@@ -58,6 +59,10 @@ private:
 		int64_t group_id = -1;
 		size_t applied = 0;
 		bool jobs_done = false;
+		// A1.5: cells that went stale while the batch was running (a newer change queued them again). Workers skip them
+		// if they have not started yet, and the main thread never writes them: the requeued copy is generated with the
+		// new settings instead. Written on the main thread, read by the workers.
+		std::unique_ptr<std::atomic<bool>[]> stale;
 	};
 
 	NodePath terrain_path;
@@ -193,6 +198,10 @@ private:
 	Node *find_terrain_node() const;
 	Ref<ScatterProfile> make_starter_profile(Object *p_terrain) const;
 	void reset_progress() { run_total_cells = 0; run_done_cells = 0; }
+	// A1.5: marks the running batch's unwritten cells that are in p_cells as stale. Returns how many were marked.
+	int64_t drop_stale_batch_cells(const std::set<std::pair<int, int>> &p_cells);
+	int64_t restarted_cells = 0; // A1.5: cells dropped from a running batch and regenerated with newer settings (this run)
+	int64_t last_restarted_cells = 0;
 
 	// B6
 	String get_record_path() const;
@@ -287,6 +296,8 @@ public:
 	// World-space terrain height at p_global's X/Z, or NAN when unknown (no terrain, no region, hole).
 	float get_terrain_height(const Vector3 &p_global) const;
 	bool is_busy() const { return batch != nullptr || !pending.empty(); }
+	// A1.5: cells of the last run that were dropped mid-run and regenerated with newer settings (0 when none).
+	int64_t get_last_restarted_cells() const { return last_restarted_cells; }
 	double get_last_duration_ms() const { return last_duration_ms; }
 	int64_t get_last_instance_count() const { return last_instance_count; }
 	// A2: progress of the running scatter in cells (both 0 when idle), and a way to stop it.
