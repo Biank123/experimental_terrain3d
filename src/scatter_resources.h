@@ -137,7 +137,9 @@ class ScatterTerrainInfluence : public Resource {
 
 public:
 	SC_PROP(bool, enabled, true)
-	SC_PROP(int, type, 0) // 0 Mound, 1 Dip
+	int type = 0; // 0 Mound, 1 Dip, 2 Flatten, 3 Sink
+	void set_type(int v) { type = v; emit_changed(); notify_property_list_changed(); }
+	int get_type() const { return type; }
 	int shape = 1; // 0 Circle (the layer's footprint), 1 Object outline (from the mesh)
 	void set_shape(int v) { shape = v; emit_changed(); notify_property_list_changed(); }
 	int get_shape() const { return shape; }
@@ -151,10 +153,39 @@ public:
 	SC_PROP(float, noise_amount, 0.25f)
 	SC_PROP(float, noise_scale, 1.5f)
 	SC_PROP(float, bumpiness, 0.3f)
+	// D6: strength from the inner edge (left) to the outer edge (right) of the slope; empty = smooth
+	Ref<Curve> profile_curve;
+	void set_profile_curve(const Ref<Curve> &v);
+	Ref<Curve> get_profile_curve() const { return profile_curve; }
+	void on_sub_changed() { emit_changed(); }
+	SC_PROP(int, instance_position, 0) // D6: 0 Bedded in (on the ground without its own mound), 1 On top of its mound
 
 protected:
 	static void _bind_methods();
 	void _validate_property(PropertyInfo &p_property) const;
+};
+
+// D2: ground textures around each instance of a layer (leaf litter under trees, dirt around rocks), mixed by noise. Written
+// as Terrain3D's overlay texture through the node's terrain changes: your base texture stays, and the paint goes away
+// with the layer.
+class ScatterGroundPaint : public Resource {
+	GDCLASS(ScatterGroundPaint, Resource);
+
+public:
+	SC_PROP(bool, enabled, true)
+	SC_PROP(PackedInt32Array, textures, PackedInt32Array()) // Terrain3D texture ids, up to 4
+	SC_PROP(PackedFloat32Array, texture_weights, PackedFloat32Array()) // one per texture, empty = equal
+	SC_PROP(int, shape, 1) // 0 Circle, 1 Object outline
+	SC_PROP(float, offset, 0.5f)
+	SC_PROP(float, falloff, 1.5f)
+	SC_PROP(float, strength, 1.f)
+	SC_PROP(float, noise_amount, 0.4f)
+	SC_PROP(float, noise_scale, 2.f)
+	SC_PROP(float, mix_scale, 3.f)
+	SC_PROP(bool, clear_other_paint, false) // D6 clear_ground_layers
+
+protected:
+	static void _bind_methods();
 };
 
 class ScatterProfile;
@@ -251,6 +282,12 @@ public:
 	Ref<ScatterTerrainInfluence> terrain_influence;
 	void set_terrain_influence(const Ref<ScatterTerrainInfluence> &v);
 	Ref<ScatterTerrainInfluence> get_terrain_influence() const { return terrain_influence; }
+	// D2: ground textures around each instance (null = none)
+	Ref<ScatterGroundPaint> ground_paint;
+	void set_ground_paint(const Ref<ScatterGroundPaint> &v);
+	Ref<ScatterGroundPaint> get_ground_paint() const { return ground_paint; }
+	// D2: this layer's texture filters (allowed / forbidden textures) see the ground paint of layers placed before it
+	SC_PROP(bool, see_ground_paint, false)
 
 	// C1: collision for this layer's instances (empty = none, e.g. grass). Read by a ScatterCollider. Changing it does NOT
 	// re-scatter anything; it only tells the collider (signal collision_changed).

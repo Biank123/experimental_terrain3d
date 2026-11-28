@@ -778,6 +778,14 @@ int main() {
 		rk.influence.height_random = 0.f; rk.influence.size_random = 0.f; rk.influence.noise_amount = 0.f; rk.influence.bumpiness = 0.f;
 		LayerParams gr; gr.name = "gr"; gr.seed = 402; gr.density = 2.f; gr.footprint = 0.05f; gr.scale_min = 1.f; gr.scale_max = 1.f; gr.mesh_ids = { 1 };
 		Scene sm; sm.terrain = &tv; sm.layers = { rk, gr };
+		auto delta_of = [](CellGenerator &gen, const Scene &sc_, int cx, int cz, std::vector<float> &out) {
+			CellGround cg;
+			gen.cell_ground(cx, cz, cg);
+			std::vector<int> tex(1024);
+			std::vector<float> bl(1024);
+			out.assign(1024, 0.f);
+			finish_cell_ground(sc_, cx, cz, cg, out.data(), tex.data(), bl.data());
+		};
 		CellGenerator g(sm);
 		std::vector<Instance> rocks_all, grass_all;
 		for (int cz = 1; cz < 5; cz++) for (int cx = 1; cx < 5; cx++) {
@@ -789,9 +797,8 @@ int main() {
 		bool delta_ok = !rocks_all.empty();
 		float peak = 0.f;
 		for (int cz = 1; cz < 5 && delta_ok; cz++) for (int cx = 1; cx < 5; cx++) {
-			std::vector<float> pos(1024, 0.f), neg(1024, 0.f), out(1024, 0.f);
-			g.cell_influence(cx, cz, pos.data(), neg.data());
-			finish_cell_delta(sm, cx, cz, pos.data(), neg.data(), out.data());
+			std::vector<float> out;
+			delta_of(g, sm, cx, cz, out);
 			for (int j = 0; j < 32; j++) for (int i = 0; i < 32; i++) {
 				const float x = (float)(cx * 32 + i), zz = (float)(cz * 32 + j);
 				float e = 0.f;
@@ -825,12 +832,9 @@ int main() {
 		CellGenerator gp(sp);
 		float in_max = 0.f, out_diff = 0.f;
 		for (int cz = 1; cz < 5; cz++) for (int cx = 1; cx < 5; cx++) {
-			std::vector<float> pos(1024, 0.f), neg(1024, 0.f), a(1024, 0.f), b(1024, 0.f);
-			gp.cell_influence(cx, cz, pos.data(), neg.data());
-			finish_cell_delta(sp, cx, cz, pos.data(), neg.data(), a.data());
-			std::vector<float> pos2(1024, 0.f), neg2(1024, 0.f);
-			g.cell_influence(cx, cz, pos2.data(), neg2.data());
-			finish_cell_delta(sm, cx, cz, pos2.data(), neg2.data(), b.data());
+			std::vector<float> a, b;
+			delta_of(gp, sp, cx, cz, a);
+			delta_of(g, sm, cx, cz, b);
 			for (int j = 0; j < 32; j++) for (int i = 0; i < 32; i++) {
 				const float x = (float)(cx * 32 + i);
 				if (x > 2.f && x < 92.f) in_max = std::max(in_max, std::fabs(a[j * 32 + i]));
@@ -880,7 +884,7 @@ int main() {
 		LayerParams L; L.name = "b"; L.footprint = 1.f; L.scale_min = L.scale_max = 1.f; L.mesh_ids = { 0 };
 		L.influence.enabled = true; L.influence.shape = 1; L.influence.height = 1.f; L.influence.offset = 0.f; L.influence.falloff = 1.f;
 		L.influence.height_random = 0.f; L.influence.size_random = 0.f; L.influence.noise_amount = 0.f; L.influence.bumpiness = 0.f;
-		L.influence.extent = fp->extent;
+		L.outline_extent = fp->extent;
 		L.footprints = { fp };
 		Instance o{}; o.gx = 10.f; o.gz = 10.f; o.r = 1.f; o.mesh_slot = 0;
 		o.b[0] = 1; o.b[4] = 1; o.b[8] = 1; // identity
@@ -904,6 +908,100 @@ int main() {
 		printf("      random: same instance %.3f / %.3f, other instance %.3f; noisy edge between x = %.2f and %.2f\n", a1, a2, b1, emin, emax);
 		CHECK(a1 == a2 && std::fabs(a1 - b1) > 1e-3f, "F1: randomness is per instance and deterministic");
 		CHECK(emax - emin > 0.02f, "F1: noise makes the edge irregular");
+	}
+
+	// D6 rest and D2 paint
+	{
+		LayerParams L; L.name = "f"; L.footprint = 1.f; L.scale_min = L.scale_max = 1.f; L.mesh_ids = { 0 };
+		L.influence.enabled = true; L.influence.shape = 0; L.influence.offset = 0.f; L.influence.falloff = 2.f;
+		L.influence.height_random = 0.f; L.influence.size_random = 0.f; L.influence.noise_amount = 0.f; L.influence.bumpiness = 0.f;
+		Instance o{}; o.gx = 0.f; o.gz = 0.f; o.r = 1.f; o.gy = 5.f; o.b[0] = o.b[4] = o.b[8] = 1.f;
+		// flatten: full inside the shape, fades out; levels toward the instance's base height
+		L.influence.type = 2; L.influence.height = 1.f;
+		InflAcc a; influence_add(L, o, 0.5f, 0.f, a);
+		InflAcc b; influence_add(L, o, 2.f, 0.f, b);
+		InflAcc c; influence_add(L, o, 3.5f, 0.f, c);
+		CHECK(std::fabs(a.result(3.f) - 2.f) < 1e-5f && std::fabs(a.result(8.f) + 3.f) < 1e-5f && b.fw > 0.f && b.fw < 1.f && !c.any(),
+				"D6 flatten: levels to the instance's base inside, blends out over falloff");
+		// a mound next to a flatten: flatten wins where it is stronger
+		InflAcc m; m.pos = 0.4f; influence_add(L, o, 0.f, 0.f, m);
+		CHECK(std::fabs(m.result(4.f) - 1.f) < 1e-5f, "D6 flatten: overrides other changes where it is at full strength");
+		// sink: only inside the shape
+		L.influence.type = 3; L.influence.height = 0.5f; L.influence.falloff = 0.5f;
+		CHECK(influence_value(L, o, 0.f, 0.f) < -0.49f && influence_value(L, o, 1.05f, 0.f) == 0.f && influence_value(L, o, 0.75f, 0.f) < 0.f && influence_value(L, o, 0.75f, 0.f) > -0.5f,
+				"D6 sink: lowers only inside the shape, fading toward its edge");
+		// profile curve: a flat plateau that drops at the very end
+		L.influence.type = 0; L.influence.falloff = 2.f; L.influence.profile = { 1.f, 1.f, 1.f, 1.f, 0.f };
+		CHECK(std::fabs(influence_value(L, o, 2.4f, 0.f) - 0.5f) < 1e-4f && influence_value(L, o, 2.99f, 0.f) < 0.05f, "D6 profile curve shapes the slope");
+		L.influence.profile.clear();
+		// sit on mound: instance raised by its own mound
+		{
+			LayerParams rk = L; rk.name = "rk"; rk.seed = 501; rk.density = 0.004f; rk.min_spacing = 10.f; rk.influence.height = 0.5f;
+			Scene a1; a1.terrain = &tv; a1.layers = { rk };
+			LayerParams rk2 = rk; rk2.influence.sit = 1;
+			Scene a2; a2.terrain = &tv; a2.layers = { rk2 };
+			CellGenerator g1(a1), g2(a2);
+			auto r1 = g1.generate(3, 3).per_layer[0], r2 = g2.generate(3, 3).per_layer[0];
+			bool up = !r1.empty() && r1.size() == r2.size();
+			for (size_t i = 0; up && i < r1.size(); i++) up = std::fabs(r2[i].oy - r1[i].oy - 0.5f) < 1e-4f;
+			CHECK(up, "D6 sit on mound: the instance stands on top of its own mound");
+		}
+		// slopes include the mounds: grass on a big mound's flank leans
+		{
+			LayerParams rk = L; rk.name = "rk"; rk.seed = 502; rk.density = 0.004f; rk.min_spacing = 10.f; rk.influence.height = 2.f; rk.influence.falloff = 3.f;
+			LayerParams gr; gr.name = "gr"; gr.seed = 503; gr.density = 1.f; gr.footprint = 0.05f; gr.scale_min = gr.scale_max = 1.f; gr.mesh_ids = { 1 }; gr.align_to_normal = 1.f;
+			Scene sc2; sc2.terrain = &tv; sc2.layers = { rk, gr };
+			CellGenerator gg(sc2);
+			auto r = gg.generate(3, 3);
+			size_t leaning = 0;
+			for (auto &gi : r.per_layer[1]) {
+				float e = 0.f; const Instance *near_ = nullptr;
+				for (auto &oo : r.per_layer[0]) { const float v = influence_value(rk, oo, gi.gx, gi.gz); if (v > e) { e = v; near_ = &oo; } }
+				if (!near_ || e < 0.3f || e > 1.7f) continue; // on a flank
+				TerrainSample ts; TerrainView::Cursor cur; sample_terrain(tv, gi.gx, gi.gz, ts, cur);
+				const float uy = gi.b[4]; // up vector y (scale 1)
+				if (uy < ts.ny - 0.05f) leaning++;
+			}
+			printf("      %zu grass instances on mound flanks lean more than the terrain alone\n", leaning);
+			CHECK(leaning > 0, "D6: slopes and align_to_normal include the mounds");
+		}
+		// paint: textures, mix, strength, clear_under
+		LayerParams P = L; P.influence.enabled = false; P.paint.enabled = true; P.paint.count = 2; P.paint.ids[0] = 4; P.paint.ids[1] = 6;
+		P.paint.weights[0] = 1.f; P.paint.weights[1] = 1.f; P.paint.offset = 1.f; P.paint.falloff = 1.f; P.paint.strength = 0.8f; P.paint.noise_amount = 0.f; P.paint.mix_scale = 1.f;
+		int c4 = 0, c6 = 0;
+		for (int i = 0; i < 2000; i++) {
+			PaintAcc pa; const float x = 0.5f * std::cos(i * 0.7f) * (i % 7) / 7.f, z = 0.5f * std::sin(i * 0.7f) * (i % 5) / 5.f;
+			Instance q = o; q.gx = (float)(i % 40) * 10.f; q.gz = (float)(i / 40) * 10.f;
+			paint_add(P, q, q.gx + x, q.gz + z, pa);
+			int tex; float bl; pa.result(q.gx + x, q.gz + z, tex, bl);
+			if (tex == 4) c4++;
+			if (tex == 6) c6++;
+			if (std::fabs(bl - 0.8f) > 1e-5f) c4 = -100000;
+		}
+		printf("      paint mix: texture 4 x%d, texture 6 x%d\n", c4, c6);
+		CHECK(c4 > 400 && c6 > 400, "D2 paint: both textures appear, mixed by noise, at the set strength");
+		PaintAcc far_; paint_add(P, o, 3.5f, 0.f, far_); int tf; float bf; far_.result(3.5f, 0.f, tf, bf);
+		CHECK(tf == -1, "D2 paint: nothing beyond offset + falloff");
+		LayerParams C = P; C.name = "boulder"; C.paint.clear_under = true; C.paint.strength = 0.f;
+		PaintAcc pc; paint_add(P, o, 0.f, 0.f, pc); paint_add(C, o, 0.f, 0.f, pc); int tc; float bc; pc.result(0.f, 0.f, tc, bc);
+		CHECK(tc == -1, "D6 clear_ground_layers: no paint of other layers under a clearing instance");
+		// store: paint, hand edit wins, remove restores
+		PaintStore ps;
+		std::vector<uint32_t> cur(1024, (3u << 27) | (3u << 22)); // base 3, overlay 3, blend 0
+		std::vector<int> tex(1024, -1); std::vector<float> bl(1024, 0.f);
+		tex[0] = 4; bl[0] = 1.f; tex[1] = 4; bl[1] = 0.5f;
+		ps.apply_cell(0, 0, cur.data(), tex.data(), bl.data());
+		const bool painted = ctl::overlay(cur[0]) == 4 && ctl::blend(cur[0]) == 255 && ctl::blend(cur[1]) == 128 && (cur[0] >> 27) == 3 && cur[2] == ((3u << 27) | (3u << 22));
+		cur[1] = (7u << 27); // you paint pixel 1 by hand
+		std::vector<int> none(1024, -1);
+		ps.apply_cell(0, 0, cur.data(), none.data(), bl.data());
+		CHECK(painted && cur[0] == ((3u << 27) | (3u << 22)) && cur[1] == (7u << 27) && ps.empty(), "D2 paint store: only overlay + blend change, removal restores, a hand edit is kept");
+		ps.apply_cell(2, -1, cur.data(), tex.data(), bl.data());
+		PaintStore back; const bool okp = PaintStore::parse(ps.serialize(), back);
+		std::vector<uint32_t> reg(64 * 64, 9u);
+		for (int j = 0; j < 32; j++) for (int i = 0; i < 32; i++) reg[(32 + j) * 64 + i] = cur[j * 32 + i]; // region (1, -1) of size 64: cell (2, -1) at top-left
+		back.restore_into_region(1, -1, 64, reg.data());
+		CHECK(okp && back.cells.size() == 1 && reg[32 * 64 + 0] == ((3u << 27) | (3u << 22)) && reg[0] == 9u, "D2 paint store: round trip, a node's paint taken out of a region (start terrain)");
 	}
 
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);

@@ -61,11 +61,16 @@ Example: rocks sit on small mounds, grass grows on the mounds' slopes.
 2. The terrain rises around every rock as soon as the layer re-scatters. Layers placed after the rocks (lower priority) stand on the mounds; the rock itself is placed on the ground without its own mound, so it looks bedded in.
 3. **Protect hand-made terrain:** add a ScatterVolume, set **`mode`** to **Protect terrain** (blue outline). No TerrainScatter on this terrain changes the ground inside it, wherever the volume sits in the scene; `feather` fades the protection in over a few metres inside the edge. It still scatters inside unless `also_block_scatter` is on.
 
+4. **More shapes (D6):** `type` **Flatten** levels the ground to where the object stands (huts, boulders on slopes; `height` is the strength 0..1), **Sink** lowers only inside the outline (no rim). `profile_curve` shapes the slope (empty = smooth). `instance_position` **On top** stands the object on its own mound instead of bedding it in. Layers placed after it now also lean with the mounds (`align_to_normal` and the slope filters see them).
+5. **Ground paint (D2):** set the layer's **`ground_paint`** to a new ScatterGroundPaint and pick up to 4 `textures` (leaf, dirt, moss) with `texture_weights`. They are painted as Terrain3D's overlay around every instance in noisy patches (`mix_scale`), following the object outline plus `offset`, fading over `falloff`, at `strength`. Your base texture stays underneath. `clear_other_paint` keeps other layers' paint off the ground under this object (no leaves under a boulder). A later layer with **`see_ground_paint`** on can use the paint in its texture filters (mushrooms only on leaf litter).
+
 How it stays non-destructive: each node remembers only what it **added** (a height delta per 32 px cell, saved as `scatter_terrain_delta_<id>.dat` next to the terrain data). Terrain3D's heights = your terrain + every node's delta. So:
 - moving a volume, removing the layer or emptying `terrain_influence` takes the old mound back out exactly;
 - what you sculpt by hand afterwards stays: it becomes part of your terrain, and the mounds are re-applied on top of it;
 - **Scatter all** and **Clear all** include the terrain changes in their Ctrl+Z step; deleting the node takes its changes out;
 - with several TerrainScatter nodes, each starts from your terrain plus the changes of the nodes **above** it in the Scene dock, and a change cascades to the nodes below.
+
+Paint works the same way: the node remembers what each pixel held before it painted (`scatter_terrain_paint_<id>.dat`) and puts it back when the paint moves or goes away; a pixel you paint over by hand afterwards is yours and stays.
 
 On the TerrainScatter node (**Terrain changes** group): `terrain_changes` off takes all of this node's changes out; **bake_terrain_changes_now** keeps the terrain as it is and forgets the record (the mounds become part of your terrain, `terrain_changes` turns off; Ctrl+Z undoes it).
 

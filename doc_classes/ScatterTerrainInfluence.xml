@@ -15,6 +15,8 @@
 		</member>
 		<member name="type" type="int" setter="set_type" getter="get_type" default="0">
 			[b]Mound[/b] (0) raises the ground, [b]Dip[/b] (1) lowers it.
+			[b]Flatten[/b] (2) levels the ground to the height the instance stands on (a hut or a boulder on a slope); [member height] is then the strength, 0 to 1. Where it overlaps a mound, the stronger change wins.
+			[b]Sink[/b] (3) lowers the ground only inside the shape, fading out toward its edge ([member falloff] lies inside the outline), so there is no rim around it.
 		</member>
 		<member name="shape" type="int" setter="set_shape" getter="get_shape" default="1">
 			[b]Object outline[/b] (1): the mound follows the shape of the object where it meets the ground: a long rock gets a long mound, it turns and scales with each instance. The outline is read once per mesh from the part of the mesh within [member outline_height] of its lowest point, so a tree gives the outline of its trunk, not its canopy. A mesh with nothing usable falls back to the circle.
@@ -31,6 +33,12 @@
 		</member>
 		<member name="falloff" type="float" setter="set_falloff" getter="get_falloff" default="1.0">
 			Metres after that over which the mound fades smoothly back to your terrain.
+		</member>
+		<member name="profile_curve" type="Curve" setter="set_profile_curve" getter="get_profile_curve">
+			Optional. Shape of the slope from where it starts (left, full strength) to where it ends (right). Empty = a smooth S-curve. For example a curve that stays at 1 and drops at the very end gives a flat-topped mound with a steep edge.
+		</member>
+		<member name="instance_position" type="int" setter="set_instance_position" getter="get_instance_position" default="0">
+			Mound and Dip only. [b]Bedded in[/b] (0): the instance stands on the ground without its own mound, so the mound buries its base a little. [b]On top[/b] (1): it stands on top of its own mound.
 		</member>
 		<member name="height_random" type="float" setter="set_height_random" getter="get_height_random" default="0.3">
 			0 to 1. Each instance's mound is up to this much lower (0.3 = between 70 % and 100 % of [member height]). Fixed per instance, so it doesn't flicker on re-scatter.

@@ -106,14 +106,51 @@ void ScatterLayer::set_curve_ref(Ref<Curve> &r_slot, const Ref<Curve> &p_value) 
 
 // Object outline shows outline_height; Circle uses the layer's footprint and has nothing extra.
 void ScatterTerrainInfluence::_validate_property(PropertyInfo &p_property) const {
-	if (p_property.name == StringName("outline_height") && shape != 1) p_property.usage = PROPERTY_USAGE_STORAGE;
+	const StringName n = p_property.name;
+	bool hide = false;
+	if (n == StringName("outline_height")) hide = shape != 1;
+	else if (n == StringName("instance_position")) hide = type != 0 && type != 1; // flatten / sink: the ground is the instance's base anyway
+	else if (n == StringName("bumpiness")) hide = type == 2;
+	if (hide) p_property.usage = PROPERTY_USAGE_STORAGE;
+}
+
+void ScatterTerrainInfluence::set_profile_curve(const Ref<Curve> &v) {
+	const Callable cb = callable_mp(this, &ScatterTerrainInfluence::on_sub_changed);
+	if (profile_curve.is_valid() && profile_curve->is_connected("changed", cb)) profile_curve->disconnect("changed", cb);
+	profile_curve = v;
+	if (profile_curve.is_valid() && !profile_curve->is_connected("changed", cb)) profile_curve->connect("changed", cb);
+	emit_changed();
+}
+
+void ScatterGroundPaint::_bind_methods() {
+	SC_BIND(ScatterGroundPaint, enabled, Variant::BOOL)
+	SC_BIND(ScatterGroundPaint, textures, Variant::PACKED_INT32_ARRAY)
+	SC_BIND(ScatterGroundPaint, texture_weights, Variant::PACKED_FLOAT32_ARRAY)
+	ClassDB::bind_method(D_METHOD("set_shape", "value"), &ScatterGroundPaint::set_shape);
+	ClassDB::bind_method(D_METHOD("get_shape"), &ScatterGroundPaint::get_shape);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "shape", PROPERTY_HINT_ENUM, "Circle,Object outline"), "set_shape", "get_shape");
+	SC_BIND_RANGE(ScatterGroundPaint, offset, Variant::FLOAT, "-10,50,0.01,or_less,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterGroundPaint, falloff, Variant::FLOAT, "0,50,0.01,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterGroundPaint, strength, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_RANGE(ScatterGroundPaint, noise_amount, Variant::FLOAT, "0,5,0.01,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterGroundPaint, noise_scale, Variant::FLOAT, "0.05,20,0.01,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterGroundPaint, mix_scale, Variant::FLOAT, "0.05,50,0.01,or_greater,suffix:m")
+	SC_BIND(ScatterGroundPaint, clear_other_paint, Variant::BOOL)
+}
+
+void ScatterLayer::set_ground_paint(const Ref<ScatterGroundPaint> &v) {
+	const Callable cb = callable_mp(this, &ScatterLayer::on_curve_changed);
+	if (ground_paint.is_valid() && ground_paint->is_connected("changed", cb)) ground_paint->disconnect("changed", cb);
+	ground_paint = v;
+	if (ground_paint.is_valid() && !ground_paint->is_connected("changed", cb)) ground_paint->connect("changed", cb);
+	emit_changed();
 }
 
 void ScatterTerrainInfluence::_bind_methods() {
 	SC_BIND(ScatterTerrainInfluence, enabled, Variant::BOOL)
 	ClassDB::bind_method(D_METHOD("set_type", "value"), &ScatterTerrainInfluence::set_type);
 	ClassDB::bind_method(D_METHOD("get_type"), &ScatterTerrainInfluence::get_type);
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "type", PROPERTY_HINT_ENUM, "Mound,Dip"), "set_type", "get_type");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "type", PROPERTY_HINT_ENUM, "Mound,Dip,Flatten,Sink"), "set_type", "get_type");
 	ClassDB::bind_method(D_METHOD("set_shape", "value"), &ScatterTerrainInfluence::set_shape);
 	ClassDB::bind_method(D_METHOD("get_shape"), &ScatterTerrainInfluence::get_shape);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "shape", PROPERTY_HINT_ENUM, "Circle,Object outline"), "set_shape", "get_shape");
@@ -121,6 +158,12 @@ void ScatterTerrainInfluence::_bind_methods() {
 	SC_BIND_RANGE(ScatterTerrainInfluence, height, Variant::FLOAT, "0,10,0.01,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterTerrainInfluence, offset, Variant::FLOAT, "-10,50,0.01,or_less,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterTerrainInfluence, falloff, Variant::FLOAT, "0,50,0.01,or_greater,suffix:m")
+	ClassDB::bind_method(D_METHOD("set_profile_curve", "curve"), &ScatterTerrainInfluence::set_profile_curve);
+	ClassDB::bind_method(D_METHOD("get_profile_curve"), &ScatterTerrainInfluence::get_profile_curve);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "profile_curve", PROPERTY_HINT_RESOURCE_TYPE, "Curve"), "set_profile_curve", "get_profile_curve");
+	ClassDB::bind_method(D_METHOD("set_instance_position", "value"), &ScatterTerrainInfluence::set_instance_position);
+	ClassDB::bind_method(D_METHOD("get_instance_position"), &ScatterTerrainInfluence::get_instance_position);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "instance_position", PROPERTY_HINT_ENUM, "Bedded in,On top"), "set_instance_position", "get_instance_position");
 	ADD_GROUP("Randomness", "");
 	SC_BIND_RANGE(ScatterTerrainInfluence, height_random, Variant::FLOAT, "0,1,0.01")
 	SC_BIND_RANGE(ScatterTerrainInfluence, size_random, Variant::FLOAT, "0,1,0.01")
@@ -310,6 +353,10 @@ void ScatterLayer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_terrain_influence", "value"), &ScatterLayer::set_terrain_influence);
 	ClassDB::bind_method(D_METHOD("get_terrain_influence"), &ScatterLayer::get_terrain_influence);
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "terrain_influence", PROPERTY_HINT_RESOURCE_TYPE, "ScatterTerrainInfluence"), "set_terrain_influence", "get_terrain_influence");
+	ClassDB::bind_method(D_METHOD("set_ground_paint", "value"), &ScatterLayer::set_ground_paint);
+	ClassDB::bind_method(D_METHOD("get_ground_paint"), &ScatterLayer::get_ground_paint);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "ground_paint", PROPERTY_HINT_RESOURCE_TYPE, "ScatterGroundPaint"), "set_ground_paint", "get_ground_paint");
+	SC_BIND(ScatterLayer, see_ground_paint, Variant::BOOL)
 
 	ADD_GROUP("Collision", "");
 	ClassDB::bind_method(D_METHOD("set_collision", "value"), &ScatterLayer::set_collision);

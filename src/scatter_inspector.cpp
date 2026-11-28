@@ -192,6 +192,15 @@ std::vector<ScatterWarning> scatter_layer_warnings(const ScatterLayer *p_layer, 
 		w.push_back({ "height_curve_to", "height_curve_to must be above height_curve_from, otherwise the height curves only use their first value." });
 	}
 
+	// D2: ground paint
+	Ref<ScatterGroundPaint> gp = p_layer->get_ground_paint();
+	if (gp.is_valid() && gp->get_enabled()) {
+		const PackedInt32Array pt = gp->get_textures();
+		if (pt.is_empty()) w.push_back({ "ground_paint", "ground_paint has no textures, so it paints nothing. Pick up to 4 in its textures grid." });
+		else if (pt.size() > 4) w.push_back({ "ground_paint", "ground_paint uses only its first 4 textures." });
+		check_tex(pt, "ground_paint");
+	}
+
 	// noise
 	if (p_layer->get_noise_enabled() && p_layer->get_noise_threshold() - p_layer->get_noise_softness() >= 1.f) {
 		w.push_back({ "noise_threshold", "noise_threshold is so high that the noise mask hides the whole layer." });
@@ -445,7 +454,7 @@ void ScatterAssetPicker::on_ids_focus_exited() {
 
 // ------------------------------------------------------------------ inspector plugin
 bool ScatterInspectorPlugin::_can_handle(Object *p_object) const {
-	return Object::cast_to<ScatterLayer>(p_object) || Object::cast_to<ScatterRule>(p_object) || Object::cast_to<ScatterProfile>(p_object) ||
+	return Object::cast_to<ScatterLayer>(p_object) || Object::cast_to<ScatterRule>(p_object) || Object::cast_to<ScatterGroundPaint>(p_object) || Object::cast_to<ScatterProfile>(p_object) ||
 			Object::cast_to<TerrainScatter>(p_object);
 }
 
@@ -469,6 +478,13 @@ bool ScatterInspectorPlugin::_parse_property(Object *p_object, Variant::Type p_t
 		add_property_editor(p_name, memnew(ScatterLayerList)); // B5c
 		return true;
 	}
+	if (Object::cast_to<ScatterGroundPaint>(p_object)) { // D2: pick the paint textures from thumbnails
+		if (p_type != Variant::PACKED_INT32_ARRAY || p_name != "textures") return false;
+		ScatterAssetPicker *picker = memnew(ScatterAssetPicker);
+		picker->set_kind(ScatterAssetPicker::KIND_TEXTURE);
+		add_property_editor(p_name, picker);
+		return true;
+	}
 	if (Object::cast_to<ScatterRule>(p_object)) { // D2 / D9: pick only_mesh_ids from thumbnails like a layer's meshes
 		if (p_type != Variant::PACKED_INT32_ARRAY || p_name != "only_mesh_ids") return false;
 		ScatterAssetPicker *picker = memnew(ScatterAssetPicker);
@@ -477,7 +493,7 @@ bool ScatterInspectorPlugin::_parse_property(Object *p_object, Variant::Type p_t
 		return true;
 	}
 	if (!Object::cast_to<ScatterLayer>(p_object)) return false;
-	static const char *warned[] = { "mesh_ids", "scale_max", "slope_max_degrees", "height_max", "allowed_textures", "forbidden_textures", "noise_threshold", "avoid", "attract", "ignore_soft_rules", "height_curve_to", "variant_weights" };
+	static const char *warned[] = { "mesh_ids", "scale_max", "slope_max_degrees", "height_max", "allowed_textures", "forbidden_textures", "noise_threshold", "avoid", "attract", "ignore_soft_rules", "height_curve_to", "variant_weights", "ground_paint" };
 	if (p_name == "variant_weights") { // D8: the import button sits between variant_source and the weights
 		ScatterVariantImport *imp = memnew(ScatterVariantImport);
 		imp->setup(Object::cast_to<ScatterLayer>(p_object));

@@ -55,6 +55,7 @@ private:
 		// F1 / D5: protect-terrain areas of every node on this terrain, and whether any scene changes the terrain.
 		std::vector<std::shared_ptr<const sc::Mask>> protect;
 		bool any_influence = false;
+		bool any_paint = false; // D2
 	};
 	struct CellParts {
 		int cx = 0, cz = 0;
@@ -62,6 +63,9 @@ private:
 		std::vector<sc::CellResult> partner_parts; // D7 shared meshes: one per Snapshot::partners scene
 		bool has_delta = false; // F1: delta holds this node's terrain change for the cell (else: none)
 		std::vector<float> delta;
+		bool has_paint = false; // D2: tex / blend hold this node's paint for the cell (tex -1 = none)
+		std::vector<int> tex;
+		std::vector<float> blend;
 	};
 	struct Batch {
 		std::shared_ptr<Snapshot> snap;
@@ -139,10 +143,17 @@ private:
 		int rec_after = -1;
 	};
 	using DeltaCells = std::map<std::pair<int, int>, std::vector<float>>; // F1: cell -> delta (empty vector = none)
+	struct PaintUndo { // D2: a cell's control words and this node's paint record for it
+		std::vector<uint32_t> pixels;
+		bool had = false;
+		sc::PaintCell cell;
+	};
+	using PaintCells = std::map<std::pair<int, int>, PaintUndo>;
 	struct UndoSnapshot {
 		String title;
 		std::map<sc::CellKey, UndoEntry> entries;
 		DeltaCells delta_before, delta_after; // F1
+		PaintCells paint_before, paint_after; // D2
 		int64_t instances = 0; // instances held in the before-images (memory estimate)
 	};
 	struct Recorder {
@@ -151,6 +162,7 @@ private:
 		String title;
 		std::map<sc::CellKey, UndoEntry> entries;
 		DeltaCells delta_before; // F1: terrain-change cells as they were before the run
+		PaintCells paint_before; // D2
 		int64_t instances = 0;
 	};
 	Recorder recorder;
@@ -203,7 +215,29 @@ private:
 	bool delta_dirty = false;
 	bool delta_unsaved_warned = false;
 	std::map<std::pair<int, int>, std::vector<float>> height_diffs; // region -> pending height changes (region_size^2)
-	std::set<std::pair<int, int>> delta_changed_cells; // cells whose delta changed since the last flush (stack cascade)
+	std::set<std::pair<int, int>> delta_changed_cells; // cells whose delta or paint changed since the last flush (stack cascade)
+	// D2: paint, kept like the delta: what this node painted and what was there before (scatter_terrain_paint_<uid>.dat)
+	sc::PaintStore paint;
+	bool paint_loaded = false;
+	String paint_loaded_path;
+	bool paint_dirty = false;
+	struct PaintJob {
+		int cx = 0, cz = 0;
+		std::vector<int> tex;
+		std::vector<float> blend;
+	};
+	std::map<std::pair<int, int>, std::vector<PaintJob>> paint_jobs; // region -> cells waiting to be painted
+	String get_paint_path() const;
+	void load_paint();
+	void save_paint();
+	void queue_paint_cell(int p_cx, int p_cz, const int *p_tex, const float *p_blend, int p_region_size);
+	void flush_controls(Object *p_terrain);
+	// heights, then paint, then the stack cascade
+	void flush_ground(Object *p_terrain);
+	void cascade_ground_changes();
+	// D2 undo: reads / writes the control words of cells (grouped per region)
+	void read_control_cells(Object *p_terrain, const std::vector<std::pair<int, int>> &p_cells, std::map<std::pair<int, int>, std::vector<uint32_t>> &r_out) const;
+	void write_control_cells(Object *p_terrain, const std::map<std::pair<int, int>, const std::vector<uint32_t> *> &p_cells);
 	String get_delta_path() const;
 	void load_delta();
 	void save_delta();
@@ -376,6 +410,9 @@ public:
 	int64_t get_terrain_delta_cell_count() const { return (int64_t)delta.cells.size(); }
 	// F1: this node's delta (loaded on first use). Later nodes read it to rebuild their starting terrain.
 	const sc::DeltaStore &terrain_delta();
+	const sc::PaintStore &terrain_paint(); // D2
+	void _set_paint_data(const PackedByteArray &p_data);
+	PackedByteArray _get_paint_data() const;
 	// F1 internal (undo of Bake): replaces the stored delta without touching the terrain.
 	void _set_delta_data(const PackedByteArray &p_data);
 	PackedByteArray _get_delta_data() const;

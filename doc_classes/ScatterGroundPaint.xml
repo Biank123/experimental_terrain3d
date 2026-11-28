@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ScatterGroundPaint" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		Ground textures around each instance of a layer, mixed by noise.
+	</brief_description>
+	<description>
+		Used in [member ScatterLayer.ground_paint]. Paints Terrain3D's overlay texture and blend around every instance; your base texture stays, so the paint fades into your own painting. Where several instances overlap, the strongest paint wins (no dark blobs).
+		It is kept like the node's terrain changes ([member TerrainScatter.terrain_changes]): the node remembers what each pixel held before and restores it when the paint moves or goes away. If you paint a pixel by hand afterwards, your paint wins and stays. Protect-terrain volumes block it too.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="enabled" type="bool" setter="set_enabled" getter="get_enabled" default="true">
+			Off = no paint.
+		</member>
+		<member name="textures" type="PackedInt32Array" setter="set_textures" getter="get_textures" default="PackedInt32Array()">
+			Up to 4 Terrain3D texture IDs (for example leaf, dirt, moss), picked from a thumbnail grid. Each pixel gets one of them, chosen by a noise pattern so they form natural patches.
+		</member>
+		<member name="texture_weights" type="PackedFloat32Array" setter="set_texture_weights" getter="get_texture_weights" default="PackedFloat32Array()">
+			How much of the area each texture covers, in the same order: [code][0.5, 0.3, 0.2][/code]. Empty = equal; missing entries count as 1.
+		</member>
+		<member name="shape" type="int" setter="set_shape" getter="get_shape" default="1">
+			[b]Object outline[/b] (1): follows the object's shape at ground level, like [member ScatterTerrainInfluence.shape]. [b]Circle[/b] (0): the layer's footprint circle.
+		</member>
+		<member name="offset" type="float" setter="set_offset" getter="get_offset" default="0.5">
+			Metres beyond the shape painted at full strength. Scales with the instance.
+		</member>
+		<member name="falloff" type="float" setter="set_falloff" getter="get_falloff" default="1.5">
+			Metres after that over which the paint fades out. Scales with the instance.
+		</member>
+		<member name="strength" type="float" setter="set_strength" getter="get_strength" default="1.0">
+			0 to 1: the overlay blend at full strength. Lower values let your base texture show through.
+		</member>
+		<member name="noise_amount" type="float" setter="set_noise_amount" getter="get_noise_amount" default="0.4">
+			Metres the edge of the painted patch wobbles in and out.
+		</member>
+		<member name="noise_scale" type="float" setter="set_noise_scale" getter="get_noise_scale" default="2.0">
+			Metres: size of the edge wobbles.
+		</member>
+		<member name="mix_scale" type="float" setter="set_mix_scale" getter="get_mix_scale" default="3.0">
+			Metres: size of the patches of each texture.
+		</member>
+		<member name="clear_other_paint" type="bool" setter="set_clear_other_paint" getter="get_clear_other_paint" default="false">
+			Removes the ground paint of other layers under this instance's outline, for example no leaf litter under a boulder. With [member strength] 0 the layer only clears and paints nothing itself.
+		</member>
+	</members>
+</class>

@@ -16,6 +16,7 @@
 
 #include "footprint.h"
 #include "terrain_delta.h"
+#include "terrain_paint.h"
 #include "variant_import.h"
 
 namespace sc {
@@ -272,18 +273,36 @@ struct AttractRule {
 // unscaled instance and grow with each instance's scale.
 struct TerrainInfluence {
 	bool enabled = false;
-	int type = 0; // 0 mound (raise), 1 dip (lower)
+	int type = 0; // 0 mound (raise), 1 dip (lower), 2 flatten (level to the instance's base), 3 sink (lower inside the shape only)
 	int shape = 1; // 0 circle (the layer's footprint), 1 object outline (LayerParams::footprints, circle when missing)
-	float height = 0.3f; // m at full strength
-	float offset = 0.15f; // m beyond the shape that is still at full height (< 0: inside the shape)
-	float falloff = 1.f; // m: then fades to 0 over this distance
+	float height = 0.3f; // m at full strength (flatten: how strongly it levels, 0..1 of the way is height-independent)
+	float offset = 0.15f; // m beyond the shape that is still at full strength (< 0: inside the shape)
+	float falloff = 1.f; // m: then fades to 0 over this distance (sink: the fade lies inside the shape)
 	float height_random = 0.3f; // 0..1: each instance's mound is up to this much lower
 	float size_random = 0.25f; // 0..1: each instance's offset and falloff are up to this much smaller
 	float noise_amount = 0.25f; // m: the edge wobbles in and out by up to this much
 	float noise_scale = 1.5f; // m: size of the wobbles and bumps
 	float bumpiness = 0.3f; // 0..1: the top goes up and down by up to this fraction of the height
+	std::vector<float> profile; // D6: strength from the inner edge (t = 0) to the outer edge (t = 1); empty = smooth
+	int sit = 0; // D6: 0 the instance stays bedded into its own mound, 1 it sits on top of it
 	uint64_t seed = 0;
-	float extent = 0.f; // mesh units: furthest outline point from the origin (set with the footprints; 0 = footprint)
+};
+
+// D2: ground textures around each instance, mixed by noise (leaf, dirt, moss), written as Terrain3D's overlay texture.
+struct GroundPaint {
+	bool enabled = false;
+	int count = 0;
+	int ids[4] = { -1, -1, -1, -1 }; // Terrain3D texture ids
+	float weights[4] = { 1.f, 1.f, 1.f, 1.f };
+	int shape = 1; // like TerrainInfluence::shape
+	float offset = 0.5f; // m beyond the shape at full strength
+	float falloff = 1.5f; // m: then fades out
+	float strength = 1.f; // 0..1: overlay blend at full strength
+	float noise_amount = 0.4f; // m: ragged edge
+	float noise_scale = 2.f; // m: size of the edge wobbles
+	float mix_scale = 3.f; // m: size of the patches of each texture
+	bool clear_under = false; // D6 clear_ground_layers: other layers' paint is removed under this instance
+	uint64_t seed = 0;
 };
 
 struct LayerParams {
@@ -335,15 +354,26 @@ struct LayerParams {
 	std::vector<std::shared_ptr<const Mask>> own_holes;
 
 	TerrainInfluence influence; // F1
+	GroundPaint paint; // D2
+	bool see_paint = false; // D2: this layer's texture filters see the paint of layers placed before it (same node)
 	std::vector<std::shared_ptr<const Footprint>> footprints; // F1: ground outline per mesh slot (null = circle)
+	float outline_extent = 0.f; // mesh units: furthest outline point of any footprint (0 = no outline)
 
 	// derived
 	float max_radius() const { return footprint * scale_max; }
 	float influence_reach() const {
 		if (!influence.enabled) return 0.f;
-		const float shape = influence.shape == 1 && influence.extent > 0.f ? influence.extent : footprint;
-		return (shape + std::max(0.f, influence.offset) + std::max(0.f, influence.falloff)) * scale_max + std::max(0.f, influence.noise_amount);
+		return shape_reach(influence.shape, influence.offset, influence.falloff, influence.noise_amount);
 	}
+	float paint_reach() const {
+		if (!paint.enabled) return 0.f;
+		return shape_reach(paint.shape, paint.offset, paint.falloff, paint.noise_amount);
+	}
+	float shape_reach(int p_shape, float p_offset, float p_falloff, float p_noise) const {
+		const float sh = p_shape == 1 && outline_extent > 0.f ? outline_extent : footprint;
+		return (sh + std::max(0.f, p_offset) + std::max(0.f, p_falloff)) * scale_max + std::max(0.f, p_noise);
+	}
+	bool changes_ground() const { return emit && (influence.enabled || paint.enabled); }
 	bool rule_is_soft(const AvoidRule &a) const { return a.soft && !ignore_soft_rules; }
 	bool has_hard_rules() const {
 		for (const AvoidRule &a : avoid)
@@ -372,46 +402,153 @@ struct Instance {
 	int mesh_slot; // index into layer.mesh_ids
 	float r; // scaled footprint radius
 	float rank; // blue-noise rank
+	float gy; // F1: ground height at (gx, gz) the instance was placed on (flatten levels to it)
 };
 
-// F1: height change one instance of L makes at (x, z). Mounds and dips scale with the instance; the shape is the
-// object's ground outline (or its footprint circle), pushed out by `offset`, with per-instance randomness and noise.
-inline float influence_value(const LayerParams &L, const Instance &o, float x, float z) {
-	const TerrainInfluence &t = L.influence;
-	const float s = L.footprint > 1e-6f ? o.r / L.footprint : 1.f;
+inline float lut_sample(const std::vector<float> &p_lut, float p_t); // below
+
+// F1 / D2: distance (m) from an instance's shape (object outline or footprint circle) to (x, z), edge noise included.
+// False when (x, z) is beyond p_bound (scaled with the instance). s = the instance's scale.
+inline bool shape_distance(const LayerParams &L, const Instance &o, int p_shape, float x, float z, float p_noise, float p_noise_scale,
+		uint64_t p_seed, float p_bound, float &r_d, float &r_s) {
+	r_s = L.footprint > 1e-6f ? o.r / L.footprint : 1.f;
 	const float wx = x - o.gx, wz = z - o.gz;
 	const float d2 = wx * wx + wz * wz;
-	const float reach = L.influence_reach() * (s / std::max(1e-6f, L.scale_max)) + std::max(0.f, t.noise_amount);
-	if (d2 >= reach * reach) return 0.f; // cheap circle test first
-	// per-instance randomness, from the instance's position (deterministic)
-	uint32_t bx, bz;
-	std::memcpy(&bx, &o.gx, 4);
-	std::memcpy(&bz, &o.gz, 4);
-	const uint64_t ih = hash_i(t.seed, bx, bz, 31);
-	const float ks = 1.f - std::min(1.f, std::max(0.f, t.size_random)) * u01(ih, 0);
-	const float kh = 1.f - std::min(1.f, std::max(0.f, t.height_random)) * u01(ih, 1);
-	// distance outside the shape (m)
-	float d;
+	const float reach = p_bound * (r_s / std::max(1e-6f, L.scale_max)) + std::max(0.f, p_noise);
+	if (d2 >= reach * reach) return false; // cheap circle test first
 	const Footprint *fp = nullptr;
-	if (t.shape == 1 && o.mesh_slot >= 0 && o.mesh_slot < (int)L.footprints.size()) fp = L.footprints[o.mesh_slot].get();
+	if (p_shape == 1 && o.mesh_slot >= 0 && o.mesh_slot < (int)L.footprints.size()) fp = L.footprints[o.mesh_slot].get();
 	if (fp) {
 		// into the mesh's own XZ plane: inverse of the basis' XZ part (yaw, scale, a little tilt)
 		const float a = o.b[0], b = o.b[6], c = o.b[2], e = o.b[8];
 		const float det = a * e - b * c;
-		if (std::fabs(det) < 1e-12f) return 0.f;
+		if (std::fabs(det) < 1e-12f) return false;
 		const float lx = (e * wx - b * wz) / det, lz = (-c * wx + a * wz) / det;
-		d = fp->distance(lx, lz) * std::sqrt(std::fabs(det));
+		r_d = fp->distance(lx, lz) * std::sqrt(std::fabs(det));
 	} else {
-		d = std::sqrt(d2) - o.r;
+		r_d = std::sqrt(d2) - o.r;
 	}
-	const float ns = std::max(0.05f, t.noise_scale);
-	if (t.noise_amount > 0.f) d -= t.noise_amount * (2.f * value_noise(t.seed ^ 0x51ED27ull, x / ns, z / ns) - 1.f);
+	if (p_noise > 0.f) {
+		const float ns = std::max(0.05f, p_noise_scale);
+		r_d -= p_noise * (2.f * value_noise(p_seed ^ 0x51ED27ull, x / ns, z / ns) - 1.f);
+	}
+	return true;
+}
+
+inline uint64_t instance_hash(const Instance &o, uint64_t p_seed) {
+	uint32_t bx, bz;
+	std::memcpy(&bx, &o.gx, 4);
+	std::memcpy(&bz, &o.gz, 4);
+	return hash_i(p_seed, bx, bz, 31);
+}
+
+// Mounds take the highest, dips the deepest value (overlaps do not pile up); flatten pulls toward the base height of the
+// instance with the strongest flatten at that point.
+struct InflAcc {
+	float pos = 0.f, neg = 0.f;
+	float fw = 0.f, ft = 0.f; // flatten weight and target height (absolute)
+	bool any() const { return pos != 0.f || neg != 0.f || fw > 0.f; }
+	// height change at a point whose terrain (without these changes) is p_base
+	float result(float p_base) const {
+		const float h = pos + neg;
+		return fw > 0.f ? h + (ft - p_base - h) * fw : h;
+	}
+};
+
+inline void influence_add(const LayerParams &L, const Instance &o, float x, float z, InflAcc &r) {
+	const TerrainInfluence &t = L.influence;
+	float d, s;
+	if (!shape_distance(L, o, t.shape, x, z, t.noise_amount, t.noise_scale, t.seed, L.influence_reach(), d, s)) return;
+	const uint64_t ih = instance_hash(o, t.seed);
+	const float ks = 1.f - std::min(1.f, std::max(0.f, t.size_random)) * u01(ih, 0);
+	const float kh = 1.f - std::min(1.f, std::max(0.f, t.height_random)) * u01(ih, 1);
 	const float R = t.offset * s * ks, F = std::max(0.f, t.falloff) * s * ks;
-	if (d >= R + F) return 0.f;
-	const float v = F > 0.f ? 1.f - smoothstep(R, R + F, d) : (d < R ? 1.f : 0.f);
+	const float a = t.type == 3 ? R - F : R, b = t.type == 3 ? R : R + F; // sink: the fade lies inside the shape
+	if (d >= b) return;
+	float v;
+	if (b - a <= 1e-6f) v = d < a ? 1.f : 0.f;
+	else {
+		const float tt = std::min(1.f, std::max(0.f, (d - a) / (b - a)));
+		v = t.profile.empty() ? 1.f - tt * tt * (3.f - 2.f * tt) : lut_sample(t.profile, tt);
+	}
+	if (v <= 0.f) return;
+	if (t.type == 2) { // flatten: the strongest one wins
+		const float w = v * std::min(1.f, std::max(0.f, t.height)) * kh;
+		if (w > r.fw) {
+			r.fw = w;
+			r.ft = o.gy;
+		}
+		return;
+	}
 	float h = t.height * s * kh;
-	if (t.bumpiness > 0.f) h *= std::max(0.f, 1.f + t.bumpiness * (2.f * value_noise(t.seed ^ 0xB0B5ull, x / ns + 17.3f, z / ns - 9.1f) - 1.f));
-	return (t.type == 1 ? -h : h) * v;
+	if (t.bumpiness > 0.f) {
+		const float ns = std::max(0.05f, t.noise_scale);
+		h *= std::max(0.f, 1.f + t.bumpiness * (2.f * value_noise(t.seed ^ 0xB0B5ull, x / ns + 17.3f, z / ns - 9.1f) - 1.f));
+	}
+	if (t.type == 0) r.pos = std::max(r.pos, h * v);
+	else r.neg = std::min(r.neg, -h * v);
+}
+
+// F1: height change of a mound or dip (not flatten) of one instance at (x, z). For tests and tools.
+inline float influence_value(const LayerParams &L, const Instance &o, float x, float z) {
+	InflAcc a;
+	influence_add(L, o, x, z, a);
+	return a.pos + a.neg;
+}
+
+// D2: the strongest paint at a point; the texture is picked from the winning layer's mix. clear_under removes the paint
+// of other layers inside the outline of a clearing instance.
+struct PaintAcc {
+	float w = 0.f;
+	const LayerParams *src = nullptr;
+	const LayerParams *cleared_by = nullptr;
+	float clear_w = 0.f;
+	// texture id and blend at (x, z), or tex -1
+	void result(float x, float z, int &r_tex, float &r_blend) const {
+		r_tex = -1;
+		r_blend = 0.f;
+		float w_ = w;
+		if (cleared_by && cleared_by != src) w_ *= 1.f - clear_w;
+		if (!src || w_ < 1.f / 255.f) return;
+		const GroundPaint &p = src->paint;
+		float total = 0.f;
+		for (int i = 0; i < p.count; i++) total += std::max(0.f, p.weights[i]);
+		if (total <= 0.f) return;
+		const float ms = std::max(0.05f, p.mix_scale);
+		// two noise layers averaged look less blobby; stretched to cover 0..1 evenly enough
+		float n = 0.5f * (value_noise(p.seed ^ 0x3C0FFEEull, x / ms, z / ms) + value_noise(p.seed ^ 0xD1CEull, x / (ms * 0.43f) + 3.1f, z / (ms * 0.43f) - 7.7f));
+		n = std::min(0.9999f, std::max(0.f, (n - 0.5f) * 1.8f + 0.5f));
+		float acc = 0.f;
+		for (int i = 0; i < p.count; i++) {
+			acc += std::max(0.f, p.weights[i]) / total;
+			if (n < acc || i == p.count - 1) {
+				r_tex = p.ids[i];
+				break;
+			}
+		}
+		r_blend = w_;
+	}
+};
+
+inline void paint_add(const LayerParams &L, const Instance &o, float x, float z, PaintAcc &r) {
+	const GroundPaint &p = L.paint;
+	float d, s;
+	if (!shape_distance(L, o, p.shape, x, z, p.noise_amount, p.noise_scale, p.seed, L.paint_reach(), d, s)) return;
+	if (p.clear_under && d < 0.f) {
+		const float cw = std::min(1.f, -d / std::max(1e-3f, 0.25f * s)); // full inside, soft over the last 25 cm
+		if (cw > r.clear_w) {
+			r.clear_w = cw;
+			r.cleared_by = &L;
+		}
+	}
+	const float R = p.offset * s, F = std::max(0.f, p.falloff) * s;
+	if (d >= R + F) return;
+	const float v = F > 0.f ? 1.f - smoothstep(R, R + F, d) : (d < R ? 1.f : 0.f);
+	const float w = v * std::min(1.f, std::max(0.f, p.strength));
+	if (w > r.w) {
+		r.w = w;
+		r.src = &L;
+	}
 }
 
 struct CellResult {
@@ -430,6 +567,11 @@ struct Scene {
 	bool has_influence() const {
 		for (const LayerParams &L : layers)
 			if (L.emit && L.influence.enabled) return true;
+		return false;
+	}
+	bool has_paint() const {
+		for (const LayerParams &L : layers)
+			if (L.emit && L.paint.enabled) return true;
 		return false;
 	}
 	float protect_factor(float x, float z) const {
@@ -462,16 +604,37 @@ inline float env_scale(const LayerParams &L, const TerrainSample &ts) {
 	return lut_sample(L.slope_scale, slope_degrees(ts) / 90.f) * lut_sample(L.height_scale, height_t(L, ts.y));
 }
 
-// F1: combines cell_influence results into the delta to write, with the protect areas (D5) masked out.
-inline void finish_cell_delta(const Scene &p_scene, int cx, int cz, const float *p_pos, const float *p_neg, float *r_out) {
+// F1 / D2: what one cell changes in the terrain: heights (delta) and textures (tex -1 = no paint).
+struct CellGround {
+	std::vector<InflAcc> height;
+	std::vector<PaintAcc> paint;
+	CellGround() : height(DeltaStore::PIXELS), paint(DeltaStore::PIXELS) {}
+};
+
+// Turns the accumulated changes of all scenes into what is written, with the protect areas (D5) masked out. Flatten
+// needs the terrain the node starts from (scene.terrain).
+inline void finish_cell_ground(const Scene &p_scene, int cx, int cz, const CellGround &p_g, float *r_delta, int *r_tex, float *r_blend) {
 	const int n = DeltaStore::N;
 	const float vs = p_scene.terrain->vertex_spacing;
+	TerrainView::Cursor cur;
 	for (int j = 0; j < n; j++)
 		for (int i = 0; i < n; i++) {
 			const int k = j * n + i;
-			float h = p_pos[k] + p_neg[k];
-			if (h != 0.f && !p_scene.protect.empty()) h *= 1.f - p_scene.protect_factor((cx * n + i) * vs, (cz * n + j) * vs);
-			r_out[k] = h;
+			const float x = (cx * n + i) * vs, z = (cz * n + j) * vs;
+			const float keep = p_scene.protect.empty() ? 1.f : 1.f - p_scene.protect_factor(x, z);
+			float h = 0.f;
+			if (p_g.height[k].any()) {
+				float base = 0.f;
+				if (p_g.height[k].fw > 0.f && !p_scene.terrain->vertex_height(cx * n + i, cz * n + j, base, cur)) base = p_g.height[k].ft; // no data: nothing to level
+				h = p_g.height[k].result(base) * keep;
+			}
+			r_delta[k] = h;
+			int tex;
+			float bl;
+			p_g.paint[k].result(x, z, tex, bl);
+			bl *= keep;
+			r_tex[k] = bl >= 1.f / 255.f ? tex : -1;
+			r_blend[k] = r_tex[k] >= 0 ? bl : 0.f;
 		}
 }
 
@@ -498,30 +661,29 @@ public:
 		return res;
 	}
 
-	// F1: this scene's terrain change for cell (cx, cz), 32 x 32 pixels (row-major, pixel (i, j) at world
-	// ((cx*32+i)*spacing, (cz*32+j)*spacing)). Accumulates into r_pos (max) and r_neg (min), so several scenes (volumes)
-	// combine the same way instances of one scene do. Protect masks are not applied here (see finish_cell_delta).
-	void cell_influence(int cx, int cz, float *r_pos, float *r_neg) {
+	// F1 / D2: this scene's terrain changes for cell (cx, cz), 32 x 32 pixels (row-major, pixel (i, j) at world
+	// ((cx*32+i)*spacing, (cz*32+j)*spacing)). Accumulates, so several scenes (volumes) combine the same way instances
+	// of one scene do. Protect masks are applied in finish_cell_ground.
+	void cell_ground(int cx, int cz, CellGround &r_g) {
 		const int n = DeltaStore::N;
 		const float vs = scene.terrain->vertex_spacing;
 		const float x0 = cx * n * vs, z0 = cz * n * vs, x1 = x0 + n * vs, z1 = z0 + n * vs;
 		if (scene.region) { // nothing of this scene can reach a cell far from its volume
 			float reach = 0.f;
 			for (const LayerParams &L : scene.layers)
-				if (L.emit) reach = std::max(reach, L.influence_reach());
+				if (L.emit) reach = std::max({ reach, L.influence_reach(), L.paint_reach() });
 			if (!scene.region->intersects(x0 - reach, z0 - reach, x1 + reach, z1 + reach)) return;
 		}
 		std::vector<Infl> infl;
-		influences_near((int)scene.layers.size(), x0, z0, x1, z1, infl);
+		influences_near((int)scene.layers.size(), x0, z0, x1, z1, infl, true);
 		if (infl.empty()) return;
 		for (int j = 0; j < n; j++)
 			for (int i = 0; i < n; i++) {
 				const float x = (cx * n + i) * vs, z = (cz * n + j) * vs;
-				float &p = r_pos[j * n + i], &q = r_neg[j * n + i];
+				const int k = j * n + i;
 				for (const Infl &f : infl) {
-					const float v = influence_value(*f.L, *f.o, x, z);
-					p = std::max(p, v);
-					q = std::min(q, v);
+					if (f.L->influence.enabled) influence_add(*f.L, *f.o, x, z, r_g.height[k]);
+					if (f.L->paint.enabled) paint_add(*f.L, *f.o, x, z, r_g.paint[k]);
 				}
 			}
 	}
@@ -562,27 +724,26 @@ private:
 		const Instance *o;
 		const LayerParams *L;
 	};
-	// F1: instances of the emitted, influencing layers placed before layer p_below (all layers: p_below = size) whose
-	// mound / dip reaches the rect.
-	void influences_near(int p_below, float x0, float z0, float x1, float z1, std::vector<Infl> &r_out) {
+	// F1 / D2: instances of the emitted layers placed before layer p_below (all layers: p_below = size) whose mound,
+	// dip, flatten or paint reaches the rect. Paint only when p_paint (layers that see paint, and the writer).
+	void influences_near(int p_below, float x0, float z0, float x1, float z1, std::vector<Infl> &r_out, bool p_paint) {
 		for (int j = 0; j < p_below && j < (int)scene.layers.size(); j++) {
 			const LayerParams &T = scene.layers[j];
-			if (!T.emit || !T.influence.enabled) continue;
+			if (!T.emit) continue;
+			const float reach = std::max(T.influence_reach(), p_paint ? T.paint_reach() : 0.f);
+			if (reach <= 0.f) continue;
 			std::vector<const Instance *> tmp;
-			obstacles_near(j, x0, z0, x1, z1, T.influence_reach(), tmp);
+			obstacles_near(j, x0, z0, x1, z1, reach, tmp);
 			for (const Instance *o : tmp) r_out.push_back({ o, &T });
 		}
 	}
-	// Mounds take the highest, dips the deepest value (overlapping mounds do not pile up), then protect areas mask.
-	float influence_height(const std::vector<Infl> &p_infl, float x, float z) const {
-		float pos = 0.f, neg = 0.f;
-		for (const Infl &f : p_infl) {
-			const float v = influence_value(*f.L, *f.o, x, z);
-			pos = std::max(pos, v);
-			neg = std::min(neg, v);
-		}
-		const float h = pos + neg;
-		return h == 0.f || scene.protect.empty() ? h : h * (1.f - scene.protect_factor(x, z));
+	float influence_height(const std::vector<Infl> &p_infl, float x, float z, float p_base) const {
+		InflAcc a;
+		for (const Infl &f : p_infl)
+			if (f.L->influence.enabled) influence_add(*f.L, *f.o, x, z, a);
+		if (!a.any()) return 0.f;
+		const float h = a.result(p_base);
+		return scene.protect.empty() ? h : h * (1.f - scene.protect_factor(x, z));
 	}
 
 	bool terrain_ok(const LayerParams &L, float x, float z, uint64_t h, TerrainSample &ts, const std::vector<Infl> *p_infl = nullptr) {
@@ -600,7 +761,36 @@ private:
 		}
 		if (f < 1.f && u01(h, 11) >= f) return false; // soft edge: thin out density
 		if (!sample_terrain(*scene.terrain, x, z, ts, cursor)) return false;
-		if (p_infl && !p_infl->empty()) ts.y += influence_height(*p_infl, x, z); // F1: sits on the mounds of earlier layers
+		if (p_infl && !p_infl->empty()) { // F1: stands on the mounds of earlier layers, D6: and leans with them
+			const float h0 = influence_height(*p_infl, x, z, ts.y);
+			if (h0 != 0.f) {
+				const float e = 0.25f * scene.terrain->vertex_spacing;
+				const float dhx = (influence_height(*p_infl, x + e, z, ts.y) - influence_height(*p_infl, x - e, z, ts.y)) / (2.f * e);
+				const float dhz = (influence_height(*p_infl, x, z + e, ts.y) - influence_height(*p_infl, x, z - e, ts.y)) / (2.f * e);
+				const float gx = -ts.nx / ts.ny + dhx, gz = -ts.nz / ts.ny + dhz; // terrain slope + mound slope
+				const float inv = 1.f / std::sqrt(gx * gx + 1.f + gz * gz);
+				ts.nx = -gx * inv;
+				ts.ny = inv;
+				ts.nz = -gz * inv;
+			}
+			ts.y += h0;
+			if (L.see_paint) { // D2: the texture filters see the paint of earlier layers
+				PaintAcc pa;
+				for (const Infl &f : *p_infl)
+					if (f.L->paint.enabled) paint_add(*f.L, *f.o, x, z, pa);
+				int tex;
+				float bl;
+				pa.result(x, z, tex, bl);
+				if (tex >= 0 && !scene.protect.empty()) bl *= 1.f - scene.protect_factor(x, z);
+				if (tex >= 0 && bl >= 1.f / 255.f) {
+					if (ts.overlay == tex) ts.blend = std::max(ts.blend, bl);
+					else {
+						ts.overlay = tex;
+						ts.blend = bl;
+					}
+				}
+			}
+		}
 		if (ts.y < L.height_min || ts.y > L.height_max) return false;
 		float slope = std::acos(std::min(1.f, std::max(-1.f, ts.ny))) * (180.f / 3.14159265f);
 		if (slope < L.slope_min || slope > L.slope_max) return false;
@@ -658,7 +848,7 @@ private:
 
 		// F1: mounds and dips of layers placed before this one, so this layer sits on them
 		std::vector<Infl> infl;
-		influences_near(li, x0 - L.min_spacing, z0 - L.min_spacing, x1 + L.min_spacing, z1 + L.min_spacing, infl);
+		influences_near(li, x0 - L.min_spacing, z0 - L.min_spacing, x1 + L.min_spacing, z1 + L.min_spacing, infl, L.see_paint);
 
 		// 1) own candidates (+ neighbours within min_spacing for blue-noise ranking)
 		std::vector<Cand> own;
@@ -923,6 +1113,12 @@ private:
 		in.mesh_slot = L.mesh_ids.empty() ? 0 : pick_weighted(L.mesh_weights, (int)L.mesh_ids.size(), u01(c.h, 10)); // D8 weights
 		in.gx = c.x;
 		in.gz = c.z;
+		in.gy = c.ts.y;
+		// D6 sit on mound: the instance stands on its own mound (or in its own dip) instead of being bedded in
+		if (L.influence.enabled && L.influence.sit == 1 && (L.influence.type == 0 || L.influence.type == 1)) {
+			const float h = influence_value(L, in, in.gx, in.gz);
+			in.oy += scene.protect.empty() ? h : h * (1.f - scene.protect_factor(in.gx, in.gz));
+		}
 		return in;
 	}
 };
