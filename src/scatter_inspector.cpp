@@ -5,6 +5,7 @@
 
 #include <godot_cpp/classes/editor_interface.hpp>
 #include <godot_cpp/classes/editor_undo_redo_manager.hpp>
+#include <godot_cpp/classes/popup_menu.hpp>
 #include <godot_cpp/classes/resource_loader.hpp>
 #include <godot_cpp/classes/style_box_flat.hpp>
 #include <godot_cpp/classes/undo_redo.hpp>
@@ -17,6 +18,7 @@
 
 #include "core/layer_order.h"
 #include "scatter_editor_plugin.h"
+#include "scatter_status.h"
 #include "scatter_resources.h"
 #include "terrain_scatter.h"
 
@@ -112,8 +114,8 @@ std::vector<ScatterWarning> scatter_layer_warnings(const ScatterLayer *p_layer, 
 	if (!p_layer) return w;
 	const ScatterProfile *prof = owner_profile(p_layer);
 
-	if (prof && prof->has_solo() && p_layer->get_enabled() && !p_layer->get_solo()) {
-		w.push_back({ "", "Another layer is soloed, so this layer is hidden in the editor (its instances are cleared until solo is off)." });
+	if (prof && prof->has_isolated() && p_layer->get_enabled() && !p_layer->get_isolate()) {
+		w.push_back({ "", "Another layer is isolated, so this layer is hidden in the editor (its instances are cleared until Isolate is off)." });
 	}
 
 	// meshes
@@ -416,17 +418,25 @@ void ScatterAssetPicker::on_ids_focus_exited() {
 
 // ------------------------------------------------------------------ inspector plugin
 bool ScatterInspectorPlugin::_can_handle(Object *p_object) const {
-	return Object::cast_to<ScatterLayer>(p_object) || Object::cast_to<ScatterAvoidRule>(p_object) || Object::cast_to<ScatterProfile>(p_object);
+	return Object::cast_to<ScatterLayer>(p_object) || Object::cast_to<ScatterAvoidRule>(p_object) || Object::cast_to<ScatterProfile>(p_object) ||
+			Object::cast_to<TerrainScatter>(p_object);
 }
 
 void ScatterInspectorPlugin::_parse_begin(Object *p_object) {
 	if (Object::cast_to<ScatterProfile>(p_object)) return;
+	if (TerrainScatter *ts = Object::cast_to<TerrainScatter>(p_object)) { // A2: status line at the top of the inspector
+		ScatterStatusPanel *panel = memnew(ScatterStatusPanel);
+		panel->setup(ts);
+		add_custom_control(panel);
+		return;
+	}
 	ScatterInlineWarning *w = memnew(ScatterInlineWarning);
 	w->setup(p_object, ""); // warnings about the layer or rule as a whole
 	add_custom_control(w);
 }
 
 bool ScatterInspectorPlugin::_parse_property(Object *p_object, Variant::Type p_type, const String &p_name, PropertyHint p_hint_type, const String &p_hint_string, BitField<PropertyUsageFlags> p_usage_flags, bool p_wide) {
+	if (Object::cast_to<TerrainScatter>(p_object)) return false;
 	if (Object::cast_to<ScatterProfile>(p_object)) {
 		if (p_name != "layers") return false;
 		add_property_editor(p_name, memnew(ScatterLayerList)); // B5c
@@ -506,22 +516,6 @@ void ScatterLayerList::_bind_methods() {
 ScatterLayerList::ScatterLayerList() {
 	root = memnew(VBoxContainer);
 
-	HFlowContainer *presets = memnew(HFlowContainer);
-	Label *pl = memnew(Label);
-	pl->set_text("Preset:");
-	pl->set_tooltip_text("Replace the layers with a starting point. Meshes are guessed from the terrain's mesh names; layers without a match get none (a warning says so). Undo with Ctrl+Z.");
-	pl->set_mouse_filter(Control::MOUSE_FILTER_PASS);
-	presets->add_child(pl);
-	const PackedStringArray names = ScatterProfile::get_preset_names();
-	for (int i = 0; i < names.size(); i++) {
-		Button *b = memnew(Button);
-		b->set_text(names[i]);
-		b->set_tooltip_text(String("Replace the layers with the ") + names[i] + " preset. Undo with Ctrl+Z.");
-		b->connect("pressed", callable_mp(this, &ScatterLayerList::on_preset).bind(names[i]));
-		presets->add_child(b);
-	}
-	root->add_child(presets);
-
 	empty_label = memnew(Label);
 	empty_label->set_text("No layers yet. Add one, pick a preset, or drop ScatterLayer files here.");
 	empty_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
@@ -535,13 +529,18 @@ ScatterLayerList::ScatterLayerList() {
 	footer->set_mouse_filter(Control::MOUSE_FILTER_STOP); // drop target for "move to the end" and for layer files
 	Button *add = memnew(Button);
 	add->set_text("Add layer");
-	add->set_tooltip_text("Add a new layer at the bottom (placed last). Drop ScatterLayer files on the list to add saved layers.");
+	add->set_tooltip_text("Add a new layer at the bottom (placed last). Top is placed first; drag rows to reorder. Drop ScatterLayer files on the list to add saved layers.");
 	add->connect("pressed", callable_mp(this, &ScatterLayerList::on_add));
 	footer->add_child(add);
-	Label *hint = memnew(Label);
-	hint->set_text("Top is placed first. Drag rows to reorder.");
-	hint->add_theme_color_override("font_color", Color(0.7f, 0.7f, 0.7f));
-	footer->add_child(hint);
+	// presets: one menu instead of a row of five buttons
+	MenuButton *presets = memnew(MenuButton);
+	presets->set_text("Preset");
+	presets->set_flat(false);
+	presets->set_tooltip_text("Replace the layers with a starting point. Meshes are guessed from the terrain's mesh names; layers without a match get none (a warning says so). Undo with Ctrl+Z.");
+	const PackedStringArray names = ScatterProfile::get_preset_names();
+	for (int i = 0; i < names.size(); i++) presets->get_popup()->add_item(names[i], i);
+	presets->get_popup()->connect("id_pressed", callable_mp(this, &ScatterLayerList::on_preset_menu));
+	footer->add_child(presets);
 	root->add_child(footer);
 
 	preset_dialog = memnew(ConfirmationDialog);
@@ -626,37 +625,45 @@ void ScatterLayerList::rebuild_rows(const std::vector<Ref<ScatterLayer>> &p_laye
 		r.enabled->set_tooltip_text("Enabled");
 		r.enabled->connect("toggled", callable_mp(this, &ScatterLayerList::on_enabled_toggled).bind(i));
 		r.row->add_child(r.enabled);
-		r.solo = memnew(Button);
-		r.solo->set_text("Solo");
-		r.solo->set_toggle_mode(true);
-		r.solo->set_tooltip_text("Show only soloed layers in the editor (not saved, ignored in the game). Turn off before saving the terrain.");
-		r.solo->connect("toggled", callable_mp(this, &ScatterLayerList::on_solo_toggled).bind(i));
-		r.row->add_child(r.solo);
+		r.isolate = memnew(Button);
+		r.isolate->set_text("Isolate");
+		r.isolate->set_toggle_mode(true);
+		r.isolate->set_tooltip_text("Isolate: show only this layer in the editor (several can be isolated). The other layers' instances are cleared until you turn it off, so turn it off before saving the terrain. Not saved, ignored in the game.");
+		r.isolate->connect("toggled", callable_mp(this, &ScatterLayerList::on_isolate_toggled).bind(i));
+		r.row->add_child(r.isolate);
 		r.name = memnew(LineEdit);
 		r.name->set_h_size_flags(Control::SIZE_EXPAND_FILL);
-		r.name->set_custom_minimum_size(Vector2(80, 0));
+		r.name->set_custom_minimum_size(Vector2(60, 0));
 		r.name->set_tooltip_text("Layer name (avoid rules that point at the old name are renamed too).");
 		r.name->connect("text_submitted", callable_mp(this, &ScatterLayerList::on_name_submitted).bind(i));
 		r.name->connect("focus_exited", callable_mp(this, &ScatterLayerList::on_name_focus_exited).bind(i));
 		r.row->add_child(r.name);
 		r.summary = memnew(Label);
 		r.summary->set_mouse_filter(Control::MOUSE_FILTER_PASS);
+		r.summary->set_clip_text(true); // never forces the inspector wider; the tooltip has the details
+		r.summary->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_ELLIPSIS);
+		r.summary->set_custom_minimum_size(Vector2(40, 0));
+		r.summary->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+		r.summary->set_stretch_ratio(0.8f);
 		r.row->add_child(r.summary);
-		r.up = make_button("MoveUp", "Up", "Move up (placed earlier)");
-		r.up->connect("pressed", callable_mp(this, &ScatterLayerList::on_up).bind(i));
-		r.row->add_child(r.up);
-		r.down = make_button("MoveDown", "Down", "Move down (placed later)");
-		r.down->connect("pressed", callable_mp(this, &ScatterLayerList::on_down).bind(i));
-		r.row->add_child(r.down);
 		Button *edit = make_button("Edit", "Edit", "Edit all settings of this layer");
 		edit->connect("pressed", callable_mp(this, &ScatterLayerList::on_edit).bind(i));
 		r.row->add_child(edit);
-		Button *dup = make_button("Duplicate", "Copy", "Duplicate (the copy starts without meshes, so two layers never own the same mesh)");
-		dup->connect("pressed", callable_mp(this, &ScatterLayerList::on_duplicate).bind(i));
-		r.row->add_child(dup);
-		Button *rem = make_button("Remove", "X", "Remove this layer (its scattered instances are cleared; Ctrl+Z brings it back)");
-		rem->connect("pressed", callable_mp(this, &ScatterLayerList::on_remove).bind(i));
-		r.row->add_child(rem);
+		// less frequent actions in one menu, to keep the row narrow
+		r.menu = memnew(MenuButton);
+		Ref<Texture2D> more = icon("GuiTabMenuHl");
+		if (more.is_valid()) r.menu->set_button_icon(more);
+		else r.menu->set_text("...");
+		r.menu->set_tooltip_text("More: move, duplicate, remove");
+		PopupMenu *pm = r.menu->get_popup();
+		pm->add_icon_item(icon("MoveUp"), "Move up (placed earlier)", 0);
+		pm->add_icon_item(icon("MoveDown"), "Move down (placed later)", 1);
+		pm->add_separator();
+		pm->add_icon_item(icon("Duplicate"), "Duplicate (the copy starts without meshes)", 2);
+		pm->add_separator();
+		pm->add_icon_item(icon("Remove"), "Remove (its scattered instances are cleared)", 3);
+		pm->connect("id_pressed", callable_mp(this, &ScatterLayerList::on_row_menu).bind(i));
+		r.row->add_child(r.menu);
 
 		rows_box->add_child(r.row);
 		rows.push_back(r);
@@ -673,10 +680,11 @@ void ScatterLayerList::update_rows(const std::vector<Ref<ScatterLayer>> &p_layer
 		RowUi &r = rows[i];
 		r.row->drag_label = l->get_layer_name().is_empty() ? String("(unnamed)") : l->get_layer_name();
 		r.enabled->set_pressed_no_signal(l->get_enabled());
-		r.solo->set_pressed_no_signal(l->get_solo());
+		r.isolate->set_pressed_no_signal(l->get_isolate());
 		if (!r.name->has_focus() && r.name->get_text() != l->get_layer_name()) r.name->set_text(l->get_layer_name());
-		r.up->set_disabled(i == 0);
-		r.down->set_disabled(i == (int)p_layers.size() - 1);
+		PopupMenu *pm = r.menu->get_popup();
+		pm->set_item_disabled(pm->get_item_index(0), i == 0);
+		pm->set_item_disabled(pm->get_item_index(1), i == (int)p_layers.size() - 1);
 
 		const int n = l->get_mesh_ids().size();
 		String s = n == 0 ? String("no mesh") : (String::num_int64(n) + (n == 1 ? " mesh" : " meshes"));
@@ -772,8 +780,8 @@ void ScatterLayerList::on_enabled_toggled(bool p_on, int p_index) {
 	set_layer_property(p_index, "enabled", p_on, p_on ? "Enable scatter layer" : "Disable scatter layer");
 }
 
-void ScatterLayerList::on_solo_toggled(bool p_on, int p_index) {
-	set_layer_property(p_index, "solo", p_on, p_on ? "Solo scatter layer" : "Unsolo scatter layer");
+void ScatterLayerList::on_isolate_toggled(bool p_on, int p_index) {
+	set_layer_property(p_index, "isolate", p_on, p_on ? "Isolate scatter layer" : "Stop isolating scatter layer");
 }
 
 void ScatterLayerList::on_name_submitted(const String &p_text, int p_index) {
@@ -831,6 +839,20 @@ void ScatterLayerList::move_row(int p_from, int p_to) {
 	commit_rows("Reorder scatter layers", layers);
 }
 
+void ScatterLayerList::on_row_menu(int p_id, int p_index) {
+	switch (p_id) {
+		case 0: on_up(p_index); break;
+		case 1: on_down(p_index); break;
+		case 2: on_duplicate(p_index); break;
+		case 3: on_remove(p_index); break;
+	}
+}
+
+void ScatterLayerList::on_preset_menu(int p_id) {
+	const PackedStringArray names = ScatterProfile::get_preset_names();
+	if (p_id >= 0 && p_id < names.size()) on_preset(names[p_id]);
+}
+
 void ScatterLayerList::on_up(int p_index) {
 	move_row(p_index, p_index - 1);
 }
@@ -860,7 +882,7 @@ void ScatterLayerList::on_duplicate(int p_index) {
 	if (copy.is_null()) return;
 	copy->set_layer_name(String(sc::unique_name(std::string(layers[p_index]->get_layer_name().utf8().get_data()), layer_names(layers)).c_str()));
 	copy->set_mesh_ids(PackedInt32Array()); // one mesh is owned by one layer
-	copy->set_solo(false);
+	copy->set_isolate(false);
 	layers.insert(layers.begin() + p_index + 1, copy);
 	commit_rows("Duplicate scatter layer", layers);
 }

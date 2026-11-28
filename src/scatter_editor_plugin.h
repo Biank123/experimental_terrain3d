@@ -8,10 +8,14 @@
 #include <godot_cpp/classes/editor_plugin.hpp>
 #include <godot_cpp/classes/editor_undo_redo_manager.hpp>
 #include <godot_cpp/classes/h_box_container.hpp>
+#include <godot_cpp/classes/h_flow_container.hpp>
 #include <godot_cpp/classes/label.hpp>
 #include <godot_cpp/classes/progress_bar.hpp>
 #include <godot_cpp/classes/spin_box.hpp>
+#include <godot_cpp/classes/editor_node3d_gizmo_plugin.hpp>
+#include <godot_cpp/variant/rect2.hpp>
 #include <godot_cpp/variant/transform3d.hpp>
+#include <map>
 #include <godot_cpp/variant/string.hpp>
 
 using namespace godot;
@@ -23,7 +27,8 @@ class ScatterInspectorPlugin;
 // Phase 0: editor-side infrastructure. Registered at the EDITOR initialization level (see register_types.cpp), so it is
 // available as soon as the extension loads in the editor; there is nothing to enable in Project Settings > Plugins.
 // It tracks which TerrainScatter the user is working on (selected node, or the TerrainScatter that uses the selected
-// ScatterVolume) and shows a small toolbar in the 3D editor menu bar while one is selected.
+// ScatterVolume) and shows a small toolbar under the 3D viewport while one is selected. (It used to sit in the 3D editor's
+// menu bar, but that bar grows with its contents and pushed the docks aside whenever the status text changed length.)
 // Later items (A2 progress bar, B1 auto-setup, B2 curve editor, B5 inspector) hang off this class.
 class ScatterEditorPlugin : public EditorPlugin {
 	GDCLASS(ScatterEditorPlugin, EditorPlugin);
@@ -31,7 +36,7 @@ class ScatterEditorPlugin : public EditorPlugin {
 private:
 	static inline ScatterEditorPlugin *singleton = nullptr;
 
-	HBoxContainer *toolbar = nullptr;
+	HFlowContainer *toolbar = nullptr; // wraps onto a second row instead of widening the editor
 	Button *pause_button = nullptr;
 	Button *scatter_button = nullptr;
 	ProgressBar *progress_bar = nullptr; // A2: only visible while a run is going
@@ -43,6 +48,13 @@ private:
 	// B2: outline editor for the selected ScatterVolume, and its part of the toolbar (only shown for a volume)
 	ScatterOutlineEditor *outline = nullptr;
 	Ref<EditorInspectorPlugin> inspector_plugin; // B5b: mesh/texture pickers and inline warnings
+	Ref<EditorNode3DGizmoPlugin> gizmo_plugin; // A2: TerrainScatter icon, orange while busy
+	Label *warnings_label = nullptr; // A2: "3 warnings" in the toolbar (hover for the list)
+	float warnings_timer = 0.f;
+	std::map<uint64_t, Rect2> overlay_cancel_rects; // A2: Cancel button of the viewport overlay, per editor camera
+	bool overlay_busy = false;
+	void draw_progress_overlay(Control *p_overlay, Camera3D *p_camera);
+	void refresh_warnings_label();
 	HBoxContainer *outline_box = nullptr;
 	Button *outline_toggle = nullptr;
 	Button *smooth_button = nullptr;
@@ -78,6 +90,8 @@ public:
 
 	// The TerrainScatter the toolbar currently controls, or null.
 	TerrainScatter *get_target() const;
+	// A2: the status line for any TerrainScatter (same text as the toolbar): isolated layers, paused, progress, last result.
+	String status_for(TerrainScatter *p_target) const;
 	// B6: asks before Scatter all overwrites instances the scatter did not write. If you confirm, the dialog calls
 	// TerrainScatter::scatter_all_overwriting(). Nothing has been queued or changed when this is called.
 	void ask_overwrite(TerrainScatter *p_target, int64_t p_cells, int64_t p_instances);

@@ -1,0 +1,60 @@
+#pragma once
+
+#include <godot_cpp/classes/button.hpp>
+#include <godot_cpp/classes/editor_node3d_gizmo.hpp>
+#include <godot_cpp/classes/editor_node3d_gizmo_plugin.hpp>
+#include <godot_cpp/classes/label.hpp>
+#include <godot_cpp/classes/progress_bar.hpp>
+#include <godot_cpp/classes/v_box_container.hpp>
+#include <godot_cpp/variant/packed_string_array.hpp>
+#include <godot_cpp/variant/string.hpp>
+
+using namespace godot;
+
+class TerrainScatter;
+
+// A2: everything the user should know about a TerrainScatter in one list: the node's own warnings, its volumes'
+// warnings and the inline warnings of every layer it uses (missing mesh, ignored avoid rule, ...), each prefixed with
+// where it comes from. Editor only. Used by the toolbar, the inspector status panel and nothing at runtime.
+PackedStringArray scatter_collect_warnings(TerrainScatter *p_scatter);
+
+// A2: icon of every TerrainScatter in the 3D viewport. White when idle, orange while a scatter is running.
+class ScatterGizmoPlugin : public EditorNode3DGizmoPlugin {
+	GDCLASS(ScatterGizmoPlugin, EditorNode3DGizmoPlugin);
+
+private:
+	bool material_ready = false;
+
+protected:
+	static void _bind_methods() {}
+
+public:
+	bool _has_gizmo(Node3D *p_node) const override;
+	String _get_gizmo_name() const override { return "TerrainScatter"; }
+	void _redraw(const Ref<EditorNode3DGizmo> &p_gizmo) override;
+};
+
+// A2: read-only status at the top of the TerrainScatter inspector: the same status line as the toolbar, a progress
+// bar and Cancel while running, and the warnings (orange). Refreshes itself while visible.
+class ScatterStatusPanel : public VBoxContainer {
+	GDCLASS(ScatterStatusPanel, VBoxContainer);
+
+private:
+	uint64_t scatter_id = 0;
+	Label *status = nullptr;
+	ProgressBar *progress = nullptr;
+	Button *cancel = nullptr;
+	Label *warnings = nullptr;
+	float timer = 0.f;
+	float warn_timer = 0.f;
+	void refresh(bool p_warnings);
+	void on_cancel();
+
+protected:
+	static void _bind_methods() {}
+	void _notification(int p_what);
+
+public:
+	void setup(TerrainScatter *p_scatter);
+	ScatterStatusPanel();
+};

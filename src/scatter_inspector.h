@@ -11,6 +11,7 @@
 #include <godot_cpp/classes/h_flow_container.hpp>
 #include <godot_cpp/classes/label.hpp>
 #include <godot_cpp/classes/line_edit.hpp>
+#include <godot_cpp/classes/menu_button.hpp>
 #include <godot_cpp/classes/v_box_container.hpp>
 #include <godot_cpp/variant/packed_int32_array.hpp>
 #include <godot_cpp/variant/string.hpp>
@@ -115,7 +116,7 @@ public:
 };
 
 // B5c: replaces the raw `layers` array of a ScatterProfile with a list in placement order (top row is placed first):
-// enable, solo, rename, reorder (drag or arrows), edit, duplicate, remove, add, and preset buttons. Reordering rewrites
+// enable, isolate, rename, reorder (drag or arrows), edit, duplicate, remove, add, and preset buttons. Reordering rewrites
 // the priorities (top = highest), so priority numbers no longer need to be typed. Every action is one undo step.
 class ScatterLayerList : public EditorProperty {
 	GDCLASS(ScatterLayerList, EditorProperty);
@@ -124,11 +125,10 @@ private:
 	struct RowUi {
 		ScatterLayerRow *row = nullptr;
 		CheckBox *enabled = nullptr;
-		Button *solo = nullptr;
+		Button *isolate = nullptr;
 		LineEdit *name = nullptr;
 		Label *summary = nullptr;
-		Button *up = nullptr;
-		Button *down = nullptr;
+		MenuButton *menu = nullptr; // move up / down, duplicate, remove
 	};
 	VBoxContainer *root = nullptr;
 	VBoxContainer *rows_box = nullptr;
@@ -153,9 +153,11 @@ private:
 	void commit_rows(const String &p_action, const std::vector<Ref<ScatterLayer>> &p_rows);
 	void set_layer_property(int p_index, const StringName &p_property, const Variant &p_value, const String &p_action);
 	void on_enabled_toggled(bool p_on, int p_index);
-	void on_solo_toggled(bool p_on, int p_index);
+	void on_isolate_toggled(bool p_on, int p_index);
 	void on_name_submitted(const String &p_text, int p_index);
 	void on_name_focus_exited(int p_index);
+	void on_row_menu(int p_id, int p_index);
+	void on_preset_menu(int p_id);
 	void on_up(int p_index);
 	void on_down(int p_index);
 	void on_edit(int p_index);

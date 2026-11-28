@@ -85,10 +85,11 @@ public:
 	void relink_rules();
 
 	SC_PROP(bool, enabled, true)
-	// B5b: editor-only "show just this layer". While any layer of a profile is soloed, the editor scatters only the soloed
-	// layers (the others are treated as disabled, so their instances are cleared until solo is off again). Never saved
+	// B5b: editor-only "show just this layer" (Isolate in the layer list). While any layer of a profile is isolated, the
+	// editor scatters only the isolated layers (the others are treated as disabled, so their instances are cleared until
+	// Isolate is off again). Not shown in the layer's own inspector, never saved
 	// with the resource and ignored in a running game.
-	SC_PROP(bool, solo, false)
+	SC_PROP(bool, isolate, false)
 	String layer_name = String("layer");
 	void set_layer_name(String v) { layer_name = v; emit_changed(); refresh_sibling_rules(); }
 	String get_layer_name() const { return layer_name; }
@@ -165,9 +166,9 @@ public:
 	// priority = earlier in the list), in placement order. Uses the same ordering as the scatter itself.
 	PackedStringArray get_avoidable_names(const ScatterLayer *p_layer) const;
 	void notify_rules_changed();
-	// B5b: true when an enabled layer has solo on. Solo only applies inside the editor (see ScatterLayer::solo).
-	bool has_solo() const;
-	// B5b: whether p_layer is scattered right now, taking enabled and (in the editor) solo into account.
+	// B5b: true when an enabled layer is isolated. Isolate only applies inside the editor (see ScatterLayer::isolate).
+	bool has_isolated() const;
+	// B5b: whether p_layer is scattered right now, taking enabled and (in the editor) Isolate into account.
 	bool layer_is_active(const ScatterLayer *p_layer) const;
 
 	// B5c presets (scatter_presets.cpp): Meadow, Forest, Rocky Slope, Desert, Beach.

@@ -9,6 +9,7 @@
 #include "scatter_collider.h"
 #include "scatter_editor_plugin.h"
 #include "scatter_inspector.h"
+#include "scatter_status.h"
 #include "scatter_resources.h"
 #include "scatter_volume.h"
 #include "terrain_scatter.h"
@@ -23,6 +24,8 @@ void initialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_INTERNAL_CLASS(ScatterLayerRow); // B5c layer list
 		GDREGISTER_INTERNAL_CLASS(ScatterLayerList);
 		GDREGISTER_INTERNAL_CLASS(ScatterInspectorPlugin);
+		GDREGISTER_INTERNAL_CLASS(ScatterGizmoPlugin); // A2
+		GDREGISTER_INTERNAL_CLASS(ScatterStatusPanel);
 		GDREGISTER_INTERNAL_CLASS(ScatterEditorPlugin);
 		EditorPlugins::add_by_type<ScatterEditorPlugin>();
 		return;

@@ -10,6 +10,10 @@
 
 #include "scatter_inspector.h"
 #include "scatter_outline_editor.h"
+#include "scatter_status.h"
+#include <godot_cpp/classes/font.hpp>
+#include <godot_cpp/classes/style_box_flat.hpp>
+#include <godot_cpp/classes/input_event_mouse_button.hpp>
 #include "scatter_volume.h"
 #include "terrain_scatter.h"
 
@@ -43,7 +47,7 @@ TerrainScatter *ScatterEditorPlugin::get_target() const {
 void ScatterEditorPlugin::_enter_tree() {
 	singleton = this;
 
-	toolbar = memnew(HBoxContainer);
+	toolbar = memnew(HFlowContainer);
 	Label *title = memnew(Label);
 	title->set_text("Scatter");
 	toolbar->add_child(title);
@@ -68,18 +72,29 @@ void ScatterEditorPlugin::_enter_tree() {
 	progress_bar->set_show_percentage(false);
 	progress_bar->set_custom_minimum_size(Vector2(120, 0));
 	progress_bar->set_v_size_flags(Control::SIZE_SHRINK_CENTER);
-	progress_bar->hide();
-	toolbar->add_child(progress_bar);
 
 	cancel_button = memnew(Button);
 	cancel_button->set_text("Cancel");
 	cancel_button->set_tooltip_text("Stop the running scatter. Cells already written stay as they are.");
 	cancel_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_cancel_pressed));
-	cancel_button->hide();
-	toolbar->add_child(cancel_button);
+	cancel_button->set_disabled(true);
 
+	// Fixed sizes everywhere, and nothing is shown or hidden while scattering, so the bar never shifts or jitters.
 	status_label = memnew(Label);
+	status_label->set_custom_minimum_size(Vector2(380, 0));
+	status_label->set_clip_text(true);
+	status_label->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_ELLIPSIS);
+	status_label->set_mouse_filter(Control::MOUSE_FILTER_PASS); // tooltip = the full text
+	status_label->set_v_size_flags(Control::SIZE_SHRINK_CENTER);
 	toolbar->add_child(status_label);
+	toolbar->add_child(progress_bar);
+	toolbar->add_child(cancel_button);
+	warnings_label = memnew(Label); // A2: warnings in the status line
+	warnings_label->add_theme_color_override("font_color", Color(1.f, 0.68f, 0.3f));
+	warnings_label->set_mouse_filter(Control::MOUSE_FILTER_PASS); // so the tooltip shows
+	warnings_label->set_custom_minimum_size(Vector2(100, 0));
+	warnings_label->set_v_size_flags(Control::SIZE_SHRINK_CENTER);
+	toolbar->add_child(warnings_label);
 
 	// B2: outline editing, only while a ScatterVolume is selected
 	outline = new ScatterOutlineEditor(this);
@@ -129,9 +144,11 @@ void ScatterEditorPlugin::_enter_tree() {
 
 	inspector_plugin = Ref<EditorInspectorPlugin>(memnew(ScatterInspectorPlugin));
 	add_inspector_plugin(inspector_plugin);
+	gizmo_plugin = Ref<EditorNode3DGizmoPlugin>(memnew(ScatterGizmoPlugin));
+	add_node_3d_gizmo_plugin(gizmo_plugin);
 
 	toolbar->hide(); // shown by _make_visible when a TerrainScatter or ScatterVolume is selected
-	add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU, toolbar);
+	add_control_to_container(CONTAINER_SPATIAL_EDITOR_BOTTOM, toolbar);
 	set_process(true);
 }
 
@@ -141,8 +158,14 @@ void ScatterEditorPlugin::_exit_tree() {
 		remove_inspector_plugin(inspector_plugin);
 		inspector_plugin.unref();
 	}
+	if (gizmo_plugin.is_valid()) {
+		remove_node_3d_gizmo_plugin(gizmo_plugin);
+		gizmo_plugin.unref();
+	}
+	warnings_label = nullptr;
+	overlay_cancel_rects.clear();
 	if (toolbar) {
-		remove_control_from_container(CONTAINER_SPATIAL_EDITOR_MENU, toolbar);
+		remove_control_from_container(CONTAINER_SPATIAL_EDITOR_BOTTOM, toolbar);
 		toolbar->queue_free();
 		toolbar = nullptr;
 		pause_button = nullptr;
@@ -200,6 +223,18 @@ void ScatterEditorPlugin::_make_visible(bool p_visible) {
 
 // ------------------------------------------------------------------ B2 outline editor
 int32_t ScatterEditorPlugin::_forward_3d_gui_input(Camera3D *p_viewport_camera, const Ref<InputEvent> &p_event) {
+	// A2: Cancel on the viewport progress overlay
+	Ref<InputEventMouseButton> mb = p_event;
+	if (mb.is_valid() && mb->is_pressed() && mb->get_button_index() == MOUSE_BUTTON_LEFT && p_viewport_camera) {
+		auto it = overlay_cancel_rects.find(p_viewport_camera->get_instance_id());
+		TerrainScatter *t = get_target();
+		if (t && t->is_busy() && it != overlay_cancel_rects.end() && it->second.has_point(mb->get_position())) {
+			t->cancel_run();
+			refresh_toolbar(true);
+			update_overlays();
+			return AFTER_GUI_INPUT_STOP;
+		}
+	}
 	if (!outline || edited_volume_id == 0) return AFTER_GUI_INPUT_PASS;
 	const int32_t r = outline->gui_input(p_viewport_camera, p_event);
 	if (r == AFTER_GUI_INPUT_STOP) refresh_outline_toolbar();
@@ -225,8 +260,59 @@ Camera3D *ScatterEditorPlugin::camera_for_overlay(Control *p_overlay) const {
 }
 
 void ScatterEditorPlugin::_forward_3d_draw_over_viewport(Control *p_viewport_control) {
-	if (!outline || edited_volume_id == 0) return;
-	outline->draw(p_viewport_control, camera_for_overlay(p_viewport_control));
+	Camera3D *cam = camera_for_overlay(p_viewport_control);
+	if (outline && edited_volume_id != 0) outline->draw(p_viewport_control, cam);
+	draw_progress_overlay(p_viewport_control, cam);
+}
+
+// A2: a small panel at the top of each 3D view while a scatter runs: status, progress bar and a Cancel button.
+void ScatterEditorPlugin::draw_progress_overlay(Control *p_overlay, Camera3D *p_camera) {
+	const uint64_t cam_id = p_camera ? p_camera->get_instance_id() : 0;
+	TerrainScatter *t = get_target();
+	if (!t || !t->is_busy() || !p_overlay) {
+		overlay_cancel_rects.erase(cam_id);
+		return;
+	}
+	Ref<Font> font = p_overlay->get_theme_default_font();
+	const int fsize = p_overlay->get_theme_default_font_size();
+	const float w = Math::min(420.f, p_overlay->get_size().x - 24.f);
+	const float line = (float)fsize + 8.f;
+	const Rect2 panel(Vector2((p_overlay->get_size().x - w) * 0.5f, 44.f), Vector2(w, line + 18.f));
+	Ref<StyleBoxFlat> bg;
+	bg.instantiate();
+	bg->set_bg_color(Color(0.08f, 0.08f, 0.1f, 0.82f));
+	bg->set_border_color(Color(1.f, 0.55f, 0.1f));
+	bg->set_border_width_all(1);
+	bg->set_corner_radius_all(5);
+	p_overlay->draw_style_box(bg, panel);
+
+	const float cancel_w = 70.f;
+	const Rect2 cancel(Vector2(panel.position.x + panel.size.x - cancel_w - 6.f, panel.position.y + 5.f), Vector2(cancel_w, line));
+	p_overlay->draw_rect(cancel, Color(0.3f, 0.3f, 0.34f));
+	p_overlay->draw_rect(cancel, Color(1, 1, 1, 0.35f), false, 1.f);
+	if (font.is_valid()) {
+		p_overlay->draw_string(font, Vector2(cancel.position.x, cancel.position.y + line - 6.f), "Cancel", HORIZONTAL_ALIGNMENT_CENTER, cancel_w, fsize, Color(1, 1, 1));
+		p_overlay->draw_string(font, Vector2(panel.position.x + 10.f, panel.position.y + line - 1.f), status_for(t), HORIZONTAL_ALIGNMENT_LEFT, panel.size.x - cancel_w - 26.f, fsize, Color(1, 1, 1));
+	}
+	const int64_t total = t->get_progress_total_cells();
+	const float f = total > 0 ? Math::clamp((float)t->get_progress_done_cells() / (float)total, 0.f, 1.f) : 0.f;
+	const Rect2 bar(Vector2(panel.position.x + 10.f, panel.position.y + panel.size.y - 9.f), Vector2(panel.size.x - cancel_w - 26.f, 4.f));
+	p_overlay->draw_rect(bar, Color(1, 1, 1, 0.15f));
+	p_overlay->draw_rect(Rect2(bar.position, Vector2(bar.size.x * f, bar.size.y)), Color(1.f, 0.55f, 0.1f));
+	overlay_cancel_rects[cam_id] = cancel;
+}
+
+void ScatterEditorPlugin::refresh_warnings_label() {
+	if (!warnings_label) return;
+	TerrainScatter *t = get_target();
+	const PackedStringArray w = t ? scatter_collect_warnings(t) : PackedStringArray();
+	if (w.is_empty()) { // keep its slot so nothing to the right moves
+		warnings_label->set_text(String());
+		warnings_label->set_tooltip_text(String());
+		return;
+	}
+	warnings_label->set_text(String("| ") + String::num_int64(w.size()) + (w.size() == 1 ? " warning" : " warnings"));
+	warnings_label->set_tooltip_text(String("\n").join(w) + "\n\nThe TerrainScatter inspector lists them too.");
 }
 
 void ScatterEditorPlugin::on_outline_toggled(bool p_pressed) {
@@ -302,8 +388,13 @@ void ScatterEditorPlugin::on_cancel_pressed() {
 String ScatterEditorPlugin::compute_status() const {
 	TerrainScatter *t = get_target();
 	if (!t) return "No TerrainScatter found";
-	const PackedStringArray solo = t->get_solo_layer_names();
-	const String prefix = solo.is_empty() ? String() : String("Solo: ") + String(", ").join(solo) + "  |  ";
+	return status_for(t);
+}
+
+String ScatterEditorPlugin::status_for(TerrainScatter *t) const {
+	if (!t) return String();
+	const PackedStringArray isolated = t->get_isolated_layer_names();
+	const String prefix = isolated.is_empty() ? String() : String("Isolated: ") + String(", ").join(isolated) + "  |  ";
 	return prefix + compute_status_body(t);
 }
 
@@ -337,17 +428,16 @@ void ScatterEditorPlugin::refresh_toolbar(bool p_force) {
 	if (t) pause_button->set_pressed_no_signal(t->get_pause_updates()); // keeps the button right when the property is changed in the inspector
 	const bool busy = t && t->is_busy();
 	if (progress_bar && cancel_button) {
-		progress_bar->set_visible(busy);
-		cancel_button->set_visible(busy);
-		if (busy) {
-			const int64_t total = t->get_progress_total_cells();
-			progress_bar->set_value(total > 0 ? (double)t->get_progress_done_cells() / (double)total : 0.0);
-		}
+		cancel_button->set_disabled(!busy);
+		const int64_t total = busy ? t->get_progress_total_cells() : 0;
+		progress_bar->set_value(total > 0 ? (double)t->get_progress_done_cells() / (double)total : 0.0);
+		progress_bar->set_modulate(busy ? Color(1, 1, 1) : Color(1, 1, 1, 0.35f));
 	}
 	String s = compute_status();
 	if (p_force || s != last_status) {
 		last_status = s;
 		status_label->set_text(s);
+		status_label->set_tooltip_text(s);
 	}
 }
 
@@ -375,8 +465,18 @@ void ScatterEditorPlugin::_process(double p_delta) {
 	if (status_timer > 0.f) return;
 	status_timer = 0.1f; // fast enough for a smooth progress bar, slow enough to cost nothing
 	refresh_toolbar(false);
+	warnings_timer -= 0.1f;
+	if (warnings_timer <= 0.f) {
+		warnings_timer = 0.5f;
+		refresh_warnings_label();
+	}
+	TerrainScatter *t = get_target();
+	const bool busy = t && t->is_busy();
 	if (edited_volume_id != 0) {
 		refresh_outline_toolbar();
 		update_overlays(); // picks up inspector edits (falloff, negative, profile density) and undo/redo
+	} else if (busy || busy != overlay_busy) {
+		update_overlays(); // A2: progress overlay (and remove it once when the run ends)
 	}
+	overlay_busy = busy;
 }

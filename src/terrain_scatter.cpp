@@ -354,22 +354,22 @@ PackedStringArray TerrainScatter::_get_configuration_warnings() const {
 		w.push_back("Only negative or disabled volumes found, so there is nowhere to scatter. Add or enable a positive volume.");
 	}
 	if (profile.is_null() && !volume_with_profile) w.push_back("No ScatterProfile assigned. Assign one here, or on each volume.");
-	const PackedStringArray solo = get_solo_layer_names();
-	if (!solo.is_empty()) {
-		w.push_back(String("Solo is on (") + String(", ").join(solo) + "): only soloed layers are scattered, the other layers' instances are cleared until you turn solo off. Turn it off before saving the terrain.");
+	const PackedStringArray isolated = get_isolated_layer_names();
+	if (!isolated.is_empty()) {
+		w.push_back(String("Isolate is on (") + String(", ").join(isolated) + "): only isolated layers are scattered, the other layers' instances are cleared until you turn Isolate off. Turn it off before saving the terrain.");
 	}
 	if (paused) w.push_back("pause_updates is on: edits are not re-scattered until you turn it off. Use scatter_all_now to scatter manually.");
 	return w;
 }
 
-PackedStringArray TerrainScatter::get_solo_layer_names() const {
+PackedStringArray TerrainScatter::get_isolated_layer_names() const {
 	PackedStringArray out;
 	auto add = [&](const Ref<ScatterProfile> &p) {
-		if (p.is_null() || !p->has_solo()) return;
+		if (p.is_null() || !p->has_isolated()) return;
 		Array ls = p->get_layers();
 		for (int i = 0; i < ls.size(); i++) {
 			Ref<ScatterLayer> l = ls[i];
-			if (l.is_valid() && l->get_enabled() && l->get_solo() && !out.has(l->get_layer_name())) out.push_back(l->get_layer_name());
+			if (l.is_valid() && l->get_enabled() && l->get_isolate() && !out.has(l->get_layer_name())) out.push_back(l->get_layer_name());
 		}
 	};
 	add(profile);
@@ -658,7 +658,7 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 	Array layers = prof->get_layers();
 	for (int i = 0; i < layers.size(); i++) {
 		Ref<ScatterLayer> l = layers[i];
-		if (l.is_null() || !prof->layer_is_active(l.ptr())) continue; // B5b: in the editor, solo hides the other layers
+		if (l.is_null() || !prof->layer_is_active(l.ptr())) continue; // B5b: in the editor, Isolate hides the other layers
 		entries.push_back({ l });
 	}
 	std::stable_sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) { return a.layer->get_priority() > b.layer->get_priority(); });
@@ -1387,9 +1387,11 @@ void TerrainScatter::finish_run() {
 	last_skipped_foreign_cells = skipped_foreign_cells;
 	last_restarted_cells = restarted_cells;
 	restarted_cells = 0;
-	if (skipped_foreign_cells > 0) {
+	// Said once per new count, not after every live update (the toolbar's Done line keeps showing it).
+	if (skipped_foreign_cells > 0 && skipped_foreign_cells != warned_foreign_cells) {
 		UtilityFunctions::push_warning(String("TerrainScatter: left ") + String::num_int64(skipped_foreign_cells) + " cell(s) alone because they hold instances of an owned mesh id that this scatter did not write (hand-painted?). Use Scatter all to review and overwrite them.");
 	}
+	warned_foreign_cells = skipped_foreign_cells;
 	skipped_foreign_cells = 0;
 	end_run_cleanup("");
 	if (debug_log) UtilityFunctions::print("TerrainScatter: run finished", use_preview ? " (low-density preview)" : "", ", ", last_instance_count, " instances in ", last_duration_ms, " ms.");
@@ -1398,6 +1400,10 @@ void TerrainScatter::finish_run() {
 }
 
 void TerrainScatter::_process(double p_delta) {
+	if (Engine::get_singleton()->is_editor_hint() && is_busy() != gizmo_busy) {
+		gizmo_busy = is_busy();
+		update_gizmos(); // A2: icon turns orange while busy
+	}
 	volume_scan_timer -= (float)p_delta;
 	if (volume_scan_timer <= 0.f) {
 		volume_scan_timer = 1.f;

@@ -75,17 +75,17 @@ void ScatterProfile::notify_rules_changed() {
 	}
 }
 
-bool ScatterProfile::has_solo() const {
+bool ScatterProfile::has_isolated() const {
 	for (int i = 0; i < layers.size(); i++) {
 		Ref<ScatterLayer> l = layers[i];
-		if (l.is_valid() && l->get_enabled() && l->get_solo()) return true;
+		if (l.is_valid() && l->get_enabled() && l->get_isolate()) return true;
 	}
 	return false;
 }
 
 bool ScatterProfile::layer_is_active(const ScatterLayer *p_layer) const {
 	if (!p_layer || !p_layer->get_enabled()) return false;
-	if (Engine::get_singleton()->is_editor_hint() && has_solo()) return p_layer->get_solo();
+	if (Engine::get_singleton()->is_editor_hint() && has_isolated()) return p_layer->get_isolate();
 	return true;
 }
 
@@ -139,22 +139,37 @@ void ScatterCollisionEntry::_bind_methods() {
 	SC_BIND(ScatterCollisionEntry, mesh_ids, Variant::PACKED_INT32_ARRAY)
 }
 
-// B5c: properties grouped in plain language. The first ones (What) are always visible; the groups fold.
-// Saved files are not affected: properties are stored by name, not by group.
+// Property layout (groups and order) as before B5c, which renamed the groups; the original names were kept on request.
 void ScatterLayer::_bind_methods() {
-	// What
 	SC_BIND(ScatterLayer, enabled, Variant::BOOL)
-	ClassDB::bind_method(D_METHOD("set_solo", "value"), &ScatterLayer::set_solo);
-	ClassDB::bind_method(D_METHOD("get_solo"), &ScatterLayer::get_solo);
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "solo", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_solo", "get_solo"); // not saved
+	// B5b isolate: toggled from the profile's layer list only. Usage NONE: not in the layer inspector, never saved.
+	ClassDB::bind_method(D_METHOD("set_isolate", "value"), &ScatterLayer::set_isolate);
+	ClassDB::bind_method(D_METHOD("get_isolate"), &ScatterLayer::get_isolate);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "isolate", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_isolate", "get_isolate");
 	SC_BIND(ScatterLayer, layer_name, Variant::STRING)
+	SC_BIND(ScatterLayer, priority, Variant::INT)
 	SC_BIND(ScatterLayer, mesh_ids, Variant::PACKED_INT32_ARRAY)
+	SC_BIND(ScatterLayer, seed, Variant::INT)
 
-	ADD_GROUP("How many", "");
+	ADD_GROUP("Placement", "");
 	SC_BIND_RANGE(ScatterLayer, density, Variant::FLOAT, "0.0001,64,0.0001,or_greater,suffix:/m2")
 	SC_BIND_RANGE(ScatterLayer, min_spacing, Variant::FLOAT, "0,100,0.01,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterLayer, footprint_radius, Variant::FLOAT, "0,50,0.01,or_greater,suffix:m")
+	SC_BIND(ScatterLayer, footprint_from_mesh, Variant::BOOL)
+	SC_BIND(ScatterLayer, use_exclusion_raster, Variant::BOOL)
+	SC_BIND_RANGE(ScatterLayer, raster_resolution, Variant::FLOAT, "0.05,4,0.01,or_greater,suffix:m/px")
 
-	ADD_GROUP("Where", "");
+	ADD_GROUP("Transform", "");
+	SC_BIND_RANGE(ScatterLayer, scale_min, Variant::FLOAT, "0.01,50,0.01,or_greater")
+	SC_BIND_RANGE(ScatterLayer, scale_max, Variant::FLOAT, "0.01,50,0.01,or_greater")
+	SC_BIND_RANGE(ScatterLayer, y_scale_variation, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_RANGE(ScatterLayer, yaw_random, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_RANGE(ScatterLayer, tilt_max_degrees, Variant::FLOAT, "0,90,0.1,suffix:deg")
+	SC_BIND_RANGE(ScatterLayer, align_to_normal, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_RANGE(ScatterLayer, sink_depth, Variant::FLOAT, "-5,5,0.01,or_less,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterLayer, color_variation, Variant::FLOAT, "0,1,0.01")
+
+	ADD_GROUP("Filters", "");
 	SC_BIND_RANGE(ScatterLayer, slope_min_degrees, Variant::FLOAT, "0,90,0.1,suffix:deg")
 	SC_BIND_RANGE(ScatterLayer, slope_max_degrees, Variant::FLOAT, "0,90,0.1,suffix:deg")
 	SC_BIND_RANGE(ScatterLayer, height_min, Variant::FLOAT, "-1000,1000,0.1,or_less,or_greater,suffix:m")
@@ -166,24 +181,7 @@ void ScatterLayer::_bind_methods() {
 	SC_BIND_RANGE(ScatterLayer, noise_frequency, Variant::FLOAT, "0.0001,2,0.0001,or_greater,suffix:/m")
 	SC_BIND_RANGE(ScatterLayer, noise_threshold, Variant::FLOAT, "0,1,0.01")
 	SC_BIND_RANGE(ScatterLayer, noise_softness, Variant::FLOAT, "0,0.5,0.01")
-
-	ADD_GROUP("Looks", "");
-	SC_BIND_RANGE(ScatterLayer, scale_min, Variant::FLOAT, "0.01,50,0.01,or_greater")
-	SC_BIND_RANGE(ScatterLayer, scale_max, Variant::FLOAT, "0.01,50,0.01,or_greater")
-	SC_BIND_RANGE(ScatterLayer, y_scale_variation, Variant::FLOAT, "0,1,0.01")
-	SC_BIND_RANGE(ScatterLayer, yaw_random, Variant::FLOAT, "0,1,0.01")
-	SC_BIND_RANGE(ScatterLayer, tilt_max_degrees, Variant::FLOAT, "0,90,0.1,suffix:deg")
-	SC_BIND_RANGE(ScatterLayer, align_to_normal, Variant::FLOAT, "0,1,0.01")
-	SC_BIND_RANGE(ScatterLayer, sink_depth, Variant::FLOAT, "-5,5,0.01,or_less,or_greater,suffix:m")
-	SC_BIND_RANGE(ScatterLayer, color_variation, Variant::FLOAT, "0,1,0.01")
-
-	ADD_GROUP("Rules", "");
-	SC_BIND(ScatterLayer, priority, Variant::INT)
-	SC_BIND_RANGE(ScatterLayer, footprint_radius, Variant::FLOAT, "0,50,0.01,or_greater,suffix:m")
-	SC_BIND(ScatterLayer, footprint_from_mesh, Variant::BOOL)
-	ClassDB::bind_method(D_METHOD("set_avoid", "value"), &ScatterLayer::set_avoid);
-	ClassDB::bind_method(D_METHOD("get_avoid"), &ScatterLayer::get_avoid);
-	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "avoid", PROPERTY_HINT_TYPE_STRING, typed_array_hint("ScatterAvoidRule")), "set_avoid", "get_avoid");
+	SC_BIND_RANGE(ScatterLayer, noise_octaves, Variant::INT, "1,6,1")
 
 	ADD_GROUP("Collision", "");
 	ClassDB::bind_method(D_METHOD("set_collision", "value"), &ScatterLayer::set_collision);
@@ -191,18 +189,17 @@ void ScatterLayer::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "collision", PROPERTY_HINT_RESOURCE_TYPE, "ScatterCollisionShape"), "set_collision", "get_collision");
 	ADD_SIGNAL(MethodInfo("collision_changed"));
 
-	ADD_GROUP("Advanced", "");
-	SC_BIND(ScatterLayer, seed, Variant::INT)
-	SC_BIND(ScatterLayer, use_exclusion_raster, Variant::BOOL)
-	SC_BIND_RANGE(ScatterLayer, raster_resolution, Variant::FLOAT, "0.05,4,0.01,or_greater,suffix:m/px")
-	SC_BIND_RANGE(ScatterLayer, noise_octaves, Variant::INT, "1,6,1")
+	ADD_GROUP("Overlap", "");
+	ClassDB::bind_method(D_METHOD("set_avoid", "value"), &ScatterLayer::set_avoid);
+	ClassDB::bind_method(D_METHOD("get_avoid"), &ScatterLayer::get_avoid);
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "avoid", PROPERTY_HINT_TYPE_STRING, typed_array_hint("ScatterAvoidRule")), "set_avoid", "get_avoid");
 }
 
 void ScatterProfile::_bind_methods() {
 	SC_BIND(ScatterProfile, global_seed, Variant::INT)
 	ClassDB::bind_method(D_METHOD("set_layers", "value"), &ScatterProfile::set_layers);
 	ClassDB::bind_method(D_METHOD("get_layers"), &ScatterProfile::get_layers);
-	ClassDB::bind_method(D_METHOD("has_solo"), &ScatterProfile::has_solo);
+	ClassDB::bind_method(D_METHOD("has_isolated"), &ScatterProfile::has_isolated);
 	ClassDB::bind_static_method("ScatterProfile", D_METHOD("get_preset_names"), &ScatterProfile::get_preset_names);
 	ClassDB::bind_static_method("ScatterProfile", D_METHOD("make_preset_layers", "name", "assets"), &ScatterProfile::make_preset_layers, DEFVAL(Variant()));
 	ClassDB::bind_method(D_METHOD("apply_preset", "name", "assets"), &ScatterProfile::apply_preset, DEFVAL(Variant()));

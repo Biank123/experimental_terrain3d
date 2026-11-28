@@ -677,7 +677,7 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 			if (!v->get_enabled()) label = "disabled";
 			else if (v->get_negative()) label = "hole";
 			else label = String("~") + with_commas((int64_t)std::llround(v->estimate_instance_count())) + " instances";
-			label += String("  ·  ") + String::num_int64(c->get_point_count()) + " points";
+			label += String::utf8("  ·  ") + String::num_int64(c->get_point_count()) + " points";
 			text(s + Vector2(-200.f, 30.f), label, HORIZONTAL_ALIGNMENT_CENTER, 400.f, Color(1, 1, 1));
 		}
 		const bool radius_hot = hover_kind == HIT_RADIUS || (dragging && drag_kind == HIT_RADIUS);

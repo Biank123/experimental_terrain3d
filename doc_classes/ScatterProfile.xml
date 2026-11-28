@@ -31,10 +31,10 @@
 				Replaces [member layers] with [method make_preset_layers]. In the editor, the preset buttons do the same with undo.
 			</description>
 		</method>
-		<method name="has_solo" qualifiers="const">
+		<method name="has_isolated" qualifiers="const">
 			<return type="bool" />
 			<description>
-				True when an enabled layer has [member ScatterLayer.solo] on.
+				True when an enabled layer is isolated ([member ScatterLayer.isolate]).
 			</description>
 		</method>
 	</methods>
@@ -44,7 +44,7 @@
 		</member>
 		<member name="layers" type="Array" setter="set_layers" getter="get_layers" default="[]">
 			The kinds of objects to scatter ([ScatterLayer]). Layers with a higher [member ScatterLayer.priority] are placed first.
-			In the inspector this is a list in placement order: the top row is placed first. Drag rows (or use the arrows) to reorder; that rewrites the priorities (top = highest, in steps of 10). Each row has enabled, solo, the name (renaming also updates avoid rules that point at it), edit, duplicate (the copy starts without meshes) and remove. [b]Add layer[/b] adds one at the bottom, ScatterLayer files dropped from the FileSystem dock are inserted where you drop them, and the preset buttons replace the layers with a starting point. Removing a layer clears its scattered instances. Every action can be undone.
+			In the inspector this is a list in placement order: the top row is placed first. Drag rows (or use Move up / Move down in a row's menu) to reorder; that rewrites the priorities (top = highest, in steps of 10). Each row has enabled, Isolate, the name (renaming also updates avoid rules that point at it), edit, and a menu with move, duplicate (the copy starts without meshes) and remove. [b]Add layer[/b] adds one at the bottom, ScatterLayer files dropped from the FileSystem dock are inserted where you drop them, and the [b]Preset[/b] menu replaces the layers with a starting point. Removing a layer clears its scattered instances. Every action can be undone.
 		</member>
 	</members>
 </class>

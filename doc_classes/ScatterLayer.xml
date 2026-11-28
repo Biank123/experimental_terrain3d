@@ -12,8 +12,8 @@
 		<member name="enabled" type="bool" setter="set_enabled" getter="get_enabled" default="true">
 			Turn this layer on or off.
 		</member>
-		<member name="solo" type="bool" setter="set_solo" getter="get_solo" default="false">
-			Show only this layer, to judge it on its own. While any layer of a profile is soloed, the editor scatters only the soloed layers (several can be soloed at once). The other layers are treated as disabled, so their instances are cleared until you turn solo off. Solo is never saved with the scene and is ignored in a running game. The TerrainScatter node and the toolbar say when solo is on: turn it off before saving the terrain, or the saved terrain data will miss the other layers.
+		<member name="isolate" type="bool" setter="set_isolate" getter="get_isolate" default="false">
+			Show only this layer, to judge it on its own (the [b]Isolate[/b] button in the profile's layer list; not shown in the layer's own inspector). While any layer of a profile is isolated, the editor scatters only the isolated layers (several can be isolated at once). The other layers are treated as disabled, so their instances are cleared until Isolate is off. Never saved with the scene and ignored in a running game. The TerrainScatter node and the toolbar say when a layer is isolated: turn it off before saving the terrain, or the saved terrain data will miss the other layers.
 		</member>
 		<member name="layer_name" type="String" setter="set_layer_name" getter="get_layer_name" default="&quot;layer&quot;">
 			Name used by other layers' avoid rules. Keep names unique within a profile.
