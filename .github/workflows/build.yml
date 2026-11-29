@@ -82,7 +82,7 @@ jobs:
           cp -r "$ADDON" dist/addons/
           rm -f dist/addons/terrain3d_scatter/bin/BUILD_ME.txt
           cp README.md dist/addons/terrain3d_scatter/
-          [ -f LICENSE ] && cp LICENSE dist/addons/terrain3d_scatter/ || true
+          cp LICENSE CHANGELOG.md dist/addons/terrain3d_scatter/
           ls -la dist/addons/terrain3d_scatter/bin
           # all six libraries the .gdextension file points at must be there
           for f in $(grep -o 'bin/[^"]*' "$ADDON/terrain3d_scatter.gdextension"); do

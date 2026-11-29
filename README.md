@@ -486,3 +486,7 @@ Inspector tooltips and help pages are generated from `doc_classes/*.xml` at buil
 | `doc_classes/` | Class reference (tooltips and help) |
 | `tests/core_test.cpp` | Unit tests |
 | `project/addons/terrain3d_scatter/` | The addon as installed in a project |
+
+## License
+
+MIT. See [LICENSE](LICENSE). Release history: [CHANGELOG.md](CHANGELOG.md).
