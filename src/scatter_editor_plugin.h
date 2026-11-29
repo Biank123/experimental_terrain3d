@@ -10,6 +10,7 @@
 #include <godot_cpp/classes/h_box_container.hpp>
 #include <godot_cpp/classes/h_flow_container.hpp>
 #include <godot_cpp/classes/label.hpp>
+#include <godot_cpp/classes/option_button.hpp>
 #include <godot_cpp/classes/progress_bar.hpp>
 #include <godot_cpp/classes/spin_box.hpp>
 #include <godot_cpp/classes/editor_node3d_gizmo_plugin.hpp>
@@ -59,6 +60,8 @@ private:
 	Button *outline_toggle = nullptr;
 	Button *smooth_button = nullptr;
 	Button *delete_point_button = nullptr;
+	OptionButton *handle_mode = nullptr; // P2: handle type of the selected path point
+	Button *smooth_all_button = nullptr;
 	Label *point_height_label = nullptr; // D3: height of the selected path point
 	SpinBox *point_height = nullptr;
 	Button *ground_button = nullptr;
@@ -81,6 +84,8 @@ private:
 	void on_smooth_pressed();
 	void on_delete_point_pressed();
 	void on_point_height_changed(double p_value);
+	void on_handle_mode_selected(int p_index);
+	void on_smooth_all_pressed();
 	void on_ground_pressed();
 	void on_point_width_changed(double p_value);
 	void on_circle_pressed();

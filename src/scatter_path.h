@@ -45,6 +45,7 @@ private:
 	float edge_scale = 0.5f;
 	// width per point and random variation along the path (both add to width x width_curve, in metres)
 	PackedFloat32Array point_width_offsets; // one per curve point; missing = 0
+	PackedInt32Array point_handle_modes; // P2: one per curve point (HandleMode); missing = from the point's tangents
 	float width_random_min = 0.f;
 	float width_random_max = 0.f;
 	float width_random_scale = 20.f; // metres along the path between random changes
@@ -75,6 +76,13 @@ protected:
 	void _notification(int p_what);
 
 public:
+	// P2: how a point's two handles behave
+	enum HandleMode {
+		HANDLE_AUTO = 0, // follow the neighbours (a third of the way to each), updated when they move
+		HANDLE_ALIGNED = 1, // dragged by hand; both sides stay in line, each keeps its own length
+		HANDLE_FREE = 2, // each side on its own (a bend with a corner)
+		HANDLE_SHARP = 3, // no handles
+	};
 	ScatterPath() { path_node = true; }
 
 	float get_bounds_margin() const override;
@@ -147,7 +155,18 @@ public:
 	bool get_btn_rebuild_mesh() const { return false; }
 
 	Array get_curve_data() const override;
+	// Also recomputes the tangents of Auto points from their neighbours (5th entry: handle modes).
 	void set_curve_data(const Array &p_data) override;
+	void on_shape_reset() override;
+
+	// P2 handle modes. A point without a stored mode is Sharp when it has no tangents, else Aligned (older paths).
+	int get_point_handle_mode(int p_index) const;
+	void set_point_handle_modes(const PackedInt32Array &v);
+	PackedInt32Array get_point_handle_modes() const { return point_handle_modes; }
+	// Auto tangents of point p_index (local space): along the line through its neighbours, a third of the distance to
+	// each. p_flat: horizontal only (the points are draped, height_mode Follow terrain).
+	static void auto_tangent(const PackedVector3Array &p_pos, int p_index, bool p_flat, Vector3 &r_in, Vector3 &r_out);
+	bool flat_tangents() const { return height_mode == 0; }
 	void set_bank_curve(const Ref<Curve> &v) { set_curve_slot(bank_curve, v); }
 	Ref<Curve> get_bank_curve() const { return bank_curve; }
 	void set_width_curve(const Ref<Curve> &v) { set_curve_slot(width_curve, v); }

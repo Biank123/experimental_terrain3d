@@ -72,6 +72,8 @@ public:
 	virtual float get_bounds_margin() const { return 0.f; }
 	// D3: whether the points follow the terrain (a path with "follow curve" heights keeps its own Y)
 	virtual bool auto_drape() const { return true; }
+	// P2: called by reset_to_circle after the new points are in, before draping (a path makes them smooth)
+	virtual void on_shape_reset() {}
 	void set_feather(float v) { feather = v < 0.f ? 0.f : v; notify_changed(); }
 	float get_feather() const { return feather; }
 	void set_also_block_scatter(bool v) { also_block_scatter = v; update_gizmos(); notify_changed(); }

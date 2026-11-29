@@ -25,6 +25,8 @@ class ScatterVolume;
 //   Alt+click a point     delete it (refused below 3 points)
 //   double-click a point  toggle smooth / sharp
 //   drag a tangent knob   bend the curve at the selected (smooth) point; both sides stay mirrored
+//                         (paths, P2: in 3D on the knob's height; Shift = up/down, Ctrl = onto the ground; the
+//                         handle type decides what the other side does)
 //   drag the centre       move the whole shape
 //   drag the radius knob  resize; Ctrl+wheel over the shape does the same in steps
 //   drag the height knob  (paths) raise / lower the selected point; Shift = fine
@@ -64,6 +66,10 @@ public:
 	// D3 path point width: r_offset is the point's own +/- metres, r_width the full width there (random included)
 	bool get_selected_width(float &r_offset, float &r_width) const;
 	void set_selected_width_offset(float p_offset);
+	// P2 path handle types (ScatterPath::HandleMode); -1 = no path point selected
+	int get_selected_handle_mode() const;
+	void set_selected_handle_mode(int p_mode);
+	void smooth_all();
 
 private:
 	ScatterEditorPlugin *plugin = nullptr;
@@ -86,6 +92,8 @@ private:
 	Vector2 drag_start_mouse; // D3 height knob: screen position at the start
 	float drag_metres_per_px = 0.05f;
 	float drag_height = 0.f; // metres raised so far
+	Vector3 drag_knob; // P2: where a path's tangent knob is being dragged to (world)
+	bool drag_snap_ground = false; // P2: Ctrl while dragging a path point (Follow curve): onto the ground
 	int drag_old_height_mode = -1; // D3: the path's height_mode before a height drag (-1 = not a path)
 
 	String message; // shown in the viewport hint for a few seconds (e.g. "needs at least 3 points")
@@ -114,6 +122,10 @@ private:
 	void update_drag(const Vector3 &p_hit);
 	void end_drag(bool p_commit);
 	void update_height_drag(const Vector2 &p_mouse, bool p_fine);
+	void update_path_tangent_drag(Camera3D *p_camera, const Vector2 &p_mouse, bool p_vertical, bool p_ground);
+	void set_point_handle_mode(int p_index, int p_mode);
+	bool ray_plane_y(Camera3D *p_camera, const Vector2 &p_mouse, float p_y, Vector3 &r_hit) const;
+	float metres_per_px(Camera3D *p_camera, const Vector3 &p_world) const;
 	void set_point_height(int p_index, float p_world_y, const String &p_name, UndoRedo::MergeMode p_merge);
 	void set_point_width_offset(int p_index, float p_offset, UndoRedo::MergeMode p_merge);
 	void insert_point(const Vector3 &p_hit);

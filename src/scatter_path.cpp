@@ -46,7 +46,8 @@ void ScatterPath::set_height_mode(int v) {
 	height_mode = std::min(1, std::max(0, v));
 	notify_property_list_changed();
 	if (height_mode == 0) drape_on_terrain();
-	notify_changed();
+	if (is_inside_tree() && get_curve().is_valid()) set_curve_data(get_curve_data()); // P2: Auto handles flat or 3D (notifies)
+	else notify_changed();
 }
 
 float ScatterPath::width_at(float p_t) const {
@@ -97,18 +98,100 @@ void ScatterPath::set_point_width_offset(int p_index, float p_offset) {
 Array ScatterPath::get_curve_data() const {
 	Array a = ScatterVolume::get_curve_data();
 	PackedFloat32Array w;
+	PackedInt32Array m;
 	const Ref<Curve3D> c = get_curve();
 	const int n = c.is_valid() ? (int)c->get_point_count() : 0;
 	w.resize(n);
-	for (int i = 0; i < n; i++) w.set(i, get_point_width_offset(i));
+	m.resize(n);
+	for (int i = 0; i < n; i++) {
+		w.set(i, get_point_width_offset(i));
+		m.set(i, get_point_handle_mode(i));
+	}
 	a.push_back(w);
+	a.push_back(m); // P2
 	return a;
+}
+
+int ScatterPath::get_point_handle_mode(int p_index) const {
+	if (p_index >= 0 && p_index < point_handle_modes.size()) return std::min(3, std::max(0, (int)point_handle_modes[p_index]));
+	const Ref<Curve3D> c = get_curve();
+	if (c.is_null() || p_index < 0 || p_index >= c->get_point_count()) return HANDLE_SHARP;
+	const bool smooth = c->get_point_in(p_index).length_squared() > 1e-8f || c->get_point_out(p_index).length_squared() > 1e-8f;
+	return smooth ? HANDLE_ALIGNED : HANDLE_SHARP;
+}
+
+void ScatterPath::set_point_handle_modes(const PackedInt32Array &v) {
+	point_handle_modes = v;
+	update_gizmos();
+}
+
+void ScatterPath::auto_tangent(const PackedVector3Array &p_pos, int p_index, bool p_flat, Vector3 &r_in, Vector3 &r_out) {
+	r_in = r_out = Vector3();
+	const int n = p_pos.size();
+	if (n < 2 || p_index < 0 || p_index >= n) return;
+	const Vector3 prev = p_pos[std::max(0, p_index - 1)], next = p_pos[std::min(n - 1, p_index + 1)], p = p_pos[p_index];
+	auto flat = [&](Vector3 v) {
+		if (p_flat) v.y = 0.f;
+		return v;
+	};
+	Vector3 dir = flat(next - prev);
+	if (dir.length() < 1e-6f) return;
+	dir = dir.normalized();
+	float lo = flat(next - p).length() / 3.f, li = flat(p - prev).length() / 3.f;
+	if (p_index == 0) li = lo; // the end points: one neighbour, same length both sides (only one side shapes the curve)
+	if (p_index == n - 1) lo = li;
+	r_out = dir * lo;
+	r_in = -dir * li;
 }
 
 void ScatterPath::set_curve_data(const Array &p_data) {
 	if (p_data.size() > 3) point_width_offsets = p_data[3]; // set first: the base re-scatters once at its end
-	ScatterVolume::set_curve_data(p_data);
+	if (p_data.size() > 4) point_handle_modes = p_data[4];
+	Array d = p_data;
+	if (p_data.size() >= 3) {
+		// P2: Auto points follow their neighbours, so dragging one point bends the curve smoothly around it
+		const PackedVector3Array pos = p_data[0];
+		PackedVector3Array in = p_data[1], out = p_data[2];
+		bool any = false;
+		for (int i = 0; i < pos.size() && i < in.size() && i < out.size(); i++) {
+			const int mode = i < point_handle_modes.size() ? (int)point_handle_modes[i] : -1;
+			if (mode == HANDLE_SHARP) {
+				in.set(i, Vector3());
+				out.set(i, Vector3());
+				any = true;
+			} else if (mode == HANDLE_AUTO) {
+				Vector3 ti, to;
+				auto_tangent(pos, i, flat_tangents(), ti, to);
+				in.set(i, ti);
+				out.set(i, to);
+				any = true;
+			}
+		}
+		if (any) {
+			d = p_data.duplicate();
+			d[1] = in;
+			d[2] = out;
+		}
+	}
+	ScatterVolume::set_curve_data(d);
 	update_gizmos();
+}
+
+void ScatterPath::on_shape_reset() {
+	// P2: a new path is a smooth curve with handles you can grab
+	Ref<Curve3D> c = get_curve();
+	if (c.is_null()) return;
+	const int n = (int)c->get_point_count();
+	PackedVector3Array pos;
+	for (int i = 0; i < n; i++) pos.push_back(c->get_point_position(i));
+	point_handle_modes.resize(n);
+	for (int i = 0; i < n; i++) {
+		point_handle_modes.set(i, HANDLE_AUTO);
+		Vector3 ti, to;
+		auto_tangent(pos, i, flat_tangents(), ti, to);
+		c->set_point_in(i, ti);
+		c->set_point_out(i, to);
+	}
 }
 
 static inline uint64_t sp_mix(uint64_t x) {
@@ -520,6 +603,10 @@ void ScatterPath::_bind_methods() {
 	SP_BIND_RANGE(width_random_scale, Variant::FLOAT, "0.5,500,0.5,or_greater,suffix:m")
 	SP_BIND(width_random_seed, Variant::INT)
 	SP_BIND(point_width_offsets, Variant::PACKED_FLOAT32_ARRAY)
+	ClassDB::bind_method(D_METHOD("set_point_handle_modes", "value"), &ScatterPath::set_point_handle_modes);
+	ClassDB::bind_method(D_METHOD("get_point_handle_modes"), &ScatterPath::get_point_handle_modes);
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_INT32_ARRAY, "point_handle_modes", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_point_handle_modes", "get_point_handle_modes");
+	ClassDB::bind_method(D_METHOD("get_point_handle_mode", "index"), &ScatterPath::get_point_handle_mode);
 	ADD_GROUP("Mesh", "");
 	ClassDB::bind_method(D_METHOD("set_mesh_type", "value"), &ScatterPath::set_mesh_type);
 	ClassDB::bind_method(D_METHOD("get_mesh_type"), &ScatterPath::get_mesh_type);

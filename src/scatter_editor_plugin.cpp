@@ -119,6 +119,20 @@ void ScatterEditorPlugin::_enter_tree() {
 	delete_point_button->set_tooltip_text("Delete the selected point (a volume keeps at least 3). Same as Alt+clicking it.");
 	delete_point_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_delete_point_pressed));
 	outline_box->add_child(delete_point_button);
+	// P2: handle type of the selected path point, and Smooth all
+	handle_mode = memnew(OptionButton);
+	handle_mode->add_item("Auto", 0);
+	handle_mode->add_item("Aligned", 1);
+	handle_mode->add_item("Free", 2);
+	handle_mode->add_item("Sharp", 3);
+	handle_mode->set_tooltip_text("Handles of the selected path point.\nAuto: smooth, follows the neighbouring points.\nAligned: you set them; both sides stay in line, each keeps its length.\nFree: each side on its own (a bend with a corner).\nSharp: no handles.\nDragging an Auto handle makes it Aligned. Double-click a point: Sharp / Auto.");
+	handle_mode->connect("item_selected", callable_mp(this, &ScatterEditorPlugin::on_handle_mode_selected));
+	outline_box->add_child(handle_mode);
+	smooth_all_button = memnew(Button);
+	smooth_all_button->set_text("Smooth all");
+	smooth_all_button->set_tooltip_text("Give every point of the path Auto handles: a smooth curve through all points (undoable).");
+	smooth_all_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_smooth_all_pressed));
+	outline_box->add_child(smooth_all_button);
 	// D3: exact height of the selected path point
 	point_height_label = memnew(Label);
 	point_height_label->set_text("Height");
@@ -377,6 +391,17 @@ void ScatterEditorPlugin::on_point_height_changed(double p_value) {
 	update_overlays();
 }
 
+void ScatterEditorPlugin::on_handle_mode_selected(int p_index) {
+	if (outline) outline->set_selected_handle_mode(handle_mode->get_item_id(p_index));
+	update_overlays();
+}
+
+void ScatterEditorPlugin::on_smooth_all_pressed() {
+	if (outline) outline->smooth_all();
+	update_overlays();
+	refresh_outline_toolbar();
+}
+
 void ScatterEditorPlugin::on_point_width_changed(double p_value) {
 	if (outline) outline->set_selected_width_offset((float)p_value);
 	update_overlays();
@@ -398,6 +423,12 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 	smooth_button->set_text(has_point && outline->selected_is_smooth() ? "Make sharp" : "Make smooth");
 	delete_point_button->set_disabled(!has_point);
 	const bool path = outline->is_path();
+	smooth_button->set_visible(!path); // paths: the handle type below does this and more
+	handle_mode->set_visible(path);
+	smooth_all_button->set_visible(path);
+	const int hm = path && has_point ? outline->get_selected_handle_mode() : -1;
+	handle_mode->set_disabled(hm < 0);
+	if (hm >= 0 && handle_mode->get_selected_id() != hm) handle_mode->select(handle_mode->get_item_index(hm));
 	point_height_label->set_visible(path);
 	point_height->set_visible(path);
 	ground_button->set_visible(path);

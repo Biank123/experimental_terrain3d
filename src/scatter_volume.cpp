@@ -178,6 +178,7 @@ void ScatterVolume::reset_to_circle(float p_radius, int p_points) {
 		}
 		c->set_closed(true);
 	}
+	on_shape_reset();
 	drape_on_terrain(); // A5: never leave the new points at height 0 when the terrain is known
 	suppress_notify = false;
 	notify_changed();

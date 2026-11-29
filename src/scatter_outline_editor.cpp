@@ -113,9 +113,33 @@ bool ScatterOutlineEditor::tangent_world(int p_index, bool p_out, Vector3 &r_wor
 	const Vector3 t = xf.basis.xform(p_out ? c->get_point_out(p_index) : c->get_point_in(p_index));
 	if (t.length_squared() < 1e-8f) return false;
 	const Vector3 p = xf.xform(c->get_point_position(p_index));
+	if (v->is_path()) { // P2: a path's handles are free in 3D (they set the slope of the curve too)
+		r_world = p + t;
+		return true;
+	}
 	r_world = Vector3(p.x + t.x, 0.f, p.z + t.z);
 	r_world.y = draped_y(r_world.x, r_world.z, p.y); // never under the terrain either
 	return true;
+}
+
+bool ScatterOutlineEditor::ray_plane_y(Camera3D *p_camera, const Vector2 &p_mouse, float p_y, Vector3 &r_hit) const {
+	if (!p_camera) return false;
+	const Vector3 o = p_camera->project_ray_origin(p_mouse);
+	const Vector3 d = p_camera->project_ray_normal(p_mouse);
+	if (std::fabs(d.y) < 1e-5f) return false;
+	const float t = (p_y - o.y) / d.y;
+	if (t < 0.f || t > 1e5f) return false; // the plane is behind the camera or at the horizon
+	r_hit = o + d * t;
+	return true;
+}
+
+float ScatterOutlineEditor::metres_per_px(Camera3D *p_camera, const Vector3 &p_world) const {
+	if (!p_camera) return 0.05f;
+	Viewport *vp = p_camera->get_viewport();
+	const float h = vp ? std::max(1.f, (float)vp->get_visible_rect().size.y) : 600.f;
+	if (p_camera->get_projection() == Camera3D::PROJECTION_ORTHOGONAL) return (float)p_camera->get_size() / h;
+	const float dist = std::max(0.1f, p_camera->get_global_position().distance_to(p_world));
+	return dist * 2.f * std::tan(0.5f * (float)Math::deg_to_rad(p_camera->get_fov())) / h;
 }
 
 bool ScatterOutlineEditor::is_path() const {
@@ -335,6 +359,7 @@ void ScatterOutlineEditor::begin_drag(HitKind p_kind, int p_index, const Vector3
 	drag_start_hit = p_hit;
 	drag_height = 0.f;
 	drag_old_height_mode = -1;
+	drag_snap_ground = false;
 	const Transform3D xf = v->get_global_transform();
 	drag_start_world.clear();
 	drag_start_in.clear();
@@ -399,7 +424,10 @@ void ScatterOutlineEditor::update_drag(const Vector3 &p_hit) {
 		}
 		const bool moved = (drag_kind == HIT_POINT && i == drag_index) || drag_kind == HIT_CENTER || drag_kind == HIT_RADIUS;
 		// D3: a path with its own heights keeps them while it moves; everything else follows the terrain
-		if (moved) w.y = keeps_heights() ? drag_start_world[i].y : draped_y(w.x, w.z, drag_kind == HIT_POINT ? p_hit.y + v->get_surface_offset() : drag_start_world[i].y);
+		if (moved) {
+			const bool snap = drag_snap_ground && drag_kind == HIT_POINT && i == drag_index; // P2: Ctrl puts it on the ground
+			w.y = keeps_heights() && !snap ? drag_start_world[i].y : draped_y(w.x, w.z, drag_kind == HIT_POINT ? p_hit.y + v->get_surface_offset() : drag_start_world[i].y);
+		}
 		pos.set(i, inv.xform(w));
 		in.set(i, hi);
 		out.set(i, ho);
@@ -471,6 +499,104 @@ void ScatterOutlineEditor::set_point_height(int p_index, float p_world_y, const 
 	}
 	p->set_curve_data(after);
 	commit_heights(p_name, before, after, old, p_merge);
+	redraw();
+}
+
+// P2: a path's tangent knob moves in the horizontal plane at its own height (no jumps on slopes); Shift moves it up or
+// down (the curve's slope there), Ctrl puts it on the ground. The point's handle type decides the other side.
+void ScatterOutlineEditor::update_path_tangent_drag(Camera3D *p_camera, const Vector2 &p_mouse, bool p_vertical, bool p_ground) {
+	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	if (!p || !dragging || drag_index < 0 || drag_index >= (int)drag_start_world.size() || drag_before.size() < 5) return;
+	if (p_vertical) {
+		drag_knob.y += (drag_start_mouse.y - p_mouse.y) * drag_metres_per_px;
+	} else if (p_ground) {
+		Vector3 h;
+		if (ray_hit(p_camera, p_mouse, h)) drag_knob = Vector3(h.x, h.y + p->get_surface_offset(), h.z);
+	} else {
+		Vector3 h;
+		if (ray_plane_y(p_camera, p_mouse, drag_knob.y, h)) drag_knob = h;
+	}
+	drag_start_mouse = p_mouse;
+	const int i = drag_index;
+	const Transform3D inv = p->get_global_transform().affine_inverse();
+	const Vector3 local = inv.basis.xform(drag_knob - drag_start_world[i]);
+	Array data = drag_before.duplicate();
+	PackedVector3Array in = data[1], out = data[2];
+	PackedInt32Array modes = data[4];
+	if (i >= in.size() || i >= out.size() || i >= modes.size()) return;
+	int mode = modes[i];
+	if (mode == ScatterPath::HANDLE_AUTO || mode == ScatterPath::HANDLE_SHARP) mode = ScatterPath::HANDLE_ALIGNED; // dragged by hand now
+	const bool is_out = drag_kind == HIT_TANGENT_OUT;
+	Vector3 other = is_out ? in[i] : out[i];
+	if (mode == ScatterPath::HANDLE_ALIGNED && local.length() > 1e-5f) {
+		float ol = other.length();
+		if (ol < 1e-4f) ol = local.length();
+		other = -local.normalized() * ol; // in line, own length
+	}
+	if (is_out) {
+		out.set(i, local);
+		in.set(i, other);
+	} else {
+		in.set(i, local);
+		out.set(i, other);
+	}
+	modes.set(i, mode);
+	data[1] = in;
+	data[2] = out;
+	data[4] = modes;
+	p->set_curve_data(data);
+	redraw();
+}
+
+void ScatterOutlineEditor::set_point_handle_mode(int p_index, int p_mode) {
+	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	if (!p) return;
+	const Array before = p->get_curve_data();
+	if (before.size() < 5) return;
+	PackedVector3Array pos = before[0], in = before[1], out = before[2];
+	PackedInt32Array modes = before[4];
+	if (p_index < 0 || p_index >= modes.size()) return;
+	p_mode = std::min(3, std::max(0, p_mode));
+	const int old = modes[p_index];
+	if (old == p_mode) return;
+	if ((p_mode == ScatterPath::HANDLE_ALIGNED || p_mode == ScatterPath::HANDLE_FREE) && old == ScatterPath::HANDLE_SHARP) {
+		Vector3 ti, to; // from a corner to handles you can grab: start where Auto would put them
+		ScatterPath::auto_tangent(pos, p_index, p->flat_tangents(), ti, to);
+		in.set(p_index, ti);
+		out.set(p_index, to);
+	}
+	modes.set(p_index, p_mode);
+	Array after = before.duplicate();
+	after[1] = in;
+	after[2] = out;
+	after[4] = modes;
+	p->set_curve_data(after);
+	static const char *names[] = { "Auto", "Aligned", "Free", "Sharp" };
+	commit(String("Path point handles: ") + names[p_mode], before, p->get_curve_data());
+	redraw();
+}
+
+int ScatterOutlineEditor::get_selected_handle_mode() const {
+	const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	if (!p || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return -1;
+	return p->get_point_handle_mode(selected);
+}
+
+void ScatterOutlineEditor::set_selected_handle_mode(int p_mode) {
+	if (selected >= 0) set_point_handle_mode(selected, p_mode);
+}
+
+void ScatterOutlineEditor::smooth_all() {
+	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	if (!p) return;
+	const Array before = p->get_curve_data();
+	if (before.size() < 5) return;
+	PackedInt32Array modes = before[4];
+	for (int i = 0; i < modes.size(); i++) modes.set(i, ScatterPath::HANDLE_AUTO);
+	Array after = before.duplicate();
+	after[4] = modes;
+	p->set_curve_data(after);
+	commit("Smooth path", before, p->get_curve_data());
 	redraw();
 }
 
@@ -612,6 +738,12 @@ void ScatterOutlineEditor::insert_point(const Vector3 &p_hit) {
 		w.insert(insert_at, o);
 		after.push_back(w);
 	}
+	if (before.size() > 4) { // P2: a new path point is smooth (Auto) and its tangents come from its neighbours
+		PackedInt32Array m = before[4];
+		m.resize(n);
+		m.insert(insert_at, ScatterPath::HANDLE_AUTO);
+		after.push_back(m);
+	}
 	v->set_curve_data(after);
 	selected = insert_at;
 	commit("Add scatter volume point", before, after);
@@ -639,6 +771,11 @@ void ScatterOutlineEditor::delete_point(int p_index) {
 		PackedFloat32Array w = before[3];
 		if (p_index < w.size()) w.remove_at(p_index);
 		after.push_back(w);
+	}
+	if (before.size() > 4) { // P2: and its handle type
+		PackedInt32Array m = before[4];
+		if (p_index < m.size()) m.remove_at(p_index);
+		after.push_back(m);
 	}
 	v->set_curve_data(after);
 	selected = -1;
@@ -705,7 +842,12 @@ void ScatterOutlineEditor::scale_about_centre(float p_factor) {
 }
 
 void ScatterOutlineEditor::toggle_smooth_selected() {
-	if (selected >= 0) toggle_smooth(selected);
+	if (selected < 0) return;
+	if (const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume())) { // P2: sharp <-> auto
+		set_point_handle_mode(selected, p->get_point_handle_mode(selected) == ScatterPath::HANDLE_SHARP ? ScatterPath::HANDLE_AUTO : ScatterPath::HANDLE_SHARP);
+		return;
+	}
+	toggle_smooth(selected);
 }
 
 void ScatterOutlineEditor::delete_selected() {
@@ -756,6 +898,19 @@ int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent
 			}
 			if (drag_kind == HIT_HEIGHT) {
 				update_height_drag(mm->get_position(), mm->is_shift_pressed());
+				return STOP;
+			}
+			if (v->is_path() && (drag_kind == HIT_TANGENT_IN || drag_kind == HIT_TANGENT_OUT)) {
+				update_path_tangent_drag(p_camera, mm->get_position(), mm->is_shift_pressed(), mm->is_command_or_control_pressed());
+				return STOP;
+			}
+			if (v->is_path() && drag_kind == HIT_POINT && keeps_heights()) {
+				// P2: Follow curve: the point slides on the plane at its own height (no jump onto a slope); Ctrl: ground
+				drag_snap_ground = mm->is_command_or_control_pressed();
+				Vector3 hit;
+				const bool ok = drag_snap_ground ? ray_hit(p_camera, mm->get_position(), hit) :
+												   (drag_index >= 0 && drag_index < (int)drag_start_world.size() && ray_plane_y(p_camera, mm->get_position(), drag_start_world[drag_index].y, hit));
+				if (ok) update_drag(hit);
 				return STOP;
 			}
 			Vector3 hit;
@@ -844,7 +999,18 @@ int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent
 	}
 	if (k == HIT_POINT && mb->is_double_click()) {
 		selected = idx;
-		toggle_smooth(idx);
+		toggle_smooth_selected();
+		return STOP;
+	}
+	if (v->is_path() && (k == HIT_TANGENT_IN || k == HIT_TANGENT_OUT)) { // P2: 3D handle drag
+		begin_drag(k, idx, Vector3());
+		if (!dragging || !tangent_world(idx, k == HIT_TANGENT_OUT, drag_knob)) {
+			end_drag(false);
+			return STOP;
+		}
+		drag_start_mouse = mp;
+		drag_metres_per_px = metres_per_px(p_camera, drag_knob);
+		redraw();
 		return STOP;
 	}
 	if (k == HIT_NONE) return PASS; // normal viewport click (selection, ...)
@@ -854,13 +1020,7 @@ int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent
 		begin_drag(k, idx, Vector3());
 		if (!dragging || idx < 0 || idx >= (int)drag_start_world.size()) return STOP;
 		drag_start_mouse = mp;
-		Viewport *vp = p_camera->get_viewport();
-		const float h = vp ? std::max(1.f, (float)vp->get_visible_rect().size.y) : 600.f;
-		if (p_camera->get_projection() == Camera3D::PROJECTION_ORTHOGONAL) drag_metres_per_px = (float)p_camera->get_size() / h;
-		else {
-			const float dist = std::max(0.1f, p_camera->get_global_position().distance_to(drag_start_world[idx]));
-			drag_metres_per_px = dist * 2.f * std::tan(0.5f * (float)Math::deg_to_rad(p_camera->get_fov())) / h;
-		}
+		drag_metres_per_px = metres_per_px(p_camera, drag_start_world[idx]);
 		drag_old_height_mode = pth->get_height_mode();
 		if (drag_old_height_mode != 1) {
 			pth->set_height_mode(1); // the points' own heights from now on (undone with the drag)
@@ -991,6 +1151,21 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 		}
 	}
 
+	// P2: a path's neighbouring points show their handles faintly, so the shape of the curve around the selection reads
+	if (v->is_path() && selected >= 0 && selected < c->get_point_count()) {
+		for (int k = selected - 1; k <= selected + 1; k += 2) {
+			if (k < 0 || k >= c->get_point_count()) continue;
+			Vector2 ps;
+			if (!to_screen(p_camera, xf.xform(c->get_point_position(k)), ps)) continue;
+			for (int side = 0; side < 2; side++) {
+				Vector3 tw;
+				Vector2 ts;
+				if (!tangent_world(k, side == 1, tw) || !to_screen(p_camera, tw, ts)) continue;
+				p_overlay->draw_line(ps, ts, Color(1.f, 0.85f, 0.2f, 0.35f), 1.f, true);
+				p_overlay->draw_circle(ts, 3.f, Color(1.f, 0.85f, 0.2f, 0.45f), true, -1.f, true);
+			}
+		}
+	}
 	// D1: tangent knobs of the selected smooth point (drag to bend); drawn under the point handles
 	if (selected >= 0 && selected < c->get_point_count()) {
 		Vector2 ps;
@@ -1001,6 +1176,13 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 				if (!tangent_world(selected, side == 1, tw) || !to_screen(p_camera, tw, ts)) continue;
 				const HitKind kind = side == 1 ? HIT_TANGENT_OUT : HIT_TANGENT_IN;
 				const bool hot = hover_kind == kind || (dragging && drag_kind == kind);
+				if (v->is_path()) { // P2: free in 3D, so show where the knob is over the ground
+					const float g = draped_y(tw.x, tw.z, NAN) - v->get_surface_offset();
+					Vector2 gs;
+					if (std::isfinite(g) && std::fabs(tw.y - g) > 0.05f && to_screen(p_camera, Vector3(tw.x, g, tw.z), gs)) {
+						p_overlay->draw_line(ts, gs, Color(1, 1, 1, 0.35f), 1.f, true);
+					}
+				}
 				p_overlay->draw_line(ps, ts, Color(0, 0, 0, 0.6f), 3.5f, true);
 				p_overlay->draw_line(ps, ts, Color(1.f, 0.85f, 0.2f, 0.9f), 1.5f, true);
 				const float r = hot ? 7.f : 5.f;
@@ -1079,6 +1261,9 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 			String t = String::num(h, 2) + " m";
 			if (std::isfinite(g)) t += String("  (") + (h - g >= 0.f ? "+" : "") + String::num(h - g, 2) + " m over ground)";
 			if (!keeps_heights()) t += String::utf8("  ·  follows the terrain");
+			static const char *hm[] = { "auto", "aligned", "free", "sharp" };
+			const int mode = get_selected_handle_mode();
+			if (mode >= 0) t += String::utf8("  ·  ") + hm[mode] + " handles";
 			text(knob + Vector2(14.f, 5.f), t, HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(1, 1, 1));
 		}
 	}
@@ -1126,7 +1311,7 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 	const Vector2 size = p_overlay->get_size();
 	const float line = (float)fsize + 6.f;
 	const String help = v->is_path() ?
-			String("Drag: move point / centre / tangent knob   Arrow knob or Alt+wheel: point height   Round edge knob or Ctrl+wheel: point width (Shift: 1 m steps)   Shift+click: add point   Alt+click: delete point   Double-click: smooth/sharp") :
+			String("Drag: point / centre / handle (Shift: up-down, Ctrl: onto ground)   Arrow knob or Alt+wheel: height   Edge knob or Ctrl+wheel: width   Shift+click: add point   Alt+click: delete   Double-click: smooth/sharp") :
 			String("Drag: move point / centre / radius knob / tangent knob   Shift+click: add point   Alt+click: delete point   Double-click: smooth/sharp   Ctrl+wheel: resize");
 	text(Vector2(12.f, size.y - 12.f), help, HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(1, 1, 1, 0.85f));
 	if (!message.is_empty()) text(Vector2(12.f, size.y - 12.f - line), message, HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(1.f, 0.7f, 0.35f));
