@@ -14,7 +14,7 @@ node at run time.
 - Scatter volumes with live updates as you edit, sculpt or paint, plus a low-density preview while dragging.
 - Non-destructive terrain changes: mounds, flattening and ground paint around objects; protect areas.
 - Roads and rivers: carved channels, texture painting, generated road and water meshes, a river water shader,
-  2D flow simulation, automatic river shaping and river networks.
+  2D flow simulation, automatic river shaping and river networks (simulation and shaping are experimental).
 - Streaming collision for scattered instances, without scene nodes.
 - Full editor integration: viewport outline and path editing, mesh and texture pickers, presets, warnings, undo.
 
@@ -310,6 +310,11 @@ refraction, reflectivity, caustics and shore softness.
 
 ### River simulation
 
+> [!WARNING]
+> **Experimental.** River simulation is still being developed. Results can vary with the terrain and settings, and its behaviour, settings and
+> saved data may change between versions. Check the result before relying on it, and keep the river's undo history
+> or a backup of the scene until you are happy with it.
+
 Press **Simulate river** (or `sim_simulate_now`) to run a 2D shallow-water simulation of the carved channel in the
 background. The water mesh is then built from the result: pools in wide or flat stretches, fast shallow water on
 slopes, slower water at the banks, foam where the flow is fast or turbulent, and waves that follow the current.
@@ -327,6 +332,11 @@ below the lower bank): green, yellow under 15 cm, red when it spills. Select a r
 Without a simulation, **Lower water level to fit** adjusts `water_level`.
 
 ### Shape river
+
+> [!WARNING]
+> **Experimental.** Shape river is still being developed; it uses the river simulation to fit the channel. Results can vary with the terrain and settings, and its behaviour, settings and
+> saved data may change between versions. Check the result before relying on it, and keep the river's undo history
+> or a backup of the scene until you are happy with it.
 
 Draw a rough river from spring to mouth and press **Shape river**. It replaces the points with a natural course in one
 undo step:
@@ -347,6 +357,9 @@ Per point, **Depth ±** deepens (pool) or shallows (riffle) the channel without 
 keeps a point fixed during shaping.
 
 ### River networks
+
+> [!WARNING]
+> **Experimental** when simulated: networks use the experimental river simulation (see above).
 
 Where two rivers overlap, their channels merge. Press **Add branch** to add a tributary that joins the river at the
 selected point; any river placed under another river in the Scene dock is a branch. A network is simulated as one and
@@ -435,6 +448,8 @@ default); undo restores it. Nodes freed from a script are not cleaned up: call `
 
 ## Limitations
 
+- **Experimental features:** river simulation, Shape river and simulated river networks are still being developed.
+  Expect rough results on some terrain, and changes to their settings, behaviour and saved data in later versions.
 - Instances are written through Terrain3D's Variant-based instance API; very dense cells cost main-thread time
   (budgeted per frame by `apply_budget_ms`).
 - The Terrain3D node must be at the world origin.
