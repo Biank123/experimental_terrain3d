@@ -1286,6 +1286,7 @@ static bool build_path_def(const ScatterPath *p_path, const sc::TerrainView *p_t
 		r_def.s.push_back(q);
 	}
 	r_def.carve = p_path->get_carve();
+	r_def.river = p_path->get_path_mode() == 1; // rivers that meet merge their channels
 	r_def.depth = p_path->get_depth();
 	if (p_path->get_bank_angle() > 0.f) { // P5: banks no steeper than this
 		r_def.bank_slope = std::tan(std::min(89.f, p_path->get_bank_angle()) * 0.017453293f);

@@ -101,6 +101,7 @@ private:
 	float sim_spill = 0.f; // share of the inflow that overflowed the corridor
 	PackedVector3Array sim_overflow_points;
 	bool sim_stale = false;
+	bool sim_in_master = false; // a branch whose simulated water is part of its main river's mesh
 	String sim_message;
 	PackedFloat32Array sim_levels; // the simulated water level along the centre line (1 m samples, when it ran)
 	// P7 Shape river
@@ -130,7 +131,12 @@ private:
 	int64_t sim_task = -1;
 	void sim_task_run();
 	void finish_simulation();
-	void build_sim_mesh(const sc::RiverSim &p_sim);
+	// p_owner (may be null): per cell, which river of a shared simulation it belongs to; only p_me's part is built
+	void build_sim_mesh(const sc::RiverSim &p_sim, const std::vector<int> *p_owner = nullptr, int p_me = 0);
+	void apply_sim_result(const SimJob &p_job, int p_index);
+	std::vector<ScatterPath *> river_group();
+	// the main river's centre line, half widths (fixed-level water of a branch stops at its edge)
+	void parent_channel(PackedVector3Array &r_cl, std::vector<float> &r_hw) const;
 	String compute_sim_signature() const;
 	Ref<ArrayMesh> surface_mesh; // saved with the scene, so a game needs no rebuild
 	// drawn straight through the RenderingServer, not by a child MeshInstance3D: a child would make the editor draw its
@@ -290,6 +296,7 @@ public:
 	SP_SIM_PROP(float, sim_spill)
 	SP_SIM_PROP(PackedVector3Array, sim_overflow_points)
 	SP_SIM_PROP(PackedFloat32Array, sim_levels)
+	SP_SIM_PROP(bool, sim_in_master)
 #undef SP_SIM_PROP
 	void set_btn_simulate(bool v) { if (v) start_simulation(); }
 	void set_btn_cancel_sim(bool v) { if (v) cancel_simulation(); }
@@ -320,6 +327,19 @@ public:
 	void set_btn_shape(bool v) { if (v) shape_river(); }
 	// P6: flips the path (spring <-> mouth) with its widths, depths, handle types and pins; one undo step.
 	void reverse_path();
+
+	// River networks: a ScatterPath under another river (in the Scene dock) is a branch of it. A network is simulated as
+	// one and, simulated, shown as one water mesh by its main river (the root).
+	ScatterPath *get_parent_river() const;
+	ScatterPath *get_network_root();
+	bool is_branch() const { return get_parent_river() != nullptr; }
+	bool has_branches() const;
+	void collect_network(std::vector<ScatterPath *> &r_out); // this one and all its branches, recursively
+	// Creates a branch (a child river) ending on this river near p_world (one undo step). Returns it, or null.
+	ScatterPath *add_branch(const Vector3 &p_world);
+	// For a branch: the nearest point on the main river's centre line to p_world (world), and that river's half width
+	// there. False when this isn't a branch.
+	bool nearest_on_parent(const Vector3 &p_world, Vector3 &r_point, float &r_half_width) const;
 
 	// P6 bank check (rivers with a water mesh). Recomputed when the water is rebuilt or simulated.
 	void compute_bank_report();

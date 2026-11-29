@@ -77,6 +77,8 @@ public:
 	void set_selected_depth_offset(float p_offset);
 	bool is_selected_pinned() const;
 	void toggle_selected_pin();
+	// River networks: a branch of the edited river, ending on it at the selected point (or the middle)
+	void add_branch_here();
 	// Widens every point that spills (simulated water) or lowers water_level to fit (fixed-level water). One undo step.
 	// Returns a short message for the panel.
 	String fix_all_spills();

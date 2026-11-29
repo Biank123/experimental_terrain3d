@@ -1144,6 +1144,25 @@ int main() {
 			const float edge_pool = pool.carve(100.f, 2.f, 0.f, t2), edge_base = base.carve(100.f, 2.f, 0.f, t2);
 			CHECK(std::fabs((mid_base - mid_pool) - 1.f) < 1e-4f && std::fabs(edge_pool - edge_base) < 1e-4f, "P8 depth offset: 1 m deeper at the centre, the bank edge unchanged");
 		}
+		{ // rivers that meet merge their channels: a shallow tributary crossing a deep river doesn't fill it in
+			PathField net;
+			PathDef main_r = straight(0.f, 3.f, 2.f); // along X at z = 0, 6 m wide
+			main_r.depth = 2.f; main_r.river = true;
+			PathDef trib;
+			for (int i = 0; i <= 20; i++) { PathSample q; q.x = 100.f; q.z = -50.f + 5.f * i; q.y = 0.5f; q.hw = 1.5f; q.sh = 2.f; trib.s.push_back(q); }
+			trib.depth = 1.f; trib.river = true; trib.edge_noise = 0.f; trib.clearance = 0.f; trib.center_falloff = 0.f;
+			net.paths.push_back(main_r);
+			net.paths.push_back(trib); // later in order: before this fix it would have won
+			net.build();
+			std::vector<PathHit> t3;
+			const float at_junction = net.carve(100.f, 0.f, 0.f, t3), main_alone = 0.f - 2.f;
+			PathField ford = net;
+			ford.paths[1].river = false; // a road crossing instead: it wins (the ford)
+			ford.build();
+			const float ford_h = ford.carve(100.f, 0.f, 0.f, t3);
+			CHECK(std::fabs(at_junction - main_alone) < 1e-4f && std::fabs(ford_h - (0.5f - 1.f)) < 1e-4f,
+					"rivers merge: at a confluence the deeper channel stays; a road over a river still wins (ford)");
+		}
 		CHECK(s_plain > 2.f && s_cut <= tan40 * 1.05f && s_fill <= tan40 * 1.05f && flat_ok < 1e-4f,
 				"P5 bank_angle: cuts and embankments beside the path no steeper than the bank angle, the path itself unchanged");
 
@@ -1206,6 +1225,29 @@ int main() {
 		printf("      river sim, low walls: spill %.0f %% of the inflow\n", 100.f * low.spill_share());
 		CHECK(low.spill_share() > 0.1f, "P4 sim: water overflowing the corridor is reported as spill");
 
+		{ // two rivers merging: a 1 m3/s tributary joins a 2 m3/s river; only the main river has an outlet
+			RiverSim j;
+			j.cell = 1.f;
+			j.resize(60, 40);
+			for (int z = 0; z < 40; z++)
+				for (int x = 0; x < 60; x++) {
+					const int i = j.idx(x, z);
+					const bool main_ch = z >= 4 && z <= 9; // along x
+					const bool trib = x >= 27 && x <= 30 && z >= 10; // comes in from +z, falling toward the main river
+					j.b[i] = main_ch ? 10.f - 0.02f * x : (trib ? 10.2f - 0.02f * x + 0.03f * (z - 10) : 14.f);
+					if ((z >= 2 && z <= 11) || (x >= 25 && x <= 32 && z >= 10)) j.kind[i] = RiverSim::WATER;
+				}
+			j.source_rate.assign(60 * 40, 0.f);
+			for (int z = 4; z <= 9; z++) { j.kind[j.idx(0, z)] = RiverSim::SOURCE; j.source_rate[j.idx(0, z)] = 2.f / 6.f; }
+			for (int x = 27; x <= 30; x++) { j.kind[j.idx(x, 39)] = RiverSim::SOURCE; j.source_rate[j.idx(x, 39)] = 1.f / 4.f; }
+			for (int z = 4; z <= 9; z++) { j.kind[j.idx(59, z)] = RiverSim::OUTLET; j.outlet_level[j.idx(59, z)] = j.b[j.idx(59, z)] + 0.2f; }
+			j.finish_setup();
+			while (j.time < 1500.0 && !j.steady()) j.step(j.stable_dt());
+			float up = 0.f, down = 0.f;
+			for (int z = 5; z <= 8; z++) { up += j.d[j.idx(20, z)] * j.u[j.idx(20, z)]; down += j.d[j.idx(45, z)] * j.u[j.idx(45, z)]; }
+			printf("      merge: steady %d, inflow %.2f out %.2f m3/s; main river flow above the confluence %.2f, below %.2f m3/s\n", (int)j.steady(), j.total_inflow(), j.outflow_rate, up, down);
+			CHECK(j.steady() && std::fabs(j.outflow_rate - 3.f) < 0.15f && down > up * 1.3f, "P4 sim: a tributary's water joins the main river (more flow below the confluence)");
+		}
 		std::vector<int> nearest;
 		std::vector<float> dist;
 		RiverSim m;

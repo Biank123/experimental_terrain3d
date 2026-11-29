@@ -36,7 +36,8 @@ struct RiverSim {
 	std::vector<int> cells; // the active cells (index = z * nx + x)
 	std::vector<float> spill_at; // per cell: m3 that left the corridor from here (overflow), summed
 
-	float inflow = 1.f; // m3/s over all source cells
+	float inflow = 1.f; // m3/s over all source cells (when source_rate is empty)
+	std::vector<float> source_rate; // optional, per cell: m3/s added there (several rivers, each with its own discharge)
 	float friction = 0.35f; // m/s: damping of the pipe flow is friction / depth per second
 	float gravity = 9.81f;
 
@@ -120,6 +121,7 @@ struct RiverSim {
 		}
 		// 2. depths and velocities from what flows in and out
 		const int nsrc = std::max(1, source_count());
+		const bool per_cell = !source_rate.empty();
 		const float src_add = inflow * p_dt / (nsrc * area);
 		float worst = 0.f, deepest = 0.f;
 		double drained_now = 0.0, spilled_now = 0.0;
@@ -144,7 +146,7 @@ struct RiverSim {
 			}
 			const float d0 = d[i];
 			float d1 = std::max(0.f, d0 + p_dt * (in_l + in_r + in_t + in_b - out) / area);
-			if (kind[i] == SOURCE) d1 += src_add;
+			if (kind[i] == SOURCE) d1 += per_cell ? source_rate[i] * p_dt / area : src_add;
 			if (kind[i] == OUTLET) { // a free outfall: everything above the outlet level drains away
 				const float keep = std::max(0.f, outlet_level[i] - b[i]);
 				if (d1 > keep) {
@@ -166,7 +168,7 @@ struct RiverSim {
 		}
 		max_depth = deepest;
 		time += p_dt;
-		added += (double)inflow * p_dt;
+		added += (double)total_inflow() * p_dt;
 		drained += drained_now;
 		spilled += spilled_now;
 		const float a = std::min(1.f, p_dt / 5.f); // about 5 s of smoothing
@@ -174,9 +176,17 @@ struct RiverSim {
 		change_rate += (worst - change_rate) * a;
 	}
 
+	float total_inflow() const {
+		if (source_rate.empty()) return inflow;
+		double s = 0.0;
+		for (int i : cells)
+			if (kind[i] == SOURCE) s += source_rate[i];
+		return (float)s;
+	}
 	// Steady: outflow within p_tolerance of the inflow and depths changing less than p_rate m/s.
 	bool steady(float p_tolerance = 0.03f, float p_rate = 0.002f) const {
-		return time > 10.0 && std::fabs(outflow_rate - inflow) <= p_tolerance * std::max(1e-3f, inflow) && change_rate <= p_rate;
+		const float q = total_inflow();
+		return time > 10.0 && std::fabs(outflow_rate - q) <= p_tolerance * std::max(1e-3f, q) && change_rate <= p_rate;
 	}
 	// Spill as a share of the inflow, from the totals so far.
 	float spill_share() const { return added > 0.0 ? (float)(spilled / added) : 0.f; }

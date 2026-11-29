@@ -413,6 +413,15 @@ void ScatterOutlineEditor::update_drag(const Vector3 &p_hit) {
 		Vector3 hi = drag_start_in[i], ho = drag_start_out[i];
 		if (drag_kind == HIT_POINT && i == drag_index) {
 			w = Vector3(p_hit.x, 0.f, p_hit.z);
+			// a branch's mouth (its last point) snaps onto its main river's centre line when dragged near it
+			if (const ScatterPath *bp = Object::cast_to<ScatterPath>(v)) {
+				Vector3 on;
+				float hw = 0.f;
+				if (i == n - 1 && bp->is_branch() && bp->nearest_on_parent(w, on, hw) && Vector2(on.x - w.x, on.z - w.z).length() < hw + 2.f) {
+					w.x = on.x;
+					w.z = on.z;
+				}
+			}
 		} else if (drag_kind == HIT_CENTER) {
 			w.x += p_hit.x - drag_start_hit.x;
 			w.z += p_hit.z - drag_start_hit.z;
@@ -622,6 +631,20 @@ void ScatterOutlineEditor::set_selected_depth_offset(float p_offset) {
 bool ScatterOutlineEditor::is_selected_pinned() const {
 	const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
 	return p && selected >= 0 && p->is_point_pinned(selected);
+}
+
+void ScatterOutlineEditor::add_branch_here() {
+	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	if (!p || p->get_path_mode() != 1) return;
+	Ref<Curve3D> c = p->get_curve();
+	if (c.is_null() || c->get_point_count() < 2) return;
+	Vector3 at;
+	if (selected >= 0 && selected < c->get_point_count()) at = p->get_global_transform().xform(c->get_point_position(selected));
+	else {
+		const PackedVector3Array cl = p->get_centerline(2.f);
+		at = cl.size() > 0 ? cl[cl.size() / 2] : p->get_global_position();
+	}
+	if (ScatterPath *b = p->add_branch(at)) set_message(String("Added '") + String(b->get_name()) + "': drag its points; its last point stays on the river (pinned). Select it in the Scene dock to edit it.");
 }
 
 void ScatterOutlineEditor::toggle_selected_pin() {

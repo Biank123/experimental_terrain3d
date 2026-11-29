@@ -37,6 +37,7 @@ struct PathSample {
 struct PathDef {
 	std::vector<PathSample> s; // centre line, in order
 	bool carve = true; // change the terrain height
+	bool river = false; // rivers that overlap merge their channels (the deeper wins); anything else: the later wins
 	float depth = 0.f; // m below the centre height at the middle (rivers); 0 = flat (roads)
 	std::vector<float> bank; // cross profile: depth fraction from the centre (t = 0) to the edge (t = 1); empty = bowl
 	float bank_slope = 0.f; // P5: tan(bank angle); 0 = off (the shoulder blend alone)
@@ -192,25 +193,40 @@ struct PathField {
 	float carve(float x, float z, float p_base, std::vector<PathHit> &r_tmp) const {
 		query(x, z, r_tmp);
 		float h = p_base;
-		for (const PathHit &e : r_tmp) {
-			const PathDef &P = paths[e.path];
-			if (!P.carve) continue;
-			if (e.d >= e.hw + e.sh + P.extra_reach()) continue;
-			if (e.d <= e.hw) {
-				const float target = e.y - (P.depth + e.dd) * P.bank_at(e.hw > 1e-6f ? e.d / e.hw : 0.f); // P8: + this point's depth
-				h = target;
-				continue;
-			}
+		// one path's cross-section over ground p_h
+		auto one = [&](const PathHit &e, const PathDef &P, float p_h) {
+			if (e.d >= e.hw + e.sh + P.extra_reach()) return p_h;
+			if (e.d <= e.hw) return e.y - (P.depth + e.dd) * P.bank_at(e.hw > 1e-6f ? e.d / e.hw : 0.f); // P8: + this point's depth
 			const float edge = e.y - (P.depth + e.dd) * P.bank_at(1.f); // height at the path's edge
 			float sh = e.sh;
 			if (P.bank_slope > 0.f) {
 				// P5: the shoulder's steepest point (a smoothstep: 1.5 x height / width) no steeper than the bank angle, so
 				// a deep cut is laid back and an embankment spreads its foot out, both still soft
-				sh = std::min(e.sh + P.extra_reach(), std::max(e.sh, 1.5f * std::fabs(h - edge) / P.bank_slope));
+				sh = std::min(e.sh + P.extra_reach(), std::max(e.sh, 1.5f * std::fabs(p_h - edge) / P.bank_slope));
 			}
-			if (e.d >= e.hw + sh) continue;
+			if (e.d >= e.hw + sh) return p_h;
 			const float w = 1.f - smoothstep(e.hw, e.hw + sh, e.d);
-			h += (edge - h) * w;
+			return p_h + (edge - p_h) * w;
+		};
+		// rivers that meet merge: each cuts the same ground and the deepest cut wins, so a tributary joins the main channel
+		// instead of filling it in; a road over a river (later in order) still wins: a ford
+		bool in_rivers = false;
+		float river_ground = p_base;
+		for (const PathHit &e : r_tmp) {
+			const PathDef &P = paths[e.path];
+			if (!P.carve) continue;
+			if (P.river) {
+				if (!in_rivers) {
+					river_ground = h;
+					in_rivers = true;
+					h = one(e, P, river_ground);
+				} else {
+					h = std::min(h, one(e, P, river_ground));
+				}
+			} else {
+				h = one(e, P, h);
+				in_rivers = false;
+			}
 		}
 		return h - p_base;
 	}

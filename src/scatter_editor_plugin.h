@@ -95,6 +95,7 @@ private:
 	String fix_message;
 	Button *shape_button = nullptr; // P7: Shape river / Stop shaping
 	Button *reverse_button = nullptr; // P6: flip spring and mouth
+	Button *branch_button = nullptr; // river networks: add a branch
 	Button *simulate_button = nullptr; // P4: Simulate river / Cancel
 	Label *sim_label = nullptr;
 	SpinBox *circle_radius = nullptr;
@@ -119,6 +120,7 @@ private:
 	void on_simulate_pressed();
 	void on_shape_pressed();
 	void on_reverse_pressed();
+	void on_branch_pressed();
 	void on_widen_pressed();
 	void on_point_depth_changed(double p_value);
 	void on_pin_pressed();

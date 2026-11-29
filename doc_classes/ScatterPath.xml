@@ -47,6 +47,13 @@
 				Sets the width offset of curve point [param index]: positive widens the path there, negative narrows it.
 			</description>
 		</method>
+		<method name="add_branch">
+			<return type="ScatterPath" />
+			<param index="0" name="near" type="Vector3" />
+			<description>
+				Adds a branch (a tributary) under this river, ending on it near [param near] (world). One undo step. A river and its branches are one network: their channels merge where they meet, they are simulated together, and the simulated water is one mesh drawn by the main river.
+			</description>
+		</method>
 	</methods>
 	<members>
 		<member name="path_mode" type="int" setter="set_path_mode" getter="get_path_mode" default="0">
@@ -288,6 +295,9 @@
 		</member>
 		<member name="surface_mesh" type="ArrayMesh" setter="set_surface_mesh" getter="get_surface_mesh">
 			The road or water mesh, saved with the scene so a game shows it without rebuilding.
+		</member>
+		<member name="sim_in_master" type="bool" setter="set_sim_in_master" getter="get_sim_in_master" default="false">
+			A branch whose simulated water is drawn by its main river's mesh (saved with the scene).
 		</member>
 	</members>
 </class>

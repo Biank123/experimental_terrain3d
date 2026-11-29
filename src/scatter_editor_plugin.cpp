@@ -215,6 +215,11 @@ void ScatterEditorPlugin::_enter_tree() {
 	reverse_button->set_tooltip_text("Flip the path's direction (the first point is the spring: water flows from it). Widths, depths, handles and pins go with their points. Undoable.");
 	reverse_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_reverse_pressed));
 	outline_box->add_child(reverse_button);
+	branch_button = memnew(Button);
+	branch_button->set_text("Add branch");
+	branch_button->set_tooltip_text("Add a branch (a tributary) to this river: a new river under it in the Scene dock, ending on it at the selected point (or the middle). A river with its branches is one network: the channels merge where they meet, one simulation, and, simulated, one water mesh with this river's look. Any river you put under another in the Scene dock becomes a branch too.");
+	branch_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_branch_pressed));
+	outline_box->add_child(branch_button);
 	// P4: river simulation
 	simulate_button = memnew(Button);
 	simulate_button->set_text("Simulate river");
@@ -585,6 +590,12 @@ void ScatterEditorPlugin::on_fix_spills_pressed() {
 	refresh_outline_toolbar();
 }
 
+void ScatterEditorPlugin::on_branch_pressed() {
+	if (outline) outline->add_branch_here();
+	update_overlays();
+	refresh_outline_toolbar();
+}
+
 void ScatterEditorPlugin::on_reverse_pressed() {
 	ScatterPath *p = outline ? Object::cast_to<ScatterPath>(outline->get_volume()) : nullptr;
 	if (p) p->reverse_path();
@@ -730,6 +741,7 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 		sim_label->set_visible(sp != nullptr);
 		shape_button->set_visible(sp && sp->get_path_mode() == 1); // P7: rivers
 		reverse_button->set_visible(sp != nullptr);
+		branch_button->set_visible(sp && sp->get_path_mode() == 1);
 		if (sp) shape_button->set_text(sp->is_shaping() ? "Stop shaping" : "Shape river");
 		// P6: bank check
 		const bool check = sp && sp->has_bank_report();

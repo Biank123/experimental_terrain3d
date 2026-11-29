@@ -5,6 +5,7 @@
 
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/rendering_server.hpp>
+#include <godot_cpp/classes/scene_tree.hpp>
 #include <godot_cpp/classes/world3d.hpp>
 #include <godot_cpp/classes/resource_loader.hpp>
 #include <godot_cpp/classes/shader.hpp>
@@ -36,8 +37,14 @@ struct ScatterPath::SimJob {
 	std::atomic<float> progress{ 0.f };
 	std::atomic<float> time{ 0.f };
 	float max_time = 900.f;
-	String signature;
 	int cells = 0;
+	// confluences: the rivers simulated together (the first started it and finishes it), and per cell the nearest one
+	std::vector<uint64_t> members;
+	std::vector<String> signatures;
+	std::vector<float> inflow;
+	std::vector<int> owner; // nearest river per cell (spill, overflow)
+	std::vector<int> mesh_owner; // the river whose mesh the cell goes to (a network's main river for all of it)
+	std::vector<int> merged; // per member: the member whose mesh carries its water (-1 = its own)
 };
 
 void ScatterPath::set_curve_slot(Ref<Curve> &r_slot, const Ref<Curve> &p_value) {
@@ -467,9 +474,14 @@ void ScatterPath::_notification(int p_what) {
 	}
 	if (p_what == NOTIFICATION_EXIT_TREE) {
 		free_mesh_instance(); // out of the world (it is made again on entering)
-		if (sim_job) { // removed while simulating: stop and drop it
-			sim_job->cancel.store(true);
-			WorkerThreadPool::get_singleton()->wait_for_task_completion(sim_task);
+		if (sim_job) { // removed while simulating: stop it (the river that runs it waits and frees the others)
+			std::shared_ptr<SimJob> job = sim_job;
+			job->cancel.store(true);
+			if (sim_task >= 0) {
+				WorkerThreadPool::get_singleton()->wait_for_task_completion(sim_task);
+				for (uint64_t id : job->members)
+					if (ScatterPath *p = Object::cast_to<ScatterPath>(UtilityFunctions::instance_from_id((int64_t)id))) p->sim_job.reset();
+			}
 			sim_job.reset();
 			sim_task = -1;
 			set_process(false);
@@ -665,8 +677,17 @@ void ScatterPath::rebuild_surface_mesh() {
 		compute_bank_report();
 		return;
 	}
+	if (sim_active && sim_in_master && mesh_type == 2 && get_enabled()) { // a branch shown by its main river's mesh
+		const bool was = sim_stale;
+		sim_stale = compute_sim_signature() != sim_signature;
+		if (sim_stale != was) refresh_warnings();
+		show_mesh();
+		compute_bank_report();
+		return;
+	}
 	if (sim_active && (mesh_type != 2 || surface_mesh.is_null())) { // the simulated mesh is gone: back to fixed level
 		sim_active = false;
+		sim_in_master = false;
 		sim_stale = false;
 		refresh_warnings();
 	}
@@ -706,6 +727,19 @@ void ScatterPath::rebuild_surface_mesh() {
 	// extent to each side (left, right) and, for water, the level
 	std::vector<float> el(n), er(n), lvl(n, 0.f);
 	const std::vector<float> dd_mesh = depth_offsets_along(n); // P8
+	// a branch's water stops at its main river's edge (the main river's water carries on), so they don't overlap
+	std::vector<uint8_t> keep_row(n, 1);
+	if (water && is_branch()) {
+		PackedVector3Array pcl;
+		std::vector<float> phw;
+		parent_channel(pcl, phw);
+		for (int i = 0; i < n; i++)
+			for (int k = 0; k < pcl.size(); k++)
+				if (Vector2(pcl[k].x - cl[i].x, pcl[k].z - cl[i].z).length() < phw[k] * 0.9f) {
+					keep_row[i] = 0;
+					break;
+				}
+	}
 	for (int i = 0; i < n; i++) {
 		const float hw = 0.5f * ws[i];
 		const float fb = cl[i].y - get_surface_offset();
@@ -785,6 +819,7 @@ void ScatterPath::rebuild_surface_mesh() {
 	}
 	const int row = segs + 1;
 	for (int i = 0; i + 1 < n; i++) {
+		if (!keep_row[i] || !keep_row[i + 1]) continue;
 		for (int j = 0; j < segs; j++) {
 			const int a = i * row + j, b = (i + 1) * row + j, c = i * row + j + 1, d = (i + 1) * row + j + 1;
 			st->add_index(a); // clockwise seen from above = front face in Godot
@@ -820,6 +855,7 @@ Dictionary ScatterPath::sim_snapshot() const {
 	d["sim_spill"] = sim_spill;
 	d["sim_overflow_points"] = sim_overflow_points;
 	d["sim_levels"] = sim_levels;
+	d["sim_in_master"] = sim_in_master;
 	return d;
 }
 
@@ -877,6 +913,179 @@ String ScatterPath::compute_sim_signature() const {
 	return String::num_int64((int64_t)s.hash());
 }
 
+// ------------------------------------------------------------------ river networks
+ScatterPath *ScatterPath::get_parent_river() const {
+	ScatterPath *p = Object::cast_to<ScatterPath>(get_parent());
+	return p && p->get_path_mode() == 1 && get_path_mode() == 1 ? p : nullptr;
+}
+
+ScatterPath *ScatterPath::get_network_root() {
+	ScatterPath *r = this;
+	for (int guard = 0; guard < 64; guard++) {
+		ScatterPath *p = r->get_parent_river();
+		if (!p) break;
+		r = p;
+	}
+	return r;
+}
+
+bool ScatterPath::has_branches() const {
+	for (int i = 0; i < get_child_count(); i++) {
+		const ScatterPath *c = Object::cast_to<ScatterPath>(get_child(i));
+		if (c && c->get_parent_river() == this) return true;
+	}
+	return false;
+}
+
+void ScatterPath::collect_network(std::vector<ScatterPath *> &r_out) {
+	if (std::find(r_out.begin(), r_out.end(), this) == r_out.end()) r_out.push_back(this);
+	for (int i = 0; i < get_child_count(); i++) {
+		ScatterPath *c = Object::cast_to<ScatterPath>(get_child(i));
+		if (c && c->get_parent_river() == this && c->get_enabled()) c->collect_network(r_out);
+	}
+}
+
+void ScatterPath::parent_channel(PackedVector3Array &r_cl, std::vector<float> &r_hw) const {
+	r_cl.clear();
+	r_hw.clear();
+	const ScatterPath *p = get_parent_river();
+	if (!p) return;
+	r_cl = p->get_centerline(2.f);
+	const std::vector<float> w = p->widths_along(r_cl.size());
+	for (float v : w) r_hw.push_back(0.5f * v);
+}
+
+bool ScatterPath::nearest_on_parent(const Vector3 &p_world, Vector3 &r_point, float &r_half_width) const {
+	PackedVector3Array cl;
+	std::vector<float> hw;
+	parent_channel(cl, hw);
+	if (cl.size() < 2) return false;
+	float best = 1e30f;
+	for (int i = 0; i + 1 < cl.size(); i++) {
+		const Vector2 a(cl[i].x, cl[i].z), b(cl[i + 1].x, cl[i + 1].z), q(p_world.x, p_world.z);
+		const Vector2 ab = b - a;
+		const float l2 = ab.length_squared();
+		const float t = l2 > 1e-9f ? std::min(1.f, std::max(0.f, (q - a).dot(ab) / l2)) : 0.f;
+		const Vector2 c = a + ab * t;
+		const float d = c.distance_to(q);
+		if (d < best) {
+			best = d;
+			r_point = Vector3(c.x, cl[i].y + (cl[i + 1].y - cl[i].y) * t, c.y);
+			r_half_width = hw[i] + (hw[i + 1] - hw[i]) * t;
+		}
+	}
+	return best < 1e29f;
+}
+
+ScatterPath *ScatterPath::add_branch(const Vector3 &p_world) {
+	if (!is_inside_tree() || get_path_mode() != 1) return nullptr;
+	Node *owner = get_owner() ? get_owner() : get_tree()->get_edited_scene_root();
+	ScatterPath *b = memnew(ScatterPath);
+	b->set_name("Branch");
+	b->set_path_mode(1);
+	b->set_width(std::max(1.f, std::round(width * 0.6f * 10.f) / 10.f));
+	b->set_depth(depth);
+	b->set_water_level(water_level);
+	b->set_mesh_type(mesh_type);
+	if (sim_discharge > 0.f) b->set_sim_discharge(std::max(0.05f, std::round(sim_discharge * 0.4f * 100.f) / 100.f));
+	// the mouth on this river's centre line near p_world; the spring 30 m off to the side it was picked on
+	Vector3 mouth;
+	float hw = 0.5f * width;
+	{
+		const PackedVector3Array cl = get_centerline(2.f);
+		float best = 1e30f;
+		int bi = 0;
+		for (int i = 0; i < cl.size(); i++) {
+			const float d = Vector2(cl[i].x - p_world.x, cl[i].z - p_world.z).length();
+			if (d < best) {
+				best = d;
+				bi = i;
+			}
+		}
+		if (cl.size() < 2) return nullptr;
+		mouth = cl[bi];
+		const Vector3 a = cl[std::max(0, bi - 1)], c = cl[std::min((int)cl.size() - 1, bi + 1)];
+		Vector2 dir(c.x - a.x, c.z - a.z);
+		dir = dir.length() > 1e-6f ? dir.normalized() : Vector2(1.f, 0.f);
+		Vector2 side(-dir.y, dir.x);
+		if (Vector2(p_world.x - mouth.x, p_world.z - mouth.z).dot(side) < 0.f) side = -side; // toward where it was picked
+		// it joins the main river at a slant, coming from upstream like real tributaries
+		const Vector2 out = (side * 0.85f - dir * 0.5f).normalized();
+		const Vector3 spring = mouth + Vector3(out.x, 0.f, out.y) * 30.f;
+		const Vector3 mid = mouth + Vector3(out.x, 0.f, out.y) * 15.f;
+		const Transform3D inv = get_global_transform().affine_inverse(); // the branch sits at this river's transform
+		Array data;
+		PackedVector3Array pos, zero;
+		pos.push_back(inv.xform(spring));
+		pos.push_back(inv.xform(mid));
+		pos.push_back(inv.xform(mouth));
+		zero.resize(3);
+		data.push_back(pos);
+		data.push_back(zero);
+		data.push_back(zero);
+		PackedFloat32Array w;
+		w.resize(3);
+		PackedInt32Array modes;
+		for (int i = 0; i < 3; i++) modes.push_back(HANDLE_AUTO);
+		PackedFloat32Array dep;
+		dep.resize(3);
+		PackedInt32Array pins;
+		pins.push_back(0);
+		pins.push_back(0);
+		pins.push_back(1); // the mouth stays on the main river
+		data.push_back(w);
+		data.push_back(modes);
+		data.push_back(dep);
+		data.push_back(pins);
+		b->set_curve_data(data);
+	}
+	(void)hw;
+	ScatterEditorPlugin *pl = ScatterEditorPlugin::get_singleton();
+	EditorUndoRedoManager *ur = pl ? pl->get_undo_redo_manager() : nullptr;
+	if (ur) {
+		ur->create_action("Add river branch", UndoRedo::MERGE_DISABLE, this);
+		ur->add_do_method(this, "add_child", b, true);
+		ur->add_do_method(b, "set_owner", owner);
+		ur->add_do_reference(b);
+		ur->add_undo_method(this, "remove_child", b);
+		ur->commit_action();
+	} else {
+		add_child(b, true);
+		b->set_owner(owner);
+	}
+	return b;
+}
+
+// P4 + confluences: the rivers this one simulates with. Every enabled river (path_mode River, or a water mesh) of the same
+// TerrainScatter whose corridor touches this one's, and so on (a tributary of a tributary too), so they share one grid
+// and their water meets.
+std::vector<ScatterPath *> ScatterPath::river_group() {
+	std::vector<ScatterPath *> out;
+	get_network_root()->collect_network(out); // a river network is always simulated as one
+	if (std::find(out.begin(), out.end(), this) == out.end()) out.insert(out.begin(), this);
+	TerrainScatter *ts = get_scatter();
+	if (!ts) return out;
+	std::vector<ScatterPath *> cand;
+	for (ScatterPath *p : ts->find_paths())
+		if (std::find(out.begin(), out.end(), p) == out.end() && p->is_inside_tree() && p->get_enabled() && (p->get_path_mode() == 1 || p->get_mesh_type() == 2) && !p->sim_job)
+			cand.push_back(p);
+	auto rect = [](ScatterPath *p) {
+		AABB b = p->get_bounds();
+		const float g = std::max(0.f, p->sim_corridor) + 2.f;
+		return Rect2(b.position.x - g, b.position.z - g, b.size.x + 2.f * g, b.size.z + 2.f * g);
+	};
+	for (size_t k = 0; k < out.size(); k++) { // grow: whatever touches a member joins
+		const Rect2 rk = rect(out[k]);
+		for (auto it = cand.begin(); it != cand.end();) {
+			if (rect(*it).intersects(rk)) {
+				out.push_back(*it);
+				it = cand.erase(it);
+			} else ++it;
+		}
+	}
+	return out;
+}
+
 bool ScatterPath::start_simulation() {
 	if (sim_job) {
 		UtilityFunctions::push_warning("ScatterPath '", get_name(), "': a simulation is already running.");
@@ -889,27 +1098,74 @@ bool ScatterPath::start_simulation() {
 		UtilityFunctions::push_warning("ScatterPath '", get_name(), "': no Terrain3D, so there is nothing to simulate on.");
 		return false;
 	}
-	if (mesh_type != 2) set_mesh_type(2); // the workflow: a river with a water mesh, then Simulate
-	const PackedVector3Array cl = get_centerline(1.f);
-	const int n = cl.size();
-	if (n < 2) {
-		UtilityFunctions::push_warning("ScatterPath '", get_name(), "': the path needs at least 2 points to simulate.");
-		return false;
+	const std::vector<ScatterPath *> group = river_group();
+	struct Member {
+		ScatterPath *p;
+		PackedVector3Array cl;
+		std::vector<float> ws, dd, xs, zs, rad, bed;
+		std::vector<int> nearest;
+		std::vector<float> dist;
+		float q = 1.f;
+		bool tributary = false;
+	};
+	std::vector<Member> mem;
+	for (ScatterPath *p : group) {
+		if (p->mesh_type != 2) p->set_mesh_type(2); // the workflow: rivers with a water mesh, then Simulate
+		Member m;
+		m.p = p;
+		m.cl = p->get_centerline(1.f);
+		if (m.cl.size() < 2) {
+			if (p == this) {
+				UtilityFunctions::push_warning("ScatterPath '", get_name(), "': the path needs at least 2 points to simulate.");
+				return false;
+			}
+			continue;
+		}
+		mem.push_back(std::move(m));
 	}
-	const std::vector<float> ws = widths_along(n);
 	const float vs = (float)(double)terrain->call("get_vertex_spacing");
 	float cell = std::max(0.25f, sim_resolution > 0.f ? sim_resolution : vs);
-	// the corridor: the channel, its banks and a margin, so water that leaves it counts as overflow
-	std::vector<float> xs(n), zs(n), rad(n);
 	float x0 = 1e30f, x1 = -1e30f, z0 = 1e30f, z1 = -1e30f;
-	for (int i = 0; i < n; i++) {
-		xs[i] = cl[i].x;
-		zs[i] = cl[i].z;
-		rad[i] = 0.5f * ws[i] + shoulder_width + std::min(10.f, get_slope_reach()) + std::max(0.f, sim_corridor);
-		x0 = std::min(x0, xs[i] - rad[i]);
-		x1 = std::max(x1, xs[i] + rad[i]);
-		z0 = std::min(z0, zs[i] - rad[i]);
-		z1 = std::max(z1, zs[i] + rad[i]);
+	for (Member &m : mem) {
+		const int n = m.cl.size();
+		m.ws = m.p->widths_along(n);
+		m.dd = m.p->depth_offsets_along(n);
+		m.xs.resize(n);
+		m.zs.resize(n);
+		m.rad.resize(n);
+		m.bed.resize(n);
+		for (int i = 0; i < n; i++) {
+			m.xs[i] = m.cl[i].x;
+			m.zs[i] = m.cl[i].z;
+			m.rad[i] = 0.5f * m.ws[i] + m.p->shoulder_width + std::min(10.f, m.p->get_slope_reach()) + std::max(0.f, m.p->sim_corridor);
+			x0 = std::min(x0, m.xs[i] - m.rad[i]);
+			x1 = std::max(x1, m.xs[i] + m.rad[i]);
+			z0 = std::min(z0, m.zs[i] - m.rad[i]);
+			z1 = std::max(z1, m.zs[i] + m.rad[i]);
+			const float h = ts->get_terrain_height(m.cl[i]);
+			m.bed[i] = (std::isfinite(h) ? h : m.cl[i].y - m.p->get_surface_offset()) + m.dd[i]; // the water ignores a pool's extra depth
+		}
+		float mean_w = 0.f;
+		for (float w : m.ws) mean_w += w;
+		mean_w /= (float)n;
+		m.q = m.p->sim_discharge > 0.f ? m.p->sim_discharge : std::max(0.05f, mean_w * std::max(0.1f, m.p->water_level) * 0.8f);
+	}
+	// a river whose mouth lies in another river flows into it: no outlet of its own (a branch always does)
+	for (Member &m : mem) {
+		if (m.p->get_parent_river()) {
+			for (const Member &o : mem)
+				if (o.p == m.p->get_parent_river()) m.tributary = true;
+		}
+		const Vector3 mouth = m.cl[m.cl.size() - 1];
+		for (const Member &o : mem) {
+			if (&o == &m) continue;
+			float best = 1e30f, wmax = 0.f;
+			for (int i = 0; i < o.cl.size(); i++) {
+				best = std::min(best, Vector2(o.cl[i].x - mouth.x, o.cl[i].z - mouth.z).length());
+				wmax = std::max(wmax, o.ws[i]);
+			}
+			if (best <= 0.5f * wmax + o.p->shoulder_width + 1.f) m.tributary = true;
+		}
 	}
 	x0 -= 2.f * cell;
 	z0 -= 2.f * cell;
@@ -921,11 +1177,11 @@ bool ScatterPath::start_simulation() {
 	z0 = std::floor(z0 / vs) * vs;
 	int nx = (int)std::ceil((x1 - x0) / cell) + 1, nz = (int)std::ceil((z1 - z0) / cell) + 1;
 	const double limit = 6.0e6;
-	if ((double)nx * nz > limit) { // a very long or wide river: coarser cells, so memory stays bounded
+	if ((double)nx * nz > limit) { // very long or wide rivers: coarser cells, so memory stays bounded
 		cell *= (float)std::sqrt((double)nx * nz / limit);
 		nx = (int)std::ceil((x1 - x0) / cell) + 1;
 		nz = (int)std::ceil((z1 - z0) / cell) + 1;
-		UtilityFunctions::push_warning("ScatterPath '", get_name(), "': the river is large, so it is simulated with ", String::num(cell, 2), " m cells.");
+		UtilityFunctions::push_warning("ScatterPath '", get_name(), "': the rivers are large, so they are simulated with ", String::num(cell, 2), " m cells.");
 	}
 	auto job = std::make_shared<SimJob>();
 	sc::RiverSim &S = job->sim;
@@ -933,10 +1189,18 @@ bool ScatterPath::start_simulation() {
 	S.resize(nx, nz);
 	S.ox = x0;
 	S.oz = z0;
-	std::vector<int> nearest;
-	std::vector<float> dist;
-	sc::mark_corridor(S, xs, zs, rad, nearest, dist);
-	// ground: the carved terrain under the corridor and one ring around it
+	for (Member &m : mem) sc::mark_corridor(S, m.xs, m.zs, m.rad, m.nearest, m.dist);
+	// each cell belongs to the nearest river (its starting water, spring, mouth and, later, its mesh)
+	job->owner.assign((size_t)nx * nz, -1);
+	for (int i = 0; i < nx * nz; i++) {
+		float best = 1e30f;
+		for (int k = 0; k < (int)mem.size(); k++)
+			if (mem[k].nearest[i] >= 0 && mem[k].dist[i] < best) {
+				best = mem[k].dist[i];
+				job->owner[i] = k;
+			}
+	}
+	// ground: the carved terrain under the corridors and one ring around them
 	std::vector<uint8_t> need((size_t)nx * nz, 0);
 	for (int z = 0; z < nz; z++)
 		for (int x = 0; x < nx; x++) {
@@ -956,59 +1220,79 @@ bool ScatterPath::start_simulation() {
 			S.kind[i] = sc::RiverSim::INACTIVE;
 		}
 	}
-	// the carved bed under the centre line, the starting water (the fixed-level estimate), the spring and the mouth
-	std::vector<float> bed(n);
-	const std::vector<float> dd_sim = depth_offsets_along(n); // P8: the water level ignores a pool's extra depth
-	for (int i = 0; i < n; i++) {
-		const float h = ts->get_terrain_height(cl[i]);
-		bed[i] = (std::isfinite(h) ? h : cl[i].y - get_surface_offset()) + dd_sim[i];
-	}
-	const int src_samples = std::max(2, (int)std::ceil(2.f * cell));
-	int nsrc = 0;
+	// starting water (the fixed-level estimate), springs (each with its river's discharge) and mouths
+	S.source_rate.assign((size_t)nx * nz, 0.f);
+	std::vector<int> nsrc(mem.size(), 0);
 	for (int i = 0; i < nx * nz; i++) {
-		if (S.kind[i] == sc::RiverSim::INACTIVE || nearest[i] < 0) continue;
-		const int s = nearest[i];
-		const float hw = 0.5f * ws[s];
-		if (dist[i] <= hw) S.d[i] = std::max(0.f, bed[s] + water_level - S.b[i]);
-		if (s <= src_samples && dist[i] <= std::max(hw, cell)) {
+		const int k = job->owner[i];
+		if (k < 0 || S.kind[i] == sc::RiverSim::INACTIVE) continue;
+		const Member &m = mem[k];
+		const int s = m.nearest[i], n = m.cl.size();
+		const int src_samples = std::max(2, (int)std::ceil(2.f * cell));
+		const float hw = 0.5f * m.ws[s];
+		if (m.dist[i] <= hw) S.d[i] = std::max(0.f, m.bed[s] + m.p->water_level - S.b[i]);
+		if (s <= src_samples && m.dist[i] <= std::max(hw, cell)) {
 			S.kind[i] = sc::RiverSim::SOURCE;
-			nsrc++;
-		} else if (s >= n - 1 - src_samples && dist[i] <= hw + shoulder_width) {
+			nsrc[k]++;
+		} else if (!m.tributary && s >= n - 1 - src_samples && m.dist[i] <= hw + m.p->shoulder_width) {
 			S.kind[i] = sc::RiverSim::OUTLET;
-			S.outlet_level[i] = bed[n - 1] + water_level;
+			S.outlet_level[i] = m.bed[n - 1] + m.p->water_level;
 		}
 	}
-	if (nsrc == 0) { // the spring fell between cells or off the terrain: the active cell nearest the first point
-		float best = 1e30f;
-		int bi = -1;
-		for (int i = 0; i < nx * nz; i++) {
-			if (S.kind[i] == sc::RiverSim::INACTIVE) continue;
-			const float dx = S.ox + (i % nx) * cell - cl[0].x, dz = S.oz + (i / nx) * cell - cl[0].z;
-			if (dx * dx + dz * dz < best) {
-				best = dx * dx + dz * dz;
-				bi = i;
+	for (int k = 0; k < (int)mem.size(); k++) {
+		if (nsrc[k] == 0) { // the spring fell between cells: the active cell nearest the first point
+			float best = 1e30f;
+			int bi = -1;
+			for (int i = 0; i < nx * nz; i++) {
+				if (S.kind[i] == sc::RiverSim::INACTIVE) continue;
+				const float dx = S.ox + (i % nx) * cell - mem[k].cl[0].x, dz = S.oz + (i / nx) * cell - mem[k].cl[0].z;
+				if (dx * dx + dz * dz < best) {
+					best = dx * dx + dz * dz;
+					bi = i;
+				}
 			}
+			if (bi < 0) continue;
+			S.kind[bi] = sc::RiverSim::SOURCE;
+			job->owner[bi] = k;
+			nsrc[k] = 1;
 		}
-		if (bi < 0) {
-			UtilityFunctions::push_warning("ScatterPath '", get_name(), "': the river is not over the terrain, so there is nothing to simulate.");
-			return false;
-		}
-		S.kind[bi] = sc::RiverSim::SOURCE;
 	}
-	float mean_w = 0.f;
-	for (float w : ws) mean_w += w;
-	mean_w /= (float)n;
-	S.inflow = sim_discharge > 0.f ? sim_discharge : std::max(0.05f, mean_w * std::max(0.1f, water_level) * 0.8f);
+	for (int i = 0; i < nx * nz; i++) {
+		const int k = job->owner[i];
+		if (k >= 0 && S.kind[i] == sc::RiverSim::SOURCE) S.source_rate[i] = mem[k].q / (float)std::max(1, nsrc[k]);
+	}
 	S.finish_setup();
+	if (S.source_count() == 0) {
+		UtilityFunctions::push_warning("ScatterPath '", get_name(), "': the river is not over the terrain, so there is nothing to simulate.");
+		return false;
+	}
 	job->max_time = std::max(10.f, sim_max_time);
-	job->signature = compute_sim_signature();
 	job->cells = (int)S.cells.size();
-	sim_job = job;
-	sim_message = String();
+	for (Member &m : mem) {
+		job->members.push_back(m.p->get_instance_id());
+		job->signatures.push_back(m.p->compute_sim_signature());
+		job->inflow.push_back(m.q);
+	}
+	// a river network is one water mesh: its main river builds it from all the network's cells
+	job->mesh_owner = job->owner;
+	job->merged.assign(mem.size(), -1);
+	for (int k = 0; k < (int)mem.size(); k++) {
+		ScatterPath *root = mem[k].p->get_network_root();
+		for (int j = 0; j < (int)mem.size(); j++)
+			if (j != k && mem[j].p == root) job->merged[k] = j;
+	}
+	for (int i = 0; i < nx * nz; i++)
+		if (job->mesh_owner[i] >= 0 && job->merged[job->mesh_owner[i]] >= 0) job->mesh_owner[i] = job->merged[job->mesh_owner[i]];
+	for (Member &m : mem) {
+		m.p->sim_job = job; // all of them show the progress; this one runs and finishes it
+		m.p->sim_message = String();
+	}
 	sim_task = WorkerThreadPool::get_singleton()->add_task(callable_mp(this, &ScatterPath::sim_task_run), true, "River simulation");
 	set_process(true);
-	UtilityFunctions::print("ScatterPath '", get_name(), "': simulating the river (", (int64_t)job->cells, " cells of ", String::num(cell, 2), " m, ",
-			String::num(S.inflow, 2), " m3/s)...");
+	String names;
+	for (Member &m : mem) names += (names.is_empty() ? String() : String(", ")) + String(m.p->get_name());
+	UtilityFunctions::print("ScatterPath '", get_name(), "': simulating ", mem.size() > 1 ? String("rivers ") + names + String(" together") : String("the river"), " (",
+			(int64_t)job->cells, " cells of ", String::num(cell, 2), " m, ", String::num(S.total_inflow(), 2), " m3/s)...");
 	return true;
 }
 
@@ -1070,31 +1354,82 @@ void ScatterPath::finish_simulation() {
 	std::shared_ptr<SimJob> job = sim_job;
 	if (!job) return;
 	WorkerThreadPool::get_singleton()->wait_for_task_completion(sim_task);
-	sim_job.reset();
 	sim_task = -1;
 	set_process(false);
+	std::vector<ScatterPath *> members;
+	for (uint64_t id : job->members) {
+		ScatterPath *p = Object::cast_to<ScatterPath>(UtilityFunctions::instance_from_id((int64_t)id));
+		members.push_back(p);
+		if (p) p->sim_job.reset();
+	}
+	sim_job.reset();
 	if (job->cancel.load()) {
-		if (is_shaping()) { // P7: cancelling the simulation stops the fit rounds too
-			shape_fit_left = 0;
-			shape_waiting_carve = false;
-			shape_message = "Shaping stopped";
+		for (ScatterPath *p : members) {
+			if (!p) continue;
+			if (p->is_shaping()) { // P7: cancelling the simulation stops the fit rounds too
+				p->shape_fit_left = 0;
+				p->shape_waiting_carve = false;
+				p->shape_message = "Shaping stopped";
+			}
+			p->sim_message = "Simulation cancelled";
 		}
-		sim_message = "Simulation cancelled";
 		UtilityFunctions::print("ScatterPath '", get_name(), "': simulation cancelled; the water is unchanged.");
 		return;
 	}
-	const sc::RiverSim &S = job->sim;
-	const Dictionary before = sim_snapshot(); // P6: undoable
-	build_sim_mesh(S);
-	sim_spill = S.spill_share();
-	// where it overflows: the cells that spilled most, at least 3 m apart
+	// one undo step for all the rivers simulated together
+	std::vector<Dictionary> before(members.size());
+	for (size_t k = 0; k < members.size(); k++)
+		if (members[k] && members[k]->is_inside_tree()) before[k] = members[k]->sim_snapshot();
+	for (size_t k = 0; k < members.size(); k++)
+		if (members[k] && members[k]->is_inside_tree()) members[k]->apply_sim_result(*job, (int)k);
+	ScatterEditorPlugin *pl = ScatterEditorPlugin::get_singleton();
+	EditorUndoRedoManager *ur = pl ? pl->get_undo_redo_manager() : nullptr;
+	if (ur) {
+		ur->create_action(members.size() > 1 ? "Simulate rivers" : "Simulate river", UndoRedo::MERGE_DISABLE, this);
+		for (size_t k = 0; k < members.size(); k++) {
+			ScatterPath *p = members[k];
+			if (!p || !p->is_inside_tree()) continue;
+			const Dictionary after = p->sim_snapshot();
+			const Array keys = after.keys();
+			for (int i = 0; i < keys.size(); i++) {
+				ur->add_do_property(p, keys[i], after[keys[i]]);
+				ur->add_undo_property(p, keys[i], before[k][keys[i]]);
+			}
+			ur->add_do_method(p, "_on_sim_result_changed");
+			ur->add_undo_method(p, "_on_sim_result_changed");
+		}
+		ur->commit_action(false); // already applied
+	}
+	for (ScatterPath *p : members)
+		if (p && p->is_inside_tree()) p->shape_after_simulation();
+}
+
+// This river's part of a (possibly shared) simulation: its mesh (the cells nearest to it), spill, levels, status.
+void ScatterPath::apply_sim_result(const SimJob &p_job, int p_index) {
+	const sc::RiverSim &S = p_job.sim;
+	sim_in_master = p_job.merged[p_index] >= 0;
+	if (sim_in_master) { // a branch: its water is in its main river's mesh
+		surface_mesh.unref();
+		show_mesh();
+	} else {
+		build_sim_mesh(S, &p_job.mesh_owner, p_index);
+	}
+	// spill: what overflowed from this river's cells, against its share of the water
+	double mine = 0.0;
+	for (int i : S.cells)
+		if (p_job.owner[i] == p_index) mine += S.spill_at[i];
+	double total_q = 0.0;
+	for (float q : p_job.inflow) total_q += q;
+	const double share = total_q > 0.0 ? (double)p_job.inflow[p_index] / total_q : 1.0;
+	sim_spill = S.added > 0.0 ? (float)std::min(1.0, mine / std::max(1e-9, S.added * share)) : 0.f;
+	// where it overflows: this river's cells that spilled most, at least 3 m apart
 	sim_overflow_points.clear();
 	if (sim_spill > 0.005f) {
 		std::vector<std::pair<float, int>> spill;
 		for (int i : S.cells)
-			if (S.spill_at[i] > 0.f) spill.push_back({ S.spill_at[i], i });
+			if (S.spill_at[i] > 0.f && p_job.owner[i] == p_index) spill.push_back({ S.spill_at[i], i });
 		std::sort(spill.begin(), spill.end(), [](const std::pair<float, int> &a, const std::pair<float, int> &b) { return a.first > b.first; });
-		const float floor_m3 = 0.02f * (float)S.spilled / std::max(1.f, (float)spill.size()) ;
+		const float floor_m3 = 0.02f * (float)mine / std::max(1.f, (float)spill.size());
 		for (const auto &e : spill) {
 			if (sim_overflow_points.size() >= 48 || e.first < floor_m3) break;
 			const Vector3 p(S.ox + (e.second % S.nx) * S.cell, S.b[e.second] + S.d[e.second], S.oz + (e.second / S.nx) * S.cell);
@@ -1118,16 +1453,16 @@ void ScatterPath::finish_simulation() {
 		}
 	}
 	sim_active = true;
-	sim_signature = job->signature;
+	sim_signature = p_job.signatures[p_index];
 	sim_stale = compute_sim_signature() != sim_signature; // the path may have been edited while it ran
+	const int others = (int)p_job.members.size() - 1;
 	sim_message = String("Simulated ") + String::num_int64((int64_t)std::lround(S.time)) + " s" + (S.steady() ? ", steady" : ", not yet steady (raise sim_max_time)") +
+			(others > 0 ? String(", with ") + String::num_int64(others) + (others == 1 ? " other river" : " other rivers") : String()) +
 			(sim_spill > 0.02f ? String(", ") + String::num_int64((int64_t)std::lround(100.f * sim_spill)) + " % overflows" : String());
 	UtilityFunctions::print("ScatterPath '", get_name(), "': ", sim_message, ".");
 	compute_bank_report();
 	refresh_warnings();
 	update_gizmos();
-	commit_sim_change("Simulate river", before);
-	shape_after_simulation();
 }
 
 // ------------------------------------------------------------------ P7: Shape river
@@ -1492,6 +1827,7 @@ void ScatterPath::clear_simulation() {
 	if (!sim_active) return;
 	const Dictionary before = sim_snapshot(); // P6: undoable
 	sim_active = false;
+	sim_in_master = false;
 	sim_stale = false;
 	sim_overflow_points.clear();
 	sim_levels.clear();
@@ -1503,7 +1839,7 @@ void ScatterPath::clear_simulation() {
 
 // The water surface from a simulation: a grid over the wet cells and one ring around them (at the neighbours' level,
 // so the edge tucks under the bank), with the simulated flow, speed, steepness and foam per vertex for the shader.
-void ScatterPath::build_sim_mesh(const sc::RiverSim &S) {
+void ScatterPath::build_sim_mesh(const sc::RiverSim &S, const std::vector<int> *p_owner, int p_me) {
 	ensure_mesh_node();
 	const int nx = S.nx, nz = S.nz, n = nx * nz;
 	std::vector<uint8_t> wet(n, 0), inset(n, 0);
@@ -1565,6 +1901,22 @@ void ScatterPath::build_sim_mesh(const sc::RiverSim &S) {
 			fv[i] = sv / (float)c;
 			inset[i] = 2;
 		}
+	// the quads to build: at least one wet corner, and (in a shared simulation) this river owns its first wet corner,
+	// so where two rivers meet every quad is built exactly once and both meshes use the same heights: no seam
+	std::vector<int> quads; // index of the quad's (x, z) corner
+	std::vector<uint8_t> used(n, 0);
+	for (int z = 0; z + 1 < nz; z++)
+		for (int x = 0; x + 1 < nx; x++) {
+			const int c4[4] = { S.idx(x, z), S.idx(x + 1, z), S.idx(x, z + 1), S.idx(x + 1, z + 1) };
+			if (!inset[c4[0]] || !inset[c4[1]] || !inset[c4[2]] || !inset[c4[3]]) continue;
+			int first_wet = -1;
+			for (int k = 0; k < 4 && first_wet < 0; k++)
+				if (inset[c4[k]] == 1) first_wet = c4[k];
+			if (first_wet < 0) continue; // ring cells only: it would float over dry ground
+			if (p_owner && (*p_owner)[first_wet] != p_me) continue;
+			quads.push_back(c4[0]);
+			for (int k = 0; k < 4; k++) used[c4[k]] = 1;
+		}
 	std::vector<int> vi(n, -1);
 	Ref<SurfaceTool> st;
 	st.instantiate();
@@ -1576,7 +1928,7 @@ void ScatterPath::build_sim_mesh(const sc::RiverSim &S) {
 	for (int z = 0; z < nz; z++)
 		for (int x = 0; x < nx; x++) {
 			const int i = S.idx(x, z);
-			if (!inset[i]) continue;
+			if (!used[i]) continue;
 			const float wx = S.ox + x * S.cell, wz = S.oz + z * S.cell;
 			auto sat = [&](int xx, int zz, float fb) { return in(xx, zz) && inset[S.idx(xx, zz)] ? surf[S.idx(xx, zz)] : fb; };
 			const float gx = (sat(x + 1, z, surf[i]) - sat(x - 1, z, surf[i])) / (2.f * S.cell);
@@ -1595,27 +1947,25 @@ void ScatterPath::build_sim_mesh(const sc::RiverSim &S) {
 			st->set_color(Color(1.f, 1.f, 1.f, 1.f)); // the simulation already slows the banks
 			st->set_custom(0, sp > 1e-4f ? Color(fu[i] / sp, fv[i] / sp, -(sp + 0.001f), steep) : Color(1.f, 0.f, -0.001f, steep));
 			st->set_custom(1, Color(foam, wet[i] ? S.d[i] : 0.f, 0.f, 0.f));
+			// the normal from the shared surface's slope, so two rivers meeting get the same normals at the join (no seam)
+			st->set_normal(Vector3(-gx, 1.f, -gz).normalized());
 			st->add_vertex(Vector3(wx, surf[i], wz));
 			vi[i] = count++;
 		}
-	for (int z = 0; z + 1 < nz; z++)
-		for (int x = 0; x + 1 < nx; x++) {
-			const int a = vi[S.idx(x, z)], b = vi[S.idx(x + 1, z)], c = vi[S.idx(x, z + 1)], d = vi[S.idx(x + 1, z + 1)];
-			if (a < 0 || b < 0 || c < 0 || d < 0) continue;
-			// at least one wet corner: a quad of ring cells only would float over dry ground
-			if (inset[S.idx(x, z)] != 1 && inset[S.idx(x + 1, z)] != 1 && inset[S.idx(x, z + 1)] != 1 && inset[S.idx(x + 1, z + 1)] != 1) continue;
-			st->add_index(a); // clockwise seen from above = front face in Godot
-			st->add_index(b);
-			st->add_index(c);
-			st->add_index(b);
-			st->add_index(d);
-			st->add_index(c);
-		}
+	for (int q : quads) {
+		const int x = q % nx, z = q / nx;
+		const int a = vi[S.idx(x, z)], b = vi[S.idx(x + 1, z)], c = vi[S.idx(x, z + 1)], d = vi[S.idx(x + 1, z + 1)];
+		st->add_index(a); // clockwise seen from above = front face in Godot
+		st->add_index(b);
+		st->add_index(c);
+		st->add_index(b);
+		st->add_index(d);
+		st->add_index(c);
+	}
 	if (count == 0) {
 		UtilityFunctions::push_warning("ScatterPath '", get_name(), "': the simulation left no water (is the river over the terrain, with a channel?). The water is unchanged.");
 		return;
 	}
-	st->generate_normals();
 	st->generate_tangents();
 	Ref<ArrayMesh> m = st->commit();
 	if (m.is_null() || m->get_surface_count() == 0) return;
@@ -1664,7 +2014,7 @@ void ScatterPath::_validate_property(PropertyInfo &p_property) const {
 	}
 	// P4: the stored result is not edited by hand; the Simulation group only for water
 	if (n == StringName("sim_active") || n == StringName("sim_signature") || n == StringName("sim_spill") || n == StringName("sim_overflow_points") ||
-			n == StringName("sim_levels")) {
+			n == StringName("sim_levels") || n == StringName("sim_in_master")) {
 		p_property.usage = PROPERTY_USAGE_STORAGE;
 		return;
 	}
@@ -1815,6 +2165,8 @@ void ScatterPath::_bind_methods() {
 	SP_BIND(sim_spill, Variant::FLOAT)
 	SP_BIND(sim_overflow_points, Variant::PACKED_VECTOR3_ARRAY)
 	SP_BIND(sim_levels, Variant::PACKED_FLOAT32_ARRAY)
+	SP_BIND(sim_in_master, Variant::BOOL)
+	ClassDB::bind_method(D_METHOD("add_branch", "near"), &ScatterPath::add_branch);
 	ClassDB::bind_method(D_METHOD("compute_bank_report"), &ScatterPath::compute_bank_report);
 	ClassDB::bind_method(D_METHOD("_on_sim_result_changed"), &ScatterPath::_on_sim_result_changed);
 	ClassDB::bind_method(D_METHOD("preview_surface_mesh"), &ScatterPath::preview_surface_mesh);
