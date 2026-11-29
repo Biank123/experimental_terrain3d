@@ -95,12 +95,17 @@ void fragment() {
 	n = normalize(mix(n, vec3(0.0, 0.0, 1.0), far * 0.75)); // calmer far away: no shimmering
 	vec3 nv = normalize(TANGENT * n.x + BINORMAL * n.y + NORMAL * n.z); // view space, for Fresnel
 
-	// --- depth of the water under this pixel
+	// --- depth of the water under this pixel, measured at right angles to the water surface (not straight down): on a
+	// river running down a slope, seen from below, the ground behind a pixel is higher than the pixel itself, so a
+	// height difference reads 0 there and the water faded out. The distance to the surface's plane is right from any
+	// side. The geometric normal (before the waves), turned to face up (back faces are drawn too).
+	vec3 surf_n = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	if (surf_n.y < 0.0) surf_n = -surf_n;
 	vec3 surf_v = VERTEX;
 	vec3 surf_w = (INV_VIEW_MATRIX * vec4(surf_v, 1.0)).xyz;
 	vec3 bed_v = scene_view(SCREEN_UV, INV_PROJECTION_MATRIX);
 	vec3 bed_w = (INV_VIEW_MATRIX * vec4(bed_v, 1.0)).xyz;
-	float depth_here = max(0.0, surf_w.y - bed_w.y);
+	float depth_here = max(0.0, dot(surf_w - bed_w, surf_n));
 
 	// --- refraction: the bed shifted by the waves, less in very shallow water and far away
 	vec2 ruv = SCREEN_UV + n.xy * refraction * clamp(depth_here * 1.5, 0.0, 1.0) / (1.0 + dist * 0.04);
@@ -110,7 +115,7 @@ void fragment() {
 		rbed_v = bed_v;
 	}
 	vec3 rbed_w = (INV_VIEW_MATRIX * vec4(rbed_v, 1.0)).xyz;
-	float rdepth = max(0.0, surf_w.y - rbed_w.y);
+	float rdepth = max(0.0, dot(surf_w - rbed_w, surf_n));
 	// light goes down to the bed and back up along the view ray
 	float path = max(0.0, length(rbed_v) - length(surf_v)) + rdepth;
 	vec3 bed = textureLod(screen_tex, ruv, 0.0).rgb;
