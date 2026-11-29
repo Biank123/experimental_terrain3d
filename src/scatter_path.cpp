@@ -878,33 +878,90 @@ void ScatterPath::rebuild_surface_mesh() {
 	// extent to each side (left, right) and, for water, the level
 	std::vector<float> el(n), er(n), lvl(n, 0.f);
 	const std::vector<float> dd_mesh = bed_offsets_along(n); // P8 + plunge pools
-	// a branch's water stops at its main river's edge (the main river's water carries on), so they don't overlap
-	std::vector<uint8_t> keep_row(n, 1);
+	std::vector<float> bed(n, 0.f);
+	if (water) {
+		for (int i = 0; i < n; i++) {
+			const float fb = cl[i].y - get_surface_offset();
+			if (preview_build) { // P6: dragging: the channel isn't carved here yet; the bed it will get
+				const float base = ts ? ts->get_base_height(Vector3(cl[i].x, 0.f, cl[i].z)) : NAN;
+				bed[i] = (std::isfinite(base) ? base : fb) - depth;
+				lvl[i] = bed[i] + water_level;
+			} else {
+				bed[i] = H(cl[i].x, cl[i].z, fb);
+				lvl[i] = bed[i] + dd_mesh[i] + water_level; // the carved bed at the centre (a pool's extra depth added back: same level), plus the water depth
+			}
+		}
+	}
 	if (water && is_branch()) {
+		// A branch joins its main river without a simulation: near the junction its level eases into the main river's
+		// level there, and inside the main river's water it runs a few cm under the main surface (the main water,
+		// drawn over it and opaque where deep, hides it), so there is no edge, gap or step where they meet. Where its
+		// bed lies under the main level the main water backs up into it (backwater).
 		PackedVector3Array pcl;
 		std::vector<float> phw;
 		parent_channel(pcl, phw);
-		for (int i = 0; i < n; i++)
-			for (int k = 0; k < pcl.size(); k++)
-				if (Vector2(pcl[k].x - cl[i].x, pcl[k].z - cl[i].z).length() < phw[k] * 0.9f) {
-					keep_row[i] = 0;
-					break;
+		const ScatterPath *par = get_parent_river();
+		if (par && pcl.size() >= 2) {
+			const std::vector<float> pdd = par->bed_offsets_along(pcl.size());
+			auto nearest = [&](float x, float z, float &r_d) {
+				int k = 0;
+				r_d = 1e30f;
+				for (int j = 0; j < pcl.size(); j++) {
+					const float d = Vector2(pcl[j].x - x, pcl[j].z - z).length();
+					if (d < r_d) {
+						r_d = d;
+						k = j;
+					}
 				}
+				return k;
+			};
+			float dj;
+			const int kj = nearest(cl[n - 1].x, cl[n - 1].z, dj); // the junction: the main centre nearest the mouth
+			float main_lvl;
+			if (par->uses_simulated_levels()) {
+				const PackedFloat32Array &sl = par->sim_levels;
+				main_lvl = sl[std::min(sl.size() - 1, (int64_t)std::lround((float)kj / (float)std::max(1, (int)pcl.size() - 1) * (float)(sl.size() - 1)))];
+			} else {
+				const float pfb = pcl[kj].y - par->get_surface_offset();
+				const float pb = preview_build ? (ts ? ts->get_base_height(Vector3(pcl[kj].x, 0.f, pcl[kj].z)) : NAN) - par->get_depth() : H(pcl[kj].x, pcl[kj].z, pfb);
+				main_lvl = (std::isfinite(pb) ? pb : pfb) + (preview_build ? 0.f : pdd[kj]) + par->get_water_level();
+			}
+			const float reach = phw[kj] + std::max(0.f, par->get_shoulder_width()) + 1.f; // as far as the main water can spread
+			const float tuck = 0.015f; // under the main surface at its edge (no visible step), deeper toward its middle
+			// the first row (from the mouth up) outside the main river's water
+			int e = n - 1;
+			while (e > 0) {
+				float d;
+				nearest(cl[e].x, cl[e].z, d);
+				if (d >= reach) break;
+				e--;
+			}
+			const float blend = std::max(6.f, 3.f * ws[e]);
+			const float own_e = lvl[e];
+			bool backwater = true;
+			for (int i = n - 1; i >= 0; i--) {
+				if (i > e) { // inside the main water: just under it, a little deeper toward the middle
+					float d;
+					nearest(cl[i].x, cl[i].z, d);
+					lvl[i] = main_lvl - tuck - 0.045f * std::min(1.f, std::max(0.f, (reach - d) / 1.5f));
+					continue;
+				}
+				const float t = (along[e] - along[i]) / blend;
+				const float w = t >= 1.f ? 0.f : 1.f - t * t * (3.f - 2.f * t);
+				float l = lvl[i] + (main_lvl - tuck - own_e) * w;
+				backwater = backwater && bed[i] < main_lvl - tuck; // a bed below the main level: the main water reaches in
+				if (backwater) l = std::max(l, main_lvl - tuck);
+				lvl[i] = std::max(l, bed[i] + 0.03f); // never under its own bed (a branch higher up steps down to it)
+				if (w <= 0.f && !backwater) break;
+			}
+		}
 	}
 	for (int i = 0; i < n; i++) {
 		const float hw = 0.5f * ws[i];
-		const float fb = cl[i].y - get_surface_offset();
-		if (!water) {
+		if (!water || preview_build) { // P6 preview: the channel isn't carved here yet, a fixed width
 			el[i] = er[i] = hw + mesh_extra_width;
 			continue;
 		}
-		if (preview_build) { // P6: dragging: the channel isn't carved here yet; the bed it will get, a fixed width
-			const float base = ts ? ts->get_base_height(Vector3(cl[i].x, 0.f, cl[i].z)) : NAN;
-			lvl[i] = (std::isfinite(base) ? base : fb) - depth + water_level;
-			el[i] = er[i] = hw + mesh_extra_width;
-			continue;
-		}
-		lvl[i] = H(cl[i].x, cl[i].z, fb) + dd_mesh[i] + water_level; // the carved bed at the centre (a pool's extra depth added back: same level), plus the water depth
 		const float reach = hw + shoulder_width + 1.f;
 		for (int side = 0; side < 2; side++) {
 			const float sg = side == 0 ? 1.f : -1.f;
@@ -979,7 +1036,6 @@ void ScatterPath::rebuild_surface_mesh() {
 	}
 	const int row = segs + 1;
 	for (int i = 0; i + 1 < n; i++) {
-		if (!keep_row[i] || !keep_row[i + 1]) continue;
 		for (int j = 0; j < segs; j++) {
 			const int a = i * row + j, b = (i + 1) * row + j, c = i * row + j + 1, d = (i + 1) * row + j + 1;
 			st->add_index(a); // clockwise seen from above = front face in Godot

@@ -1247,7 +1247,8 @@ static std::shared_ptr<const sc::Mask> mask_from_volume(const ScatterVolume *v, 
 
 // D3: a path's centre line as the core needs it. With p_terrain the target heights are worked out on it (the terrain
 // this node starts from, before its paths): smoothed, downhill for rivers, or the curve's own height.
-static bool build_path_def(const ScatterPath *p_path, const sc::TerrainView *p_terrain, sc::PathDef &r_def) {
+// p_parent: for a branch, its main river's def (built first), so the branch's bed runs into the main bed.
+static bool build_path_def(const ScatterPath *p_path, const sc::TerrainView *p_terrain, sc::PathDef &r_def, const sc::PathDef *p_parent = nullptr) {
 	const PackedVector3Array cl = p_path->get_centerline(1.f);
 	if (cl.size() < 2) return false;
 	r_def = sc::PathDef();
@@ -1271,6 +1272,30 @@ static bool build_path_def(const ScatterPath *p_path, const sc::TerrainView *p_t
 			sc::smooth_heights(ys, (int)std::lround(0.5f * p_path->get_smoothing_length())); // samples are ~1 m apart
 			if (p_path->get_downhill()) sc::make_downhill(ys);
 			sc::limit_cut(ys, ground, p_path->get_max_cut()); // on steep ground: rapids, not a trench
+		}
+		// a branch meets its main river's bed where it joins it: no step into the main channel (a branch higher up)
+		// and no trench dug into the main bed (a branch lower down). Its last stretch eases onto the main bed.
+		if (p_parent && !p_parent->s.empty() && n >= 2) {
+			const Vector3 m = cl[n - 1];
+			int k = 0;
+			float best = 1e30f;
+			for (int j = 0; j < (int)p_parent->s.size(); j++) {
+				const float d = Vector2(p_parent->s[j].x - m.x, p_parent->s[j].z - m.z).length_squared();
+				if (d < best) {
+					best = d;
+					k = j;
+				}
+			}
+			const sc::PathSample &ps = p_parent->s[k];
+			const float main_bed = ps.y - p_parent->depth - ps.dd;
+			const float delta = main_bed + p_path->get_depth() - ys[n - 1];
+			const float blend = std::max(8.f, 2.f * ps.hw + 2.f * p_path->get_width()); // m (samples are ~1 m apart)
+			for (int i = n - 1; i >= 0; i--) {
+				const float t = (float)(n - 1 - i) / blend;
+				if (t >= 1.f) break;
+				ys[i] += delta * (1.f - t * t * (3.f - 2.f * t));
+			}
+			if (p_path->get_downhill()) sc::make_downhill(ys);
 		}
 	}
 	const std::vector<float> widths = p_path->widths_along(n); // width curve, per-point offsets and random variation
@@ -1349,9 +1374,15 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<ScatterPath
 		}
 	}
 	auto own = std::make_shared<sc::PathField>();
+	std::map<const ScatterPath *, size_t> built; // a branch comes after its main river (scene order): it reads its bed
 	for (ScatterPath *pth : p_own) {
 		sc::PathDef d;
-		if (build_path_def(pth, &r_snap.terrain, d)) own->paths.push_back(d);
+		const ScatterPath *parent = pth->get_parent_river();
+		const auto it = parent ? built.find(parent) : built.end();
+		if (build_path_def(pth, &r_snap.terrain, d, it != built.end() ? &own->paths[it->second] : nullptr)) {
+			built[pth] = own->paths.size();
+			own->paths.push_back(d);
+		}
 	}
 	for (const sc::PathDef &d : own->paths) field->paths.push_back(d);
 	r_snap.own_paths = !p_own.empty();

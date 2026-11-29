@@ -370,8 +370,16 @@ Per point, **Depth ±** deepens (pool) or shallows (riffle) the channel without 
 > **Experimental** when simulated: networks use the experimental river simulation (see above).
 
 Where two rivers overlap, their channels merge. Press **Add branch** to add a tributary that joins the river at the
-selected point; any river placed under another river in the Scene dock is a branch. A network is simulated as one and
-rendered as a single water mesh by the main river.
+selected point; any river placed under another river in the Scene dock is a branch.
+
+Branches join cleanly without a simulation:
+- **Bed:** over its last stretch (about two channel widths plus the main river's width), the branch's bed eases onto
+  the main river's bed. There is no step down into the main channel and no trench dug into the main bed.
+- **Water:** near the junction, the branch's level eases into the main river's level. Inside the main river's water it
+  runs a few cm under the main surface, which hides it, so no edge or seam shows.
+- **Backwater:** where the branch's bed lies below the main level, the main water backs up into it.
+
+Simulated, a network is simulated as one and rendered as a single water mesh by the main river.
 
 ## Several TerrainScatter nodes
 
