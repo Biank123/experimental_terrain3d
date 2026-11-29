@@ -397,6 +397,7 @@ void ScatterPath::_notification(int p_what) {
 		show_mesh();
 		// nothing saved yet (older scene or a new path): build it once the terrain is loaded
 		if (mesh_type != 0 && surface_mesh.is_null() && Engine::get_singleton()->is_editor_hint()) call_deferred("rebuild_surface_mesh");
+		else if (mesh_type == 2 && Engine::get_singleton()->is_editor_hint()) call_deferred("compute_bank_report"); // P6, once the terrain is loaded
 	}
 }
 
@@ -554,6 +555,7 @@ void ScatterPath::rebuild_surface_mesh() {
 		if (sim_stale != was) refresh_warnings();
 		if (sim_stale && sim_resimulate_on_change && !sim_job && Engine::get_singleton()->is_editor_hint()) call_deferred("start_simulation");
 		show_mesh();
+		compute_bank_report();
 		return;
 	}
 	if (sim_active && (mesh_type != 2 || surface_mesh.is_null())) { // the simulated mesh is gone: back to fixed level
@@ -563,6 +565,7 @@ void ScatterPath::rebuild_surface_mesh() {
 	}
 	if (mesh_type == 0 || !get_enabled()) {
 		surface_mesh.unref();
+		bank.clear();
 		show_mesh();
 		return;
 	}
@@ -685,6 +688,7 @@ void ScatterPath::rebuild_surface_mesh() {
 	m->surface_set_material(0, surface_material());
 	surface_mesh = m;
 	show_mesh();
+	compute_bank_report(); // P6
 }
 
 // ------------------------------------------------------------------ P4: river simulation
@@ -909,14 +913,150 @@ void ScatterPath::finish_simulation() {
 			if (!near) sim_overflow_points.push_back(p);
 		}
 	}
+	// P6: the simulated water level along the centre line (for the bank check); NaN where the centre is dry
+	{
+		const PackedVector3Array cl = get_centerline(1.f);
+		sim_levels.resize(cl.size());
+		for (int i = 0; i < cl.size(); i++) {
+			const int cx = (int)std::lround((cl[i].x - S.ox) / S.cell), cz = (int)std::lround((cl[i].z - S.oz) / S.cell);
+			float lv = NAN;
+			if (cx >= 0 && cz >= 0 && cx < S.nx && cz < S.nz) {
+				const int ci = S.idx(cx, cz);
+				if (S.kind[ci] != sc::RiverSim::INACTIVE && S.d[ci] > 0.01f) lv = S.b[ci] + S.d[ci];
+			}
+			sim_levels.set(i, lv);
+		}
+	}
 	sim_active = true;
 	sim_signature = job->signature;
 	sim_stale = compute_sim_signature() != sim_signature; // the path may have been edited while it ran
 	sim_message = String("Simulated ") + String::num_int64((int64_t)std::lround(S.time)) + " s" + (S.steady() ? ", steady" : ", not yet steady (raise sim_max_time)") +
 			(sim_spill > 0.02f ? String(", ") + String::num_int64((int64_t)std::lround(100.f * sim_spill)) + " % overflows" : String());
 	UtilityFunctions::print("ScatterPath '", get_name(), "': ", sim_message, ".");
+	compute_bank_report();
 	refresh_warnings();
 	update_gizmos();
+}
+
+// ------------------------------------------------------------------ P6: bank check
+void ScatterPath::compute_bank_report() {
+	bank.clear();
+	bank_len = 0.f;
+	if (mesh_type != 2 || !is_inside_tree() || !get_enabled()) return;
+	TerrainScatter *ts = get_scatter();
+	if (!ts) return;
+	const PackedVector3Array cl = get_centerline(1.f);
+	const int n = cl.size();
+	if (n < 2) return;
+	const std::vector<float> ws = widths_along(n);
+	const bool simulated = uses_simulated_levels() && sim_levels.size() == n;
+	auto H = [&](float x, float z) { return ts->get_terrain_height(Vector3(x, 0.f, z)); };
+	const float reach_extra = shoulder_width + std::min(10.f, get_slope_reach()) + 2.f;
+	bank.resize(n);
+	for (int i = 0; i < n; i++) {
+		BankSample &b = bank[i];
+		const Vector3 a = cl[std::max(0, i - 1)], c = cl[std::min(n - 1, i + 1)];
+		Vector2 dir(c.x - a.x, c.z - a.z);
+		dir = dir.length() > 1e-6f ? dir.normalized() : Vector2(0.f, 1.f);
+		b.x = cl[i].x;
+		b.z = cl[i].z;
+		b.nx = -dir.y;
+		b.nz = dir.x;
+		b.hw = 0.5f * ws[i];
+		const float hb = H(b.x, b.z);
+		b.bed = std::isfinite(hb) ? hb : cl[i].y - get_surface_offset();
+		const float sl = simulated ? (float)sim_levels[i] : NAN;
+		b.level = std::isfinite(sl) ? sl : b.bed + water_level;
+		for (int side = 0; side < 2; side++) { // the crest: the highest ground on this side, from the edge out to the reach
+			const float sg = side == 0 ? 1.f : -1.f;
+			float crest = -1e30f, at = b.hw;
+			for (float d = std::max(0.25f, b.hw * 0.5f); d <= b.hw + reach_extra; d += 0.5f) {
+				const float h = H(b.x + sg * b.nx * d, b.z + sg * b.nz * d);
+				if (!std::isfinite(h)) break; // off the terrain: nothing holds the water beyond
+				if (h > crest) {
+					crest = h;
+					at = d;
+				}
+			}
+			b.crest[side] = crest;
+			b.edge[side] = at;
+		}
+		if (i > 0) bank_len += Vector2(cl[i].x - cl[i - 1].x, cl[i].z - cl[i - 1].z).length();
+	}
+}
+
+// The samples belonging to curve point p_index: half way to each neighbour.
+static void point_span(const Ref<Curve3D> &p_c, int p_index, int p_samples, int &r_a, int &r_b) {
+	const int pc = (int)p_c->get_point_count();
+	const float len = (float)p_c->get_baked_length();
+	auto off = [&](int i) { return i <= 0 ? 0.f : (i >= pc - 1 ? len : (float)p_c->get_closest_offset(p_c->get_point_position(i))); };
+	const float here = off(p_index);
+	const float lo = p_index > 0 ? 0.5f * (off(p_index - 1) + here) : 0.f;
+	const float hi = p_index < pc - 1 ? 0.5f * (here + off(p_index + 1)) : len;
+	const float k = len > 1e-4f ? (float)(p_samples - 1) / len : 0.f;
+	r_a = std::max(0, std::min(p_samples - 1, (int)std::floor(lo * k)));
+	r_b = std::max(r_a, std::min(p_samples - 1, (int)std::ceil(hi * k)));
+}
+
+bool ScatterPath::get_point_freeboard(int p_index, float &r_freeboard, int &r_side) const {
+	const Ref<Curve3D> c = get_curve();
+	if (bank.empty() || c.is_null() || p_index < 0 || p_index >= c->get_point_count()) return false;
+	int a, b;
+	point_span(c, p_index, (int)bank.size(), a, b);
+	r_freeboard = 1e30f;
+	r_side = 0;
+	for (int i = a; i <= b; i++)
+		for (int s = 0; s < 2; s++) {
+			const float f = bank[i].crest[s] - bank[i].level;
+			if (f < r_freeboard) {
+				r_freeboard = f;
+				r_side = s;
+			}
+		}
+	return r_freeboard < 1e29f;
+}
+
+void ScatterPath::get_bank_marks(PackedVector3Array &r_red, PackedVector3Array &r_yellow) const {
+	r_red.clear();
+	r_yellow.clear();
+	for (int i = 0; i < (int)bank.size(); i += 2) {
+		const BankSample &b = bank[i];
+		for (int s = 0; s < 2; s++) {
+			const float f = b.crest[s] - b.level;
+			if (f >= 0.15f) continue;
+			const float sg = s == 0 ? 1.f : -1.f;
+			const Vector3 p(b.x + sg * b.nx * b.edge[s], std::max(b.level, b.crest[s]), b.z + sg * b.nz * b.edge[s]);
+			(f < 0.f ? r_red : r_yellow).push_back(p);
+		}
+	}
+}
+
+float ScatterPath::suggest_widen(int p_index) const {
+	if (!uses_simulated_levels()) return 0.f; // fixed-level water sits water_level above the bed however wide it is
+	const Ref<Curve3D> c = get_curve();
+	if (bank.empty() || c.is_null() || p_index < 0 || p_index >= c->get_point_count()) return 0.f;
+	int a, b;
+	point_span(c, p_index, (int)bank.size(), a, b);
+	float widen = 0.f;
+	for (int i = a; i <= b; i++) {
+		const BankSample &s = bank[i];
+		const float f = std::min(s.crest[0], s.crest[1]) - s.level;
+		if (f >= 0.15f) continue;
+		// Manning: discharge ~ width x depth^(5/3), so for the same water a channel W wide and d deep needs
+		// W x (d / d')^(5/3) to run d' deep. Lower the water by what it lacks to sit 15 cm under the banks.
+		const float d = std::max(0.05f, s.level - s.bed);
+		const float target = std::max(0.35f * d, d - (0.15f - f));
+		const float w = 2.f * s.hw;
+		widen = std::max(widen, std::min(4.f * w, w * (std::pow(d / target, 5.f / 3.f) - 1.f)));
+	}
+	return std::ceil(widen * 10.f) / 10.f; // 10 cm steps
+}
+
+float ScatterPath::suggest_water_level() const {
+	if (bank.empty()) return NAN;
+	float lowest = 1e30f; // the smallest bank height over the bed
+	for (const BankSample &s : bank) lowest = std::min(lowest, std::min(s.crest[0], s.crest[1]) - s.bed);
+	return lowest < 1e29f ? std::max(0.f, lowest - 0.1f) : NAN;
 }
 
 void ScatterPath::clear_simulation() {
@@ -1076,7 +1216,8 @@ void ScatterPath::_validate_property(PropertyInfo &p_property) const {
 	if (n == StringName("mesh_offset") && mesh_type != 1) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if (n == StringName("water_level") && mesh_type != 2) p_property.usage = PROPERTY_USAGE_STORAGE;
 	// P4: the stored result is not edited by hand; the Simulation group only for water
-	if (n == StringName("sim_active") || n == StringName("sim_signature") || n == StringName("sim_spill") || n == StringName("sim_overflow_points")) {
+	if (n == StringName("sim_active") || n == StringName("sim_signature") || n == StringName("sim_spill") || n == StringName("sim_overflow_points") ||
+			n == StringName("sim_levels")) {
 		p_property.usage = PROPERTY_USAGE_STORAGE;
 		return;
 	}
@@ -1204,6 +1345,8 @@ void ScatterPath::_bind_methods() {
 	SP_BIND(sim_signature, Variant::STRING)
 	SP_BIND(sim_spill, Variant::FLOAT)
 	SP_BIND(sim_overflow_points, Variant::PACKED_VECTOR3_ARRAY)
+	SP_BIND(sim_levels, Variant::PACKED_FLOAT32_ARRAY)
+	ClassDB::bind_method(D_METHOD("compute_bank_report"), &ScatterPath::compute_bank_report);
 	ClassDB::bind_method(D_METHOD("start_simulation"), &ScatterPath::start_simulation);
 	ClassDB::bind_method(D_METHOD("cancel_simulation"), &ScatterPath::cancel_simulation);
 	ClassDB::bind_method(D_METHOD("clear_simulation"), &ScatterPath::clear_simulation);

@@ -99,6 +99,17 @@ private:
 	PackedVector3Array sim_overflow_points;
 	bool sim_stale = false;
 	String sim_message;
+	PackedFloat32Array sim_levels; // the simulated water level along the centre line (1 m samples, when it ran)
+	// P6: bank check, along the centre line every metre: is the water below both banks?
+	struct BankSample {
+		float x = 0.f, z = 0.f, nx = 0.f, nz = 0.f; // position and unit normal to the left
+		float hw = 1.f; // half width
+		float bed = 0.f, level = 0.f; // carved centre, water surface
+		float crest[2] = { 0.f, 0.f }; // highest ground on the left / right within reach
+		float edge[2] = { 0.f, 0.f }; // metres out from the centre where that crest is
+	};
+	std::vector<BankSample> bank;
+	float bank_len = 0.f;
 	struct SimJob;
 	std::shared_ptr<SimJob> sim_job;
 	int64_t sim_task = -1;
@@ -250,6 +261,7 @@ public:
 	SP_SIM_PROP(String, sim_signature)
 	SP_SIM_PROP(float, sim_spill)
 	SP_SIM_PROP(PackedVector3Array, sim_overflow_points)
+	SP_SIM_PROP(PackedFloat32Array, sim_levels)
 #undef SP_SIM_PROP
 	void set_btn_simulate(bool v) { if (v) start_simulation(); }
 	void set_btn_cancel_sim(bool v) { if (v) cancel_simulation(); }
@@ -257,6 +269,21 @@ public:
 	bool get_btn_false() const { return false; }
 	PackedStringArray _get_configuration_warnings() const override;
 	~ScatterPath();
+
+	// P6 bank check (rivers with a water mesh). Recomputed when the water is rebuilt or simulated.
+	void compute_bank_report();
+	bool has_bank_report() const { return !bank.empty(); }
+	// Freeboard: how far the water stays below the lower bank (negative = it spills), the smallest near curve point
+	// p_index (half way to its neighbours). r_side: 0 left, 1 right. False without a report.
+	bool get_point_freeboard(int p_index, float &r_freeboard, int &r_side) const;
+	// World positions on the banks where the water spills (r_red) or comes within 15 cm (r_yellow), about every 2 m.
+	void get_bank_marks(PackedVector3Array &r_red, PackedVector3Array &r_yellow) const;
+	// Metres to add to point p_index's width offset so its water sits 15 cm below the banks (simulated water only: a
+	// wider channel carries the same water lower). 0 when it already fits or there is no simulation.
+	float suggest_widen(int p_index) const;
+	// Fixed-level water: the highest water_level that stays 10 cm below the banks everywhere (NaN when no report).
+	float suggest_water_level() const;
+	bool uses_simulated_levels() const { return sim_active && !sim_stale && sim_levels.size() > 0; }
 	bool get_btn_rebuild_mesh() const { return false; }
 
 	Array get_curve_data() const override;

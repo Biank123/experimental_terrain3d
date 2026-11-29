@@ -77,6 +77,10 @@ private:
 	Button *ground_button = nullptr;
 	Label *point_width_label = nullptr; // D3: width offset of the selected path point
 	SpinBox *point_width = nullptr;
+	Label *bank_label = nullptr; // P6: does the selected point's water stay under its banks?
+	Button *widen_button = nullptr;
+	Button *fix_spills_button = nullptr;
+	String fix_message;
 	Button *simulate_button = nullptr; // P4: Simulate river / Cancel
 	Label *sim_label = nullptr;
 	SpinBox *circle_radius = nullptr;
@@ -99,6 +103,8 @@ private:
 	void on_handle_mode_selected(int p_index);
 	void on_smooth_all_pressed();
 	void on_simulate_pressed();
+	void on_widen_pressed();
+	void on_fix_spills_pressed();
 	void on_ground_pressed();
 	void on_point_width_changed(double p_value);
 	void on_circle_pressed();

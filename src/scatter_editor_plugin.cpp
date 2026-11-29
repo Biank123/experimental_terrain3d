@@ -168,6 +168,18 @@ void ScatterEditorPlugin::_enter_tree() {
 	point_width->set_tooltip_text("Width offset of the selected path point: + wider, - narrower than the path's width there. It blends smoothly to the next points. In the viewport: drag the round knob on the edge, or Ctrl+wheel over the point (Shift: 1 m steps).");
 	point_width->connect("value_changed", callable_mp(this, &ScatterEditorPlugin::on_point_width_changed));
 	outline_box->add_child(point_width);
+	// P6: bank check for rivers
+	bank_label = memnew(Label);
+	bank_label->set_tooltip_text("Freeboard: how far the water stays below the lower bank at the selected point (the numbers at the points in the viewport). Red = it spills over, yellow = within 15 cm.\nTo contain it: widen the river there (simulated water runs lower in a wider channel), deepen it (depth), lower that stretch (point height, Follow curve), or send less water (sim_discharge). Without a simulation the water sits water_level above the bed, so lower water_level or raise depth.");
+	bank_label->set_mouse_filter(Control::MOUSE_FILTER_PASS);
+	outline_box->add_child(bank_label);
+	widen_button = memnew(Button);
+	widen_button->set_tooltip_text("Add the suggested width to this point (its width offset), so the simulated water would sit about 15 cm under the banks. Simulate again afterwards to check.");
+	widen_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_widen_pressed));
+	outline_box->add_child(widen_button);
+	fix_spills_button = memnew(Button);
+	fix_spills_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_fix_spills_pressed));
+	outline_box->add_child(fix_spills_button);
 	// P4: river simulation
 	simulate_button = memnew(Button);
 	simulate_button->set_text("Simulate river");
@@ -438,6 +450,18 @@ void ScatterEditorPlugin::on_handle_mode_selected(int p_index) {
 	update_overlays();
 }
 
+void ScatterEditorPlugin::on_widen_pressed() {
+	if (outline) outline->widen_selected();
+	update_overlays();
+	refresh_outline_toolbar();
+}
+
+void ScatterEditorPlugin::on_fix_spills_pressed() {
+	if (outline) fix_message = outline->fix_all_spills();
+	update_overlays();
+	refresh_outline_toolbar();
+}
+
 void ScatterEditorPlugin::on_simulate_pressed() {
 	ScatterPath *p = outline ? Object::cast_to<ScatterPath>(outline->get_volume()) : nullptr;
 	if (!p) return;
@@ -518,6 +542,54 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 		ScatterPath *sp = path ? Object::cast_to<ScatterPath>(outline->get_volume()) : nullptr;
 		simulate_button->set_visible(sp != nullptr);
 		sim_label->set_visible(sp != nullptr);
+		// P6: bank check
+		const bool check = sp && sp->has_bank_report();
+		bank_label->set_visible(check);
+		widen_button->set_visible(false);
+		fix_spills_button->set_visible(false);
+		if (check) {
+			int spilling = 0;
+			for (int i = 0; i < sp->get_curve()->get_point_count(); i++) {
+				float f;
+				int sd;
+				if (sp->get_point_freeboard(i, f, sd) && f < 0.f) spilling++;
+			}
+			float f = 0.f, widen = 0.f;
+			int side = 0;
+			String t;
+			Color col(0.6f, 0.95f, 0.6f);
+			static const char *sides[] = { "left", "right" };
+			if (outline->get_selected_bank(f, side, widen)) {
+				if (f < 0.f) {
+					t = String("Spills ") + String::num(-f, 2) + " m over the " + sides[side] + " bank here";
+					col = Color(1.f, 0.4f, 0.35f);
+				} else if (f < 0.15f) {
+					t = String("Only ") + String::num(f, 2) + " m under the " + sides[side] + " bank";
+					col = Color(1.f, 0.82f, 0.35f);
+				} else {
+					t = String("Banks hold: +") + String::num(f, 2) + " m";
+				}
+				if (widen > 0.f) {
+					widen_button->set_text(String("Widen +") + String::num(widen, 1) + " m");
+					widen_button->set_visible(true);
+				}
+			} else {
+				t = spilling > 0 ? String::num_int64(spilling) + (spilling == 1 ? " point spills" : " points spill") + " (red numbers)" : String("Banks hold everywhere");
+				col = spilling > 0 ? Color(1.f, 0.4f, 0.35f) : col;
+			}
+			if (!fix_message.is_empty()) t += String::utf8("  ·  ") + fix_message;
+			if (bank_label->get_text() != t) bank_label->set_text(t);
+			bank_label->add_theme_color_override("font_color", col);
+			if (spilling > 0) {
+				fix_spills_button->set_text(sp->uses_simulated_levels() ? "Fix all spills (widen)" : "Lower water level to fit");
+				fix_spills_button->set_tooltip_text(sp->uses_simulated_levels() ?
+								"Widen every point that spills by its suggested amount (one undo step). Simulate again afterwards to check." :
+								"Without a simulation the water sits water_level above the bed: lower water_level so it stays 10 cm under the lowest bank (undoable). Or raise depth instead.");
+				fix_spills_button->set_visible(true);
+			} else {
+				fix_message = String();
+			}
+		}
 		if (sp) {
 			simulate_button->set_text(sp->is_simulating() ? "Cancel simulation" : (sp->has_simulation() ? "Simulate again" : "Simulate river"));
 			const String st = sp->get_sim_status();

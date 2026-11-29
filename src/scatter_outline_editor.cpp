@@ -576,6 +576,60 @@ void ScatterOutlineEditor::set_point_handle_mode(int p_index, int p_mode) {
 	redraw();
 }
 
+bool ScatterOutlineEditor::get_selected_bank(float &r_freeboard, int &r_side, float &r_widen) const {
+	const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	if (!p || selected < 0 || !p->get_point_freeboard(selected, r_freeboard, r_side)) return false;
+	r_widen = p->suggest_widen(selected);
+	return true;
+}
+
+void ScatterOutlineEditor::widen_selected() {
+	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	if (!p || selected < 0) return;
+	const float w = p->suggest_widen(selected);
+	if (w <= 0.f) return;
+	set_point_width_offset(selected, p->get_point_width_offset(selected) + w, UndoRedo::MERGE_DISABLE);
+	set_message(String("Widened this point by ") + String::num(w, 1) + " m. Simulate again to see the new water.");
+}
+
+String ScatterOutlineEditor::fix_all_spills() {
+	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	if (!p || !p->has_bank_report()) return String();
+	EditorUndoRedoManager *ur = plugin ? plugin->get_undo_redo_manager() : nullptr;
+	if (p->uses_simulated_levels()) {
+		const Array before = p->get_curve_data();
+		if (before.size() < 4) return String();
+		PackedFloat32Array w = before[3];
+		int changed = 0;
+		for (int i = 0; i < w.size(); i++) {
+			const float add = p->suggest_widen(i);
+			if (add <= 0.f) continue;
+			w.set(i, w[i] + add);
+			changed++;
+		}
+		if (changed == 0) return "Nothing spills.";
+		Array after = before.duplicate();
+		after[3] = w;
+		p->set_curve_data(after);
+		commit("Widen river to hold the water", before, p->get_curve_data());
+		redraw();
+		return String("Widened ") + String::num_int64(changed) + (changed == 1 ? " point" : " points") + ". Simulate again to check.";
+	}
+	// fixed-level water: widening doesn't lower it, the level itself must come down
+	const float lv = p->suggest_water_level();
+	if (!std::isfinite(lv) || lv >= p->get_water_level() - 0.005f) return "Nothing spills.";
+	if (ur) {
+		ur->create_action("Lower river water level", UndoRedo::MERGE_DISABLE, p);
+		ur->add_do_property(p, "water_level", lv);
+		ur->add_undo_property(p, "water_level", p->get_water_level());
+		ur->commit_action();
+	} else {
+		p->set_water_level(lv);
+	}
+	redraw();
+	return String("water_level lowered to ") + String::num(lv, 2) + " m to stay under the banks.";
+}
+
 int ScatterOutlineEditor::get_selected_handle_mode() const {
 	const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
 	if (!p || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return -1;
@@ -1106,6 +1160,20 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 		pth->get_draped_edges(1.f, l, r);
 		pen.open_line(std::vector<Vector3>(l.ptr(), l.ptr() + l.size()), Color(pc.r, pc.g, pc.b, 0.7f), 1.5f, false);
 		pen.open_line(std::vector<Vector3>(r.ptr(), r.ptr() + r.size()), Color(pc.r, pc.g, pc.b, 0.7f), 1.5f, false);
+		if (pth->has_bank_report()) { // P6: bank check: ticks where the water gets over (red) or close to (yellow) a bank
+			PackedVector3Array red, yellow;
+			pth->get_bank_marks(red, yellow);
+			for (int pass = 0; pass < 2; pass++) {
+				const PackedVector3Array &pts = pass == 0 ? yellow : red;
+				const Color col = pass == 0 ? Color(1.f, 0.82f, 0.25f) : Color(1.f, 0.25f, 0.2f);
+				for (int i = 0; i < pts.size(); i++) {
+					Vector2 s;
+					if (!to_screen(p_camera, pts[i], s)) continue;
+					p_overlay->draw_circle(s, 3.5f, Color(0, 0, 0, 0.55f), true, -1.f, true);
+					p_overlay->draw_circle(s, 2.5f, col, true, -1.f, true);
+				}
+			}
+		}
 		if (pth->has_simulation()) { // P4: where the simulated river overflows its channel
 			const PackedVector3Array ov = pth->get_sim_overflow_points();
 			for (int i = 0; i < ov.size(); i++) {
@@ -1228,6 +1296,21 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 		p_overlay->draw_string_outline(font, p_pos, p_text, p_align, p_width, fsize, 4, Color(0, 0, 0, 0.8f));
 		p_overlay->draw_string(font, p_pos, p_text, p_align, p_width, fsize, p_col);
 	};
+
+	// P6: at every river point, how far the water stays below its lower bank
+	if (ScatterPath *bp = Object::cast_to<ScatterPath>(v)) {
+		if (bp->has_bank_report()) {
+			for (int i = 0; i < c->get_point_count(); i++) {
+				float f;
+				int side;
+				Vector2 s;
+				if (!bp->get_point_freeboard(i, f, side) || !to_screen(p_camera, xf.xform(c->get_point_position(i)), s)) continue;
+				const Color col = f < 0.f ? Color(1.f, 0.35f, 0.3f) : (f < 0.15f ? Color(1.f, 0.82f, 0.3f) : Color(0.55f, 0.95f, 0.55f));
+				const String t = f < 0.f ? String("spills ") + String::num(-f, 2) + " m" : String("+") + String::num(f, 2) + " m";
+				text(s + Vector2(11.f, 16.f), t, HORIZONTAL_ALIGNMENT_LEFT, -1.f, col);
+			}
+		}
+	}
 
 	// D3: height knob of the selected path point (drag up / down) and its height
 	Vector2 knob;

@@ -68,6 +68,13 @@ public:
 	void set_selected_width_offset(float p_offset);
 	// P2 path handle types (ScatterPath::HandleMode); -1 = no path point selected
 	int get_selected_handle_mode() const;
+	// P6 bank check for the selected river point: freeboard (m, negative = spills), side (0 left, 1 right), the
+	// suggested widening (0 = none / not simulated). False without a check.
+	bool get_selected_bank(float &r_freeboard, int &r_side, float &r_widen) const;
+	void widen_selected();
+	// Widens every point that spills (simulated water) or lowers water_level to fit (fixed-level water). One undo step.
+	// Returns a short message for the panel.
+	String fix_all_spills();
 	void set_selected_handle_mode(int p_mode);
 	void smooth_all();
 
