@@ -21,6 +21,7 @@
 #include "core/scatter_core.h"
 #include "core/scatter_record.h"
 #include "scatter_resources.h"
+#include "scatter_path.h"
 #include "scatter_volume.h"
 
 using namespace godot;
@@ -56,6 +57,22 @@ private:
 		std::vector<std::shared_ptr<const sc::Mask>> protect;
 		bool any_influence = false;
 		bool any_paint = false; // D2
+		// D3: this node's paths, carved into `terrain` already; per cell what they change (written with the cell)
+		struct PathCell {
+			std::vector<float> delta;
+			std::vector<int> tex;
+			std::vector<float> blend;
+			bool painted = false;
+		};
+		std::map<std::pair<int, int>, PathCell> path_cells;
+		bool own_paths = false; // this node has paths (cells without a PathCell then get none)
+		std::shared_ptr<const sc::PathField> scatter_paths; // paths the layers react to (this and earlier nodes)
+		sc::Scene ground_scene; // terrain + protect only: finishes the ground of a cell when no volume scene exists
+		float ground_scene_protect_factor(float x, float z) const {
+			float p = 0.f;
+			for (const auto &m : protect) p = std::max(p, m->sample(x, z));
+			return p;
+		}
 	};
 	struct CellParts {
 		int cx = 0, cz = 0;
@@ -197,6 +214,11 @@ private:
 	std::vector<int> raw_owned_ids() const;
 	// D7 shared meshes: copies the scenes of the other nodes that use this snapshot's mesh ids into snap.partners.
 	void add_partner_scenes(Snapshot &r_snap);
+	// Safety net: cells holding a terrain change or paint of this node that no current volume or path can reach any more
+	// are redone (taking the change back out). Cells already queued for that are remembered, so nothing loops.
+	std::set<std::pair<int, int>> reconcile_queued;
+	float ground_reach = 0.f; // widest reach of a mound / paint seen in the last snapshot (m)
+	void reconcile_ground();
 	// D7: TerrainScatter nodes on p_terrain (also works while this node is leaving the tree), without p_exclude.
 	static std::vector<TerrainScatter *> nodes_on_terrain(Object *p_terrain, const TerrainScatter *p_exclude);
 	std::set<uint64_t> partner_records_touched; // other nodes whose record this node updated (saved when the run ends)
@@ -266,8 +288,14 @@ private:
 	void connect_terrain();
 	void on_maps_edited(const AABB &p_area);
 	std::shared_ptr<Snapshot> build_snapshot(bool p_with_terrain);
+	// D3: path fields for the layers, and this node's path carve / paint carved into the snapshot's heights
+	void build_paths(Snapshot &r_snap, const std::vector<ScatterPath *> &p_own, std::map<std::pair<int, int>, float *> &r_heights);
 	void queue_rect(float x0, float z0, float x1, float z1);
-	std::vector<ScatterVolume *> find_volumes() const;
+	std::vector<ScatterVolume *> find_volumes() const; // areas only (no paths)
+	std::vector<ScatterVolume *> find_shapes() const; // volumes and paths (D3): everything whose changes are tracked
+public:
+	std::vector<ScatterPath *> find_paths() const; // D3, in scene-tree order
+private:
 	void connect_volumes();
 	void on_volume_changed(Object *p_volume);
 	void track_volumes();
@@ -399,6 +427,9 @@ public:
 	void set_scatter_uid(const String &v) { scatter_uid = v; }
 	// B5b: names of the isolated layers in this node's profile and its volumes' profiles (empty = none isolated).
 	PackedStringArray get_isolated_layer_names() const;
+	// A volume or path leaves the tree (deleted, cut, moved): everything it covered is redone at once, so its terrain
+	// changes, paint and instances go with it. Called by ScatterVolume.
+	void on_shape_exit(ScatterVolume *p_shape);
 	// F1: terrain changes (mounds and dips of layers with a terrain_influence; later: paths, flatten). Editor only.
 	void set_terrain_changes(bool v);
 	bool get_terrain_changes() const { return terrain_changes; }

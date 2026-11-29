@@ -1,4 +1,5 @@
 #include "scatter_outline_editor.h"
+#include "scatter_path.h"
 
 #include <cmath>
 
@@ -209,7 +210,7 @@ ScatterOutlineEditor::HitKind ScatterOutlineEditor::pick(Camera3D *p_camera, con
 			return side == 1 ? HIT_TANGENT_OUT : HIT_TANGENT_IN;
 		}
 	}
-	if (c->get_point_count() < 3) return HIT_NONE;
+	if (c->get_point_count() < (v->is_path() ? 2 : 3)) return HIT_NONE;
 	Vector2 s;
 	if (to_screen(p_camera, centre_world(), s) && s.distance_to(p_mouse) < PICK_PX) return HIT_CENTER;
 	if (to_screen(p_camera, radius_world(), s) && s.distance_to(p_mouse) < PICK_PX) return HIT_RADIUS;
@@ -223,6 +224,15 @@ bool ScatterOutlineEditor::mouse_inside_shape(Camera3D *p_camera, const Vector2 
 	const PackedVector2Array poly = v->get_polygon_xz();
 	std::vector<sc::P2> pts;
 	for (int i = 0; i < poly.size(); i++) pts.emplace_back(poly[i].x, poly[i].y);
+	if (v->is_path()) { // D3: "inside" = on the path's band
+		if (pts.size() < 2) return false;
+		std::vector<std::vector<sc::P2>> segs;
+		for (size_t i = 0; i + 1 < pts.size(); i++) segs.push_back({ pts[i], pts[i + 1] });
+		float d = 1e30f;
+		sc::nearest_segment(segs, sc::P2(hit.x, hit.z), &d);
+		const ScatterPath *pth = Object::cast_to<ScatterPath>(v);
+		return d <= std::max(1.f, pth ? 0.5f * pth->get_width() : 1.f);
+	}
 	return sc::point_in_polygon(pts, sc::P2(hit.x, hit.z));
 }
 
@@ -351,8 +361,9 @@ void ScatterOutlineEditor::insert_point(const Vector3 &p_hit) {
 	const Transform3D inv = xf.affine_inverse();
 	int insert_at = n; // fewer than 2 points: just append
 	if (n >= 2) {
-		std::vector<std::vector<sc::P2>> segs(n);
-		for (int i = 0; i < n; i++) {
+		const bool open = v->is_path(); // D3: no segment from the last point back to the first
+		std::vector<std::vector<sc::P2>> segs(open ? n - 1 : n);
+		for (int i = 0; i < (int)segs.size(); i++) {
 			const int j = (i + 1) % n;
 			const Vector3 p0 = pos0[i], p3 = pos0[j];
 			const Vector3 p1 = p0 + out0[i], p2 = p3 + in0[j];
@@ -362,12 +373,20 @@ void ScatterOutlineEditor::insert_point(const Vector3 &p_hit) {
 			}
 		}
 		insert_at = sc::nearest_segment(segs, sc::P2(p_hit.x, p_hit.z)) + 1;
+		if (open) { // a click beyond either end extends the path there
+			const Vector3 first = xf.xform(pos0[0]), last = xf.xform(pos0[n - 1]);
+			const Vector3 second = xf.xform(pos0[1]), before_last = xf.xform(pos0[n - 2]);
+			const Vector2 h(p_hit.x, p_hit.z);
+			if (insert_at == 1 && Vector2(first.x - second.x, first.z - second.z).dot(h - Vector2(first.x, first.z)) > 0.f) insert_at = 0;
+			if (insert_at == n - 1 && Vector2(last.x - before_last.x, last.z - before_last.z).dot(h - Vector2(last.x, last.z)) > 0.f) insert_at = n;
+		}
 	}
 	const Vector3 w(p_hit.x, draped_y(p_hit.x, p_hit.z, p_hit.y + v->get_surface_offset()), p_hit.z);
 	const Vector3 local = inv.xform(w);
 	Vector3 tin, tout;
 	if (n >= 2) {
-		const int prev = (insert_at - 1 + n) % n, next = insert_at % n;
+		const int prev = v->is_path() ? std::max(0, insert_at - 1) : (insert_at - 1 + n) % n;
+		const int next = v->is_path() ? std::min(n - 1, insert_at) : insert_at % n;
 		const bool smooth = out0[prev].length_squared() > 1e-8f || in0[next].length_squared() > 1e-8f;
 		if (smooth) {
 			const Vector3 a = pos0[prev], b = pos0[next];
@@ -396,8 +415,8 @@ void ScatterOutlineEditor::delete_point(int p_index) {
 	const Array before = v->get_curve_data();
 	PackedVector3Array pos = before[0], in = before[1], out = before[2];
 	if (p_index < 0 || p_index >= pos.size()) return;
-	if (pos.size() <= 3) {
-		set_message("A volume needs at least 3 points, so this point cannot be deleted.");
+	if (pos.size() <= (v->is_path() ? 2 : 3)) {
+		set_message(v->is_path() ? "A path needs at least 2 points, so this point cannot be deleted." : "A volume needs at least 3 points, so this point cannot be deleted.");
 		return;
 	}
 	pos.remove_at(p_index);
@@ -426,7 +445,9 @@ void ScatterOutlineEditor::toggle_smooth(int p_index) {
 		in.set(p_index, Vector3());
 		out.set(p_index, Vector3());
 	} else {
-		const Vector3 a = pos[(p_index - 1 + n) % n], b = pos[(p_index + 1) % n];
+		const bool open = v->is_path(); // D3: an end point uses its one neighbour
+		const Vector3 a = open ? pos[std::max(0, p_index - 1)] : pos[(p_index - 1 + n) % n];
+		const Vector3 b = open ? pos[std::min(n - 1, p_index + 1)] : pos[(p_index + 1) % n];
 		const sc::P2 t = sc::smooth_tangent(sc::P2(a.x, a.z), sc::P2(b.x, b.z));
 		out.set(p_index, Vector3(t.x, 0.f, t.z));
 		in.set(p_index, Vector3(-t.x, 0.f, -t.z));
@@ -611,6 +632,24 @@ struct Pen {
 		}
 		flush();
 	}
+	// D3: the same for an open polyline
+	void open_line(const std::vector<Vector3> &p_world, const Color &p_color, float p_width, bool p_shadow) const {
+		if (p_world.size() < 2) return;
+		PackedVector2Array run;
+		auto flush = [&]() {
+			if (run.size() >= 2) {
+				if (p_shadow) ov->draw_polyline(run, Color(0, 0, 0, 0.55f), p_width + 2.5f, true);
+				ov->draw_polyline(run, p_color, p_width, true);
+			}
+			run.clear();
+		};
+		for (const Vector3 &w : p_world) {
+			Vector2 s;
+			if (to_screen(cam, w, s)) run.push_back(s);
+			else flush();
+		}
+		flush();
+	}
 };
 } // namespace
 
@@ -630,7 +669,16 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 	std::vector<sc::P2> pts;
 	pts.reserve(poly.size());
 	for (int i = 0; i < poly.size(); i++) pts.emplace_back(poly[i].x, poly[i].y);
-	if (pts.size() >= 3) {
+	if (ScatterPath *pth = Object::cast_to<ScatterPath>(v)) { // D3: centre line thick, edges thin
+		const Color pc = !v->get_enabled() ? Color(0.62f, 0.62f, 0.62f) : (pth->get_path_mode() == 1 ? Color(0.3f, 0.8f, 0.95f) : Color(0.95f, 0.72f, 0.3f));
+		const PackedVector3Array cl = v->get_draped_outline(1.f, 1500);
+		std::vector<Vector3> centre(cl.ptr(), cl.ptr() + cl.size());
+		pen.open_line(centre, pc, 3.f, true);
+		PackedVector3Array l, r;
+		pth->get_draped_edges(1.f, l, r);
+		pen.open_line(std::vector<Vector3>(l.ptr(), l.ptr() + l.size()), Color(pc.r, pc.g, pc.b, 0.7f), 1.5f, false);
+		pen.open_line(std::vector<Vector3>(r.ptr(), r.ptr() + r.size()), Color(pc.r, pc.g, pc.b, 0.7f), 1.5f, false);
+	} else if (pts.size() >= 3) {
 		const std::vector<sc::P2> samples = sc::resample_closed(pts, 1.f, 1500);
 		std::vector<Vector3> world;
 		world.reserve(samples.size());
@@ -728,6 +776,10 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 			// live instance estimate under the shape
 			String label;
 			if (!v->get_enabled()) label = "disabled";
+			else if (ScatterPath *pth = Object::cast_to<ScatterPath>(v)) {
+				static const char *names[] = { "road", "river", "path" };
+				label = String(names[std::min(2, std::max(0, pth->get_path_mode()))]) + String::utf8("  ·  ") + String::num_int64((int64_t)std::lround(pth->get_length())) + " m";
+			}
 			else if (v->is_protect()) label = v->get_also_block_scatter() ? "protect terrain + hole" : "protect terrain";
 			else if (v->is_hole()) label = "hole";
 			else label = String("~") + with_commas((int64_t)std::llround(v->estimate_instance_count())) + " instances";

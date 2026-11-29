@@ -182,6 +182,7 @@ public:
 	SC_PROP(float, noise_amount, 0.4f)
 	SC_PROP(float, noise_scale, 2.f)
 	SC_PROP(float, mix_scale, 3.f)
+	SC_PROP(float, blend_noise, 0.25f) // strength varies by up to this much, so the ground shows through in places
 	SC_PROP(bool, clear_other_paint, false) // D6 clear_ground_layers
 
 protected:
@@ -288,6 +289,12 @@ public:
 	Ref<ScatterGroundPaint> get_ground_paint() const { return ground_paint; }
 	// D2: this layer's texture filters (allowed / forbidden textures) see the ground paint of layers placed before it
 	SC_PROP(bool, see_ground_paint, false)
+	// D3: what this layer does near ScatterPaths: 0 Avoid (thins and shrinks toward them), 1 Ignore, 2 Only on paths,
+	// 3 Near paths (within path_distance of the edge, like reeds along a river)
+	int path_rule = 0;
+	void set_path_rule(int v) { path_rule = v; emit_changed(); notify_property_list_changed(); }
+	int get_path_rule() const { return path_rule; }
+	SC_PROP(float, path_distance, 3.f)
 
 	// C1: collision for this layer's instances (empty = none, e.g. grass). Read by a ScatterCollider. Changing it does NOT
 	// re-scatter anything; it only tells the collider (signal collision_changed).

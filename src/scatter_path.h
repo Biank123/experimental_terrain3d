@@ -1,0 +1,97 @@
+#pragma once
+
+#include <godot_cpp/classes/curve.hpp>
+#include <godot_cpp/variant/dictionary.hpp>
+#include <godot_cpp/variant/packed_int32_array.hpp>
+#include <godot_cpp/variant/packed_vector3_array.hpp>
+
+#include "scatter_volume.h"
+
+using namespace godot;
+
+// D3: a road or river. An open centre line, edited in the viewport like a ScatterVolume (same editor, same draping);
+// child of a TerrainScatter, which carves and paints it through its terrain changes (F1): moving or deleting the path
+// heals the old trench. Paths are applied in scene-tree order; where two overlap, the later one wins (road over river
+// = a ford). Layers react to paths with ScatterLayer.path_rule.
+class ScatterPath : public ScatterVolume {
+	GDCLASS(ScatterPath, ScatterVolume);
+
+private:
+	int path_mode = 0; // 0 Road, 1 River, 2 Custom
+	float width = 4.f; // flat part
+	float shoulder_width = 3.f; // blends back into the terrain
+	float depth = 0.f; // below the centre height, at the middle
+	Ref<Curve> bank_curve; // across the path: depth fraction from the centre (left) to the edge (right)
+	Ref<Curve> width_curve; // along the path: width multiplier from start (left) to end (right)
+	int height_mode = 0; // 0 follow terrain smoothed, 1 follow curve (the points' own height)
+	float smoothing_length = 20.f;
+	bool downhill = false; // rivers: the centre never rises along the path
+	bool carve = true;
+	PackedInt32Array center_textures, shoulder_textures;
+	float paint_strength = 1.f;
+	float shoulder_strength = 0.7f;
+	float center_falloff = 1.5f;
+	float edge_noise = 0.3f;
+	float edge_noise_scale = 4.f;
+	float blend_noise = 0.25f;
+	float mix_scale = 2.5f;
+	float clearance = 1.f;
+	float edge_density = 0.f;
+	float edge_scale = 0.5f;
+
+	void set_curve_slot(Ref<Curve> &r_slot, const Ref<Curve> &p_value);
+	void on_sub_changed() { notify_changed(); }
+
+protected:
+	static void _bind_methods();
+	void _validate_property(PropertyInfo &p_property) const;
+
+public:
+	ScatterPath() { path_node = true; }
+
+	float get_bounds_margin() const override;
+	bool auto_drape() const override { return height_mode == 0; }
+
+#define SP_PROP(T, N) \
+	void set_##N(T v) { N = v; notify_changed(); update_gizmos(); } \
+	T get_##N() const { return N; }
+	void set_path_mode(int v);
+	int get_path_mode() const { return path_mode; }
+	SP_PROP(float, width)
+	SP_PROP(float, shoulder_width)
+	SP_PROP(float, depth)
+	void set_height_mode(int v);
+	int get_height_mode() const { return height_mode; }
+	SP_PROP(float, smoothing_length)
+	SP_PROP(bool, downhill)
+	SP_PROP(bool, carve)
+	SP_PROP(PackedInt32Array, center_textures)
+	SP_PROP(PackedInt32Array, shoulder_textures)
+	SP_PROP(float, paint_strength)
+	SP_PROP(float, shoulder_strength)
+	SP_PROP(float, center_falloff)
+	SP_PROP(float, edge_noise)
+	SP_PROP(float, edge_noise_scale)
+	SP_PROP(float, blend_noise)
+	SP_PROP(float, mix_scale)
+	SP_PROP(float, clearance)
+	SP_PROP(float, edge_density)
+	SP_PROP(float, edge_scale)
+#undef SP_PROP
+	void set_bank_curve(const Ref<Curve> &v) { set_curve_slot(bank_curve, v); }
+	Ref<Curve> get_bank_curve() const { return bank_curve; }
+	void set_width_curve(const Ref<Curve> &v) { set_curve_slot(width_curve, v); }
+	Ref<Curve> get_width_curve() const { return width_curve; }
+
+	// Width multiplier at t = 0..1 along the path (width_curve, clamped to 0..10; empty = 1).
+	float width_at(float p_t) const;
+	// Centre line in world space about every p_spacing metres: x, y (the curve's own height), z.
+	PackedVector3Array get_centerline(float p_spacing = 1.f) const;
+	// Length of the centre line in metres (world XZ).
+	float get_length() const;
+	// For road / water mesh tools: position (on the terrain under the centre line), tangent, half width and shoulder at
+	// p_offset metres along the path. Heights are the terrain's, which already contains the carve.
+	Dictionary get_cross_section_at(float p_offset) const;
+	// D3 gizmo / editor: the two edges of the flat part (left, right), draped, about every p_spacing metres.
+	void get_draped_edges(float p_spacing, PackedVector3Array &r_left, PackedVector3Array &r_right) const;
+};

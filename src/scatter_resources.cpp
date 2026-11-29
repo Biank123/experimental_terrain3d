@@ -135,6 +135,7 @@ void ScatterGroundPaint::_bind_methods() {
 	SC_BIND_RANGE(ScatterGroundPaint, noise_amount, Variant::FLOAT, "0,5,0.01,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterGroundPaint, noise_scale, Variant::FLOAT, "0.05,20,0.01,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterGroundPaint, mix_scale, Variant::FLOAT, "0.05,50,0.01,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterGroundPaint, blend_noise, Variant::FLOAT, "0,1,0.01")
 	SC_BIND(ScatterGroundPaint, clear_other_paint, Variant::BOOL)
 }
 
@@ -348,6 +349,10 @@ void ScatterLayer::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "height_scale_curve", PROPERTY_HINT_RESOURCE_TYPE, "Curve"), "set_height_scale_curve", "get_height_scale_curve");
 	SC_BIND_RANGE(ScatterLayer, height_curve_from, Variant::FLOAT, "-1000,1000,0.1,or_less,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterLayer, height_curve_to, Variant::FLOAT, "-1000,1000,0.1,or_less,or_greater,suffix:m")
+	ClassDB::bind_method(D_METHOD("set_path_rule", "value"), &ScatterLayer::set_path_rule);
+	ClassDB::bind_method(D_METHOD("get_path_rule"), &ScatterLayer::get_path_rule);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "path_rule", PROPERTY_HINT_ENUM, "Avoid paths,Ignore paths,Only on paths,Near paths"), "set_path_rule", "get_path_rule");
+	SC_BIND_RANGE(ScatterLayer, path_distance, Variant::FLOAT, "0,100,0.1,or_greater,suffix:m")
 
 	ADD_GROUP("Terrain", "");
 	ClassDB::bind_method(D_METHOD("set_terrain_influence", "value"), &ScatterLayer::set_terrain_influence);

@@ -121,6 +121,28 @@ inline std::vector<P2> resample_closed(const std::vector<P2> &p, float spacing, 
 	return out;
 }
 
+// D3: the same for an open polyline (no closing segment; the last point is kept).
+inline std::vector<P2> resample_open(const std::vector<P2> &p, float spacing, size_t max_count) {
+	std::vector<P2> out;
+	const size_t n = p.size();
+	if (n < 2) return p;
+	double len_total = 0.0;
+	for (size_t i = 0; i + 1 < n; i++) len_total += std::hypot(p[i + 1].x - p[i].x, p[i + 1].z - p[i].z);
+	if (max_count > 1 && len_total / std::max(spacing, 1e-3f) > (double)(max_count - 1)) spacing = (float)(len_total / (double)(max_count - 1));
+	spacing = std::max(spacing, 1e-3f);
+	for (size_t i = 0; i + 1 < n; i++) {
+		const P2 a = p[i], b = p[i + 1];
+		const float len = std::hypot(b.x - a.x, b.z - a.z);
+		const int steps = std::max(1, (int)std::ceil(len / spacing));
+		for (int s = 0; s < steps; s++) {
+			const float t = (float)s / (float)steps;
+			out.emplace_back(a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t);
+		}
+	}
+	out.push_back(p[n - 1]);
+	return out;
+}
+
 // Scaling factor for a radius drag: how far the mouse is from the centre now, over how far it was when the drag started.
 // Clamped so the shape never collapses (min_radius metres) and never flips.
 inline float radius_drag_factor(P2 centre, P2 start, P2 now, float start_radius, float min_radius) {

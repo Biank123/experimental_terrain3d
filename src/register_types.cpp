@@ -12,6 +12,7 @@
 #include "scatter_variants.h"
 #include "scatter_status.h"
 #include "scatter_resources.h"
+#include "scatter_path.h"
 #include "scatter_volume.h"
 #include "terrain_scatter.h"
 
@@ -43,6 +44,7 @@ void initialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(ScatterLayer);
 	GDREGISTER_CLASS(ScatterProfile);
 	GDREGISTER_CLASS(ScatterVolume);
+	GDREGISTER_CLASS(ScatterPath);
 	GDREGISTER_CLASS(TerrainScatter);
 	GDREGISTER_CLASS(ScatterCollider);
 }

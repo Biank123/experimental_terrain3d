@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ScatterPath" inherits="ScatterVolume" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		A road or river that carves the terrain, paints it, and keeps scatter off it.
+	</brief_description>
+	<description>
+		Add it as a child of a [TerrainScatter] and draw its centre line in the viewport with the same tools as a [ScatterVolume]. It is an open line: Shift+click past either end extends it, Shift+click near the line adds a point, Alt+click deletes one (at least 2 stay). The viewport shows the centre line and both edges of the flat part (orange: road, blue: river).
+		The carve and paint go through the node's terrain changes ([member TerrainScatter.terrain_changes]), so moving or deleting the path heals the old trench and restores the old textures, and what you sculpt beside it afterwards stays. It is applied before objects are placed, so objects stand on the carved terrain. Paths are applied in Scene dock order; where two overlap, the later one wins (a road over a river makes a ford). Protect-terrain volumes block it.
+		Layers react to paths with [member ScatterLayer.path_rule]. Paths of TerrainScatter nodes higher in the Scene dock count too.
+		Road and water meshes are not part of this; [method get_cross_section_at] is there for a tool that adds them.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_centerline" qualifiers="const">
+			<return type="PackedVector3Array" />
+			<param index="0" name="spacing" type="float" default="1.0" />
+			<description>
+				The centre line in world space about every [param spacing] metres (heights are the curve's own).
+			</description>
+		</method>
+		<method name="get_length" qualifiers="const">
+			<return type="float" />
+			<description>
+				Length of the centre line in metres.
+			</description>
+		</method>
+		<method name="get_cross_section_at" qualifiers="const">
+			<return type="Dictionary" />
+			<param index="0" name="offset" type="float" />
+			<description>
+				At [param offset] metres along the path: [code]position[/code] (on the terrain, which already contains the carve), [code]tangent[/code], [code]half_width[/code], [code]shoulder_width[/code] and [code]depth[/code]. Empty when the path has fewer than 2 points.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="path_mode" type="int" setter="set_path_mode" getter="get_path_mode" default="0">
+			[b]Road[/b] (0): flat ([member depth] 0), heights follow the terrain smoothed. [b]River[/b] (1): sets [member depth] to 1.5 m if it was 0 and turns [member downhill] on. [b]Custom[/b] (2): changes nothing. Picking a mode is only a starting point; every value stays editable.
+		</member>
+		<member name="width" type="float" setter="set_width" getter="get_width" default="4.0">
+			Metres: width of the flat part (the road surface, the river channel).
+		</member>
+		<member name="shoulder_width" type="float" setter="set_shoulder_width" getter="get_shoulder_width" default="3.0">
+			Metres on each side over which the path blends back into your terrain.
+		</member>
+		<member name="depth" type="float" setter="set_depth" getter="get_depth" default="0.0">
+			Metres below the centre height in the middle of the channel. 0 = flat. Below 0 raises a ridge (a causeway).
+		</member>
+		<member name="bank_curve" type="Curve" setter="set_bank_curve" getter="get_bank_curve">
+			Optional cross profile of the channel: depth fraction from the centre (left) to the edge of the flat part (right). Empty = a round bowl. A curve at 1 everywhere gives a flat-bottomed channel with a step at the edge (soften it with [member shoulder_width]).
+		</member>
+		<member name="width_curve" type="Curve" setter="set_width_curve" getter="get_width_curve">
+			Optional width multiplier along the path, from its first point (left) to its last (right), for a river that widens.
+		</member>
+		<member name="carve" type="bool" setter="set_carve" getter="get_carve" default="true">
+			Off: the path only paints and keeps scatter off, the terrain height is not changed.
+		</member>
+		<member name="height_mode" type="int" setter="set_height_mode" getter="get_height_mode" default="0">
+			[b]Follow terrain smoothed[/b] (0): the centre height is your terrain along the line, averaged over [member smoothing_length] so the path doesn't copy every bump; the points are draped on the terrain. [b]Follow curve[/b] (1): the points' own height (minus [member ScatterVolume.surface_offset]) for ramps and embankments; the points are not draped, so set their height in the curve.
+		</member>
+		<member name="smoothing_length" type="float" setter="set_smoothing_length" getter="get_smoothing_length" default="20.0">
+			Metres over which the terrain height along the path is averaged. Longer = a calmer road. Sculpting near the path updates the whole path.
+		</member>
+		<member name="downhill" type="bool" setter="set_downhill" getter="get_downhill" default="false">
+			The centre never rises along the path, from its first point to its last: a river flows that way. Draw rivers from the spring to the mouth.
+		</member>
+		<member name="center_textures" type="PackedInt32Array" setter="set_center_textures" getter="get_center_textures" default="PackedInt32Array()">
+			Up to 4 Terrain3D texture IDs painted on the flat part (road gravel, river bed), mixed by noise. Empty = no paint there.
+		</member>
+		<member name="shoulder_textures" type="PackedInt32Array" setter="set_shoulder_textures" getter="get_shoulder_textures" default="PackedInt32Array()">
+			Up to 4 texture IDs painted on the shoulders (verge, mud), fading out toward your terrain.
+		</member>
+		<member name="paint_strength" type="float" setter="set_paint_strength" getter="get_paint_strength" default="1.0">
+			0 to 1: overlay blend of the centre paint. Below 1 your ground texture shows through the whole path.
+		</member>
+		<member name="shoulder_strength" type="float" setter="set_shoulder_strength" getter="get_shoulder_strength" default="0.7">
+			0 to 1: overlay blend of the shoulder paint at the path's edge (it fades out across the shoulder).
+		</member>
+		<member name="center_falloff" type="float" setter="set_center_falloff" getter="get_center_falloff" default="1.5">
+			Metres over which the centre paint fades into the ground around the edge of the flat part (half inside, half outside). Small = a crisp edge, large = a soft one. Below about 1 m (your vertex spacing) the edge looks hard.
+		</member>
+		<member name="edge_noise" type="float" setter="set_edge_noise" getter="get_edge_noise" default="0.3">
+			Metres the painted edges wobble in and out. 0 = a straight edge.
+		</member>
+		<member name="edge_noise_scale" type="float" setter="set_edge_noise_scale" getter="get_edge_noise_scale" default="4.0">
+			Metres: how long the wobbles are. Small = ragged, large = gentle waves.
+		</member>
+		<member name="blend_noise" type="float" setter="set_blend_noise" getter="get_blend_noise" default="0.25">
+			0 to 1: the paint's strength varies by up to this much in soft patches, so the ground texture shows through in places instead of a flat, uniform fill.
+		</member>
+		<member name="mix_scale" type="float" setter="set_mix_scale" getter="get_mix_scale" default="2.5">
+			Metres: size of the patches when [member center_textures] or [member shoulder_textures] list several textures.
+		</member>
+		<member name="clearance" type="float" setter="set_clearance" getter="get_clearance" default="1.0">
+			Metres beyond the shoulder over which scatter still thins out (layers with path_rule Avoid).
+		</member>
+		<member name="edge_density" type="float" setter="set_edge_density" getter="get_edge_density" default="0.0">
+			0 to 1: density of avoiding layers right at the edge of the flat part. It rises to full density over the shoulder plus [member clearance]. Nothing is ever placed on the flat part itself.
+		</member>
+		<member name="edge_scale" type="float" setter="set_edge_scale" getter="get_edge_scale" default="0.5">
+			0 to 1: size of avoiding layers right at the edge, growing to full size over the shoulder plus [member clearance].
+		</member>
+	</members>
+</class>

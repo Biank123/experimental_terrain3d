@@ -44,10 +44,12 @@ private:
 	String last_warning_key; // so the editor warning icon is only refreshed when the warnings actually change
 	bool suppress_notify = false; // set while we move curve points ourselves (draping) so nothing re-scatters
 
-	void notify_changed();
 	void on_curve_changed();
 
 protected:
+	void notify_changed();
+	bool path_node = false; // D3: set by ScatterPath (an open centre line, not an area)
+	int min_points() const { return path_node ? 2 : 3; }
 	static void _bind_methods();
 	void _notification(int p_what);
 	void _validate_property(PropertyInfo &p_property) const;
@@ -61,9 +63,15 @@ public:
 	// Before D5 a hole was `negative = true`. Kept so old scenes load (as Hole); no longer saved.
 	void set_negative(bool v) { set_mode(v ? 1 : (mode == 1 ? 0 : mode)); }
 	bool get_negative() const { return mode == 1; }
-	bool is_scatter() const { return mode == 0; }
-	bool is_hole() const { return mode == 1 || (mode == 2 && also_block_scatter); }
-	bool is_protect() const { return mode == 2; }
+	bool is_scatter() const { return mode == 0 && !path_node; }
+	bool is_hole() const { return !path_node && (mode == 1 || (mode == 2 && also_block_scatter)); }
+	bool is_protect() const { return mode == 2 && !path_node; }
+	// D3: a ScatterPath (open centre line) rather than an area
+	bool is_path() const { return path_node; }
+	// D3: extra metres around the curve that its footprint covers (a path's width and shoulders)
+	virtual float get_bounds_margin() const { return 0.f; }
+	// D3: whether the points follow the terrain (a path with "follow curve" heights keeps its own Y)
+	virtual bool auto_drape() const { return true; }
 	void set_feather(float v) { feather = v < 0.f ? 0.f : v; notify_changed(); }
 	float get_feather() const { return feather; }
 	void set_also_block_scatter(bool v) { also_block_scatter = v; update_gizmos(); notify_changed(); }

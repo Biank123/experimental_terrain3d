@@ -5,6 +5,7 @@
 	</brief_description>
 	<description>
 		Used in [member ScatterLayer.ground_paint]. Paints Terrain3D's overlay texture and blend around every instance; your base texture stays, so the paint fades into your own painting. Where several instances overlap, the strongest paint wins (no dark blobs).
+		On ground that uses Terrain3D's autoshader, painted pixels leave the autoshader automatically (it would hide the paint): their base becomes the autoshader texture that dominates at that spot, so the ground around the paint looks the same. Pixels without paint stay autoshaded, and removing the paint gives them back to the autoshader.
 		It is kept like the node's terrain changes ([member TerrainScatter.terrain_changes]): the node remembers what each pixel held before and restores it when the paint moves or goes away. If you paint a pixel by hand afterwards, your paint wins and stays. Protect-terrain volumes block it too.
 	</description>
 	<tutorials>
@@ -39,6 +40,9 @@
 		</member>
 		<member name="mix_scale" type="float" setter="set_mix_scale" getter="get_mix_scale" default="3.0">
 			Metres: size of the patches of each texture.
+		</member>
+		<member name="blend_noise" type="float" setter="set_blend_noise" getter="get_blend_noise" default="0.25">
+			0 to 1: the paint's strength varies by up to this much in soft patches, so the ground shows through in places.
 		</member>
 		<member name="clear_other_paint" type="bool" setter="set_clear_other_paint" getter="get_clear_other_paint" default="false">
 			Removes the ground paint of other layers under this instance's outline, for example no leaf litter under a boulder. With [member strength] 0 the layer only clears and paints nothing itself.

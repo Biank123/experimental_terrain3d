@@ -1,4 +1,5 @@
 #include "scatter_status.h"
+#include "scatter_path.h"
 
 #include <set>
 
@@ -71,7 +72,29 @@ void ScatterGizmoPlugin::_redraw(const Ref<EditorNode3DGizmo> &p_gizmo) {
 			create_material("volume_hole", Color(0.95f, 0.33f, 0.28f));
 			create_material("volume_off", Color(0.62f, 0.62f, 0.62f));
 			create_material("volume_protect", Color(0.35f, 0.6f, 1.f));
+			create_material("path_road", Color(0.95f, 0.72f, 0.3f));
+			create_material("path_river", Color(0.3f, 0.8f, 0.95f));
 			volume_materials_ready = true;
+		}
+		if (ScatterPath *pth = Object::cast_to<ScatterPath>(v)) { // D3: centre line and both edges, open
+			const Transform3D inv = v->get_global_transform().affine_inverse();
+			PackedVector3Array lines;
+			auto add_open = [&](const PackedVector3Array &w) {
+				for (int i = 0; i + 1 < w.size(); i++) {
+					lines.push_back(inv.xform(w[i]));
+					lines.push_back(inv.xform(w[i + 1]));
+				}
+			};
+			add_open(v->get_draped_outline(1.f, 1500));
+			PackedVector3Array l, r;
+			pth->get_draped_edges(2.f, l, r);
+			add_open(l);
+			add_open(r);
+			if (lines.is_empty()) return;
+			const char *mat = !v->get_enabled() ? "volume_off" : (pth->get_path_mode() == 1 ? "path_river" : "path_road");
+			p_gizmo->add_lines(lines, get_material(mat, p_gizmo));
+			p_gizmo->add_collision_segments(lines);
+			return;
 		}
 		const PackedVector3Array world = v->get_draped_outline(1.f, 1500);
 		if (world.size() < 3) return;

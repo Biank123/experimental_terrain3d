@@ -1004,6 +1004,116 @@ int main() {
 		CHECK(okp && back.cells.size() == 1 && reg[32 * 64 + 0] == ((3u << 27) | (3u << 22)) && reg[0] == 9u, "D2 paint store: round trip, a node's paint taken out of a region (start terrain)");
 	}
 
+	// D3: paths
+	{
+		auto line = [](float x0, float z0, float x1, float z1, float y, float hw, float sh) {
+			PathDef P;
+			const int n = 40;
+			for (int i = 0; i <= n; i++) {
+				PathSample q; q.x = x0 + (x1 - x0) * i / n; q.z = z0 + (z1 - z0) * i / n; q.y = y; q.hw = hw; q.sh = sh;
+				P.s.push_back(q);
+			}
+			P.edge_noise = 0.f;
+			return P;
+		};
+		PathField f;
+		PathDef river = line(0.f, 50.f, 200.f, 50.f, 2.f, 3.f, 2.f); // along X at z = 50, centre height 2 m
+		river.depth = 1.5f;
+		f.paths.push_back(river);
+		f.build();
+		std::vector<PathHit> tmp;
+		const float mid = f.carve(100.f, 50.f, 5.f, tmp), bank = f.carve(100.f, 52.9f, 5.f, tmp), sh1 = f.carve(100.f, 54.f, 5.f, tmp), out = f.carve(100.f, 55.5f, 5.f, tmp);
+		printf("      river: centre %.2f, near the edge %.2f, shoulder %.2f, beyond %.2f (terrain at 5 m)\n", mid, bank, sh1, out);
+		CHECK(std::fabs(mid - (2.f - 1.5f - 5.f)) < 1e-4f && bank > mid && bank < -2.9f && sh1 > bank && sh1 < 0.f && out == 0.f,
+				"D3 carve: channel at centre height minus depth, bowl-shaped banks, shoulder blends back, untouched beyond");
+		// a road crossing later wins (ford)
+		PathDef road = line(100.f, 0.f, 100.f, 200.f, 4.f, 2.f, 1.f);
+		f.paths.push_back(road);
+		f.build();
+		CHECK(std::fabs(f.carve(100.f, 50.f, 5.f, tmp) - (4.f - 5.f)) < 1e-4f && std::fabs(f.carve(60.f, 50.f, 5.f, tmp) - mid) < 1e-4f,
+				"D3 junction: the later path wins where they overlap, the river is untouched elsewhere");
+		// paint: centre and shoulder textures
+		f.paths[0].n_center = 1; f.paths[0].center_tex[0] = 8; f.paths[0].n_shoulder = 1; f.paths[0].shoulder_tex[0] = 9;
+		int tx; float w;
+		f.paint(30.f, 50.f, tx, w, tmp); const bool pc = tx == 8 && w > 0.99f;
+		f.paint(30.f, 54.f, tx, w, tmp); const bool ps = tx == 9 && w > 0.f && w < 1.f;
+		f.paint(30.f, 56.f, tx, w, tmp); const bool pn = tx == -1;
+		CHECK(pc && ps && pn, "D3 paint: centre texture on the path, shoulder texture beside it, nothing beyond");
+		{
+			float lo = 1.f, hi = 0.f, edge_mid = 0.f;
+			PathField fb = f; fb.paths[0].blend_noise = 0.6f; fb.paths[0].noise_scale = 2.f;
+			for (int i = 0; i < 200; i++) { fb.paint(5.f + i * 0.7f, 50.f, tx, w, tmp); lo = std::min(lo, w); hi = std::max(hi, w); }
+			PathField fc = f; fc.paths[0].center_falloff = 2.f; fc.paths[0].n_shoulder = 0;
+			fc.paint(30.f, 53.f, tx, edge_mid, tmp); // right at the edge of the flat part: half way through the fade
+			CHECK(hi - lo > 0.2f && std::fabs(edge_mid - 0.5f) < 0.05f, "D3 paint: blend_noise varies the strength, center_falloff gives a soft edge");
+		}
+		// scatter rules
+		Scene sp; sp.terrain = &tv;
+		PathField f2; f2.paths.push_back(line(0.f, 128.f, 256.f, 128.f, 0.f, 3.f, 2.f)); f2.paths[0].clearance = 2.f; f2.build();
+		sp.paths = std::make_shared<PathField>(f2);
+		LayerParams g; g.name = "g"; g.seed = 601; g.density = 1.f; g.footprint = 0.05f; g.scale_min = g.scale_max = 1.f; g.mesh_ids = { 0 };
+		auto run = [&](int rule, std::vector<Instance> &out) {
+			LayerParams L = g; L.path_rule = rule; L.path_distance = 4.f;
+			Scene s2 = sp; s2.layers = { L };
+			CellGenerator gen(s2);
+			for (int cz = 3; cz < 5; cz++) for (int cx = 1; cx < 6; cx++) { auto r = gen.generate(cx, cz); out.insert(out.end(), r.per_layer[0].begin(), r.per_layer[0].end()); }
+		};
+		std::vector<Instance> av, on, nr, ig;
+		run(0, av); run(2, on); run(3, nr); run(1, ig);
+		bool av_ok = true, on_ok = !on.empty(), nr_ok = !nr.empty();
+		size_t av_edge = 0, ig_edge = 0;
+		for (auto &in : av) {
+			const float e = std::fabs(in.gz - 128.f) - 3.f;
+			if (e < 0.f) av_ok = false;
+			if (e < 2.f) { av_edge++; if (std::sqrt(in.b[0] * in.b[0] + in.b[1] * in.b[1] + in.b[2] * in.b[2]) > 0.95f) av_ok = false; }
+		}
+		for (auto &in : ig) if (std::fabs(in.gz - 128.f) - 3.f >= 0.f && std::fabs(in.gz - 128.f) - 3.f < 2.f) ig_edge++;
+		for (auto &in : on) if (std::fabs(in.gz - 128.f) >= 3.f) on_ok = false;
+		for (auto &in : nr) { const float e = std::fabs(in.gz - 128.f) - 3.f; if (e < 0.f || e >= 4.f) nr_ok = false; }
+		printf("      path rules: avoid %zu (%zu near the edge, ignoring paths %zu there), only-on %zu, near %zu\n", av.size(), av_edge, ig_edge, on.size(), nr.size());
+		CHECK(av_ok && av_edge < ig_edge, "D3 avoid: nothing on the path, thinner and smaller toward it");
+		CHECK(on_ok, "D3 only on paths: everything stands on the path");
+		CHECK(nr_ok, "D3 near paths: everything within path_distance of the edge");
+		std::vector<float> hy = { 0, 10, 0, 10, 0, 10, 0, 10, 0 };
+		smooth_heights(hy, 2);
+		std::vector<float> dh = { 5, 6, 4, 4.5f, 3, 3.5f };
+		make_downhill(dh);
+		CHECK(std::fabs(hy[4] - 4.f) < 1e-4f && *std::max_element(hy.begin() + 2, hy.end() - 2) < 6.1f && dh[1] == 5.f && dh[3] == 4.f && dh[5] == 3.f,
+				"D3 heights: smoothing removes bumps, rivers only go downhill");
+	}
+
+	// D2: paint on autoshaded ground
+	{
+		PaintStore ps;
+		const uint32_t autow = (0u << 27) | (1u << 22) | (200u << 14) | 1u; // autoshaded pixel
+		std::vector<uint32_t> cur(1024, autow);
+		std::vector<int> tex(1024, -1), ab(1024, -1); std::vector<float> bl(1024, 0.f);
+		tex[0] = 5; bl[0] = 0.6f; ab[0] = 1; // flat ground: the autoshader shows texture 1 there
+		tex[1] = 5; bl[1] = 0.6f; // no auto base known: pixel kept as it was underneath
+		ps.apply_cell(0, 0, cur.data(), tex.data(), bl.data(), ab.data());
+		const bool painted = !ctl::is_auto(cur[0]) && (cur[0] >> 27) == 1 && ctl::overlay(cur[0]) == 5 && ctl::blend(cur[0]) == 153 && cur[2] == autow;
+		std::vector<int> none(1024, -1);
+		ps.apply_cell(0, 0, cur.data(), none.data(), bl.data(), ab.data());
+		CHECK(painted && cur[0] == autow && cur[1] == autow, "D2: painting leaves the autoshader with its dominant texture as base, removing the paint brings it back");
+		CHECK(ctl::auto_dominant(1.f, 0.f, 1.f, 0.1f, 0, 1) == 1 && ctl::auto_dominant(0.5f, 0.f, 1.f, 0.1f, 0, 1) == 0, "D2: autoshader texture: overlay on flat ground, base on steep ground");
+		// repainting (a path's texture changed): the caller picks the auto base from base_word(), like flush_controls.
+		// Before the fix it looked at the written word (no auto bit), so every second repaint fell back under the autoshader.
+		auto paint_like_flush = [&](int p_tex) {
+			std::vector<int> t(1024, -1), a(1024, -1);
+			t[0] = p_tex;
+			if (ctl::is_auto(ps.base_word(0, 0, 0, cur[0]))) a[0] = 1;
+			ps.apply_cell(0, 0, cur.data(), t.data(), bl.data(), a.data());
+		};
+		bool repaint_ok = true;
+		const int seq[] = { 5, 7, 5, 9 };
+		for (int t : seq) {
+			paint_like_flush(t);
+			repaint_ok = repaint_ok && !ctl::is_auto(cur[0]) && ctl::overlay(cur[0]) == t && (cur[0] >> 27) == 1;
+		}
+		ps.apply_cell(0, 0, cur.data(), none.data(), bl.data(), ab.data());
+		CHECK(repaint_ok && cur[0] == autow, "D2/D3: changing the paint texture on autoshaded ground shows every time, removing it brings the autoshader back");
+	}
+
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
 	return fails;
 }

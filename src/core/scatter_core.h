@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "footprint.h"
+#include "path_field.h"
 #include "terrain_delta.h"
 #include "terrain_paint.h"
 #include "variant_import.h"
@@ -121,6 +122,7 @@ struct TerrainSample {
 	float nx = 0.f, ny = 1.f, nz = 0.f;
 	int base = 0, overlay = 0;
 	float blend = 0.f; // 0..1 (overlay weight)
+	float env_mul = 1.f; // D3: scale multiplier near paths (set by the generator, not by sample_terrain)
 };
 
 // Bilinear height, slope normal from the quad, nearest control pixel. No raycasts.
@@ -301,6 +303,7 @@ struct GroundPaint {
 	float noise_amount = 0.4f; // m: ragged edge
 	float noise_scale = 2.f; // m: size of the edge wobbles
 	float mix_scale = 3.f; // m: size of the patches of each texture
+	float blend_noise = 0.f; // 0..1: the strength varies by up to this much, so the ground shows through in places
 	bool clear_under = false; // D6 clear_ground_layers: other layers' paint is removed under this instance
 	uint64_t seed = 0;
 };
@@ -356,6 +359,8 @@ struct LayerParams {
 	TerrainInfluence influence; // F1
 	GroundPaint paint; // D2
 	bool see_paint = false; // D2: this layer's texture filters see the paint of layers placed before it (same node)
+	int path_rule = 0; // D3: 0 avoid paths (thin and shrink toward them), 1 ignore, 2 only on paths, 3 only near paths
+	float path_distance = 3.f; // D3 "near": metres from the path's edge
 	std::vector<std::shared_ptr<const Footprint>> footprints; // F1: ground outline per mesh slot (null = circle)
 	float outline_extent = 0.f; // mesh units: furthest outline point of any footprint (0 = no outline)
 
@@ -511,6 +516,11 @@ struct PaintAcc {
 		if (cleared_by && cleared_by != src) w_ *= 1.f - clear_w;
 		if (!src || w_ < 1.f / 255.f) return;
 		const GroundPaint &p = src->paint;
+		if (p.blend_noise > 0.f) {
+			const float bs = std::max(0.05f, 0.5f * p.noise_scale);
+			w_ *= 1.f - std::min(1.f, p.blend_noise) * value_noise(p.seed ^ 0xB1E4Dull, x / bs, z / bs);
+			if (w_ < 1.f / 255.f) return;
+		}
 		float total = 0.f;
 		for (int i = 0; i < p.count; i++) total += std::max(0.f, p.weights[i]);
 		if (total <= 0.f) return;
@@ -563,6 +573,8 @@ struct Scene {
 	std::vector<std::shared_ptr<const Mask>> holes; // optional: never scatter inside
 	// D5: protect-terrain areas (of every node on the terrain). Terrain changes are multiplied by 1 - mask there.
 	std::vector<std::shared_ptr<const Mask>> protect;
+	// D3: paths the layers react to (this node's and earlier nodes'), null = none
+	std::shared_ptr<const PathField> paths;
 	float cell_size() const { return 32.f * terrain->vertex_spacing; }
 	bool has_influence() const {
 		for (const LayerParams &L : layers)
@@ -600,8 +612,8 @@ inline float height_t(const LayerParams &L, float y) {
 }
 // D4: scale multiplier of a candidate from its ground (slope and height)
 inline float env_scale(const LayerParams &L, const TerrainSample &ts) {
-	if (L.slope_scale.empty() && L.height_scale.empty()) return 1.f;
-	return lut_sample(L.slope_scale, slope_degrees(ts) / 90.f) * lut_sample(L.height_scale, height_t(L, ts.y));
+	if (L.slope_scale.empty() && L.height_scale.empty()) return ts.env_mul;
+	return lut_sample(L.slope_scale, slope_degrees(ts) / 90.f) * lut_sample(L.height_scale, height_t(L, ts.y)) * ts.env_mul;
 }
 
 // F1 / D2: what one cell changes in the terrain: heights (delta) and textures (tex -1 = no paint).
@@ -746,6 +758,37 @@ private:
 		return scene.protect.empty() ? h : h * (1.f - scene.protect_factor(x, z));
 	}
 
+	// D3: what a layer does near paths. Avoid: nothing on the path, thinner and smaller toward it. Only on: on the path
+	// itself. Near: within path_distance of its edge, denser close to it.
+	std::vector<PathHit> path_tmp;
+	bool path_ok(const LayerParams &L, float x, float z, uint64_t h, float &r_scale) {
+		scene.paths->query(x, z, path_tmp);
+		if (L.path_rule == 2) {
+			for (const PathHit &e : path_tmp)
+				if (e.d < e.hw) return true;
+			return false;
+		}
+		if (L.path_rule == 3) {
+			float best = 0.f;
+			for (const PathHit &e : path_tmp) {
+				const float edge = e.d - e.hw;
+				if (edge < 0.f || edge >= L.path_distance) continue;
+				best = std::max(best, 1.f - smoothstep(0.f, std::max(1e-3f, L.path_distance), edge));
+			}
+			return best > 0.f && u01(h, 14) < best;
+		}
+		float dens = 1.f;
+		for (const PathHit &e : path_tmp) {
+			const PathDef &P = scene.paths->paths[e.path];
+			const float edge = e.d - e.hw;
+			if (edge < 0.f) return false;
+			const float t = smoothstep(0.f, std::max(1e-3f, e.sh + P.clearance), edge);
+			dens = std::min(dens, P.edge_density + (1.f - P.edge_density) * t);
+			r_scale = std::min(r_scale, P.edge_scale + (1.f - P.edge_scale) * t);
+		}
+		return dens >= 1.f || u01(h, 14) < dens;
+	}
+
 	bool terrain_ok(const LayerParams &L, float x, float z, uint64_t h, TerrainSample &ts, const std::vector<Infl> *p_infl = nullptr) {
 		// volume mask first: cheap O(1), rejects most points outside the shape
 		float f = 1.f;
@@ -760,7 +803,10 @@ private:
 			if (f <= 0.f) return false;
 		}
 		if (f < 1.f && u01(h, 11) >= f) return false; // soft edge: thin out density
+		float path_scale = 1.f;
+		if (scene.paths && L.path_rule != 1 && !path_ok(L, x, z, h, path_scale)) return false; // D3
 		if (!sample_terrain(*scene.terrain, x, z, ts, cursor)) return false;
+		ts.env_mul = path_scale;
 		if (p_infl && !p_infl->empty()) { // F1: stands on the mounds of earlier layers, D6: and leans with them
 			const float h0 = influence_height(*p_infl, x, z, ts.y);
 			if (h0 != 0.f) {

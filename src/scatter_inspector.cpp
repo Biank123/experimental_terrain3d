@@ -1,4 +1,5 @@
 #include "scatter_inspector.h"
+#include "scatter_path.h"
 #include "scatter_variants.h"
 
 #include <algorithm>
@@ -454,12 +455,12 @@ void ScatterAssetPicker::on_ids_focus_exited() {
 
 // ------------------------------------------------------------------ inspector plugin
 bool ScatterInspectorPlugin::_can_handle(Object *p_object) const {
-	return Object::cast_to<ScatterLayer>(p_object) || Object::cast_to<ScatterRule>(p_object) || Object::cast_to<ScatterGroundPaint>(p_object) || Object::cast_to<ScatterProfile>(p_object) ||
+	return Object::cast_to<ScatterLayer>(p_object) || Object::cast_to<ScatterRule>(p_object) || Object::cast_to<ScatterGroundPaint>(p_object) || Object::cast_to<ScatterPath>(p_object) || Object::cast_to<ScatterProfile>(p_object) ||
 			Object::cast_to<TerrainScatter>(p_object);
 }
 
 void ScatterInspectorPlugin::_parse_begin(Object *p_object) {
-	if (Object::cast_to<ScatterProfile>(p_object)) return;
+	if (Object::cast_to<ScatterProfile>(p_object) || Object::cast_to<ScatterPath>(p_object)) return;
 	if (TerrainScatter *ts = Object::cast_to<TerrainScatter>(p_object)) { // A2: status line at the top of the inspector
 		ScatterStatusPanel *panel = memnew(ScatterStatusPanel);
 		panel->setup(ts);
@@ -476,6 +477,13 @@ bool ScatterInspectorPlugin::_parse_property(Object *p_object, Variant::Type p_t
 	if (Object::cast_to<ScatterProfile>(p_object)) {
 		if (p_name != "layers") return false;
 		add_property_editor(p_name, memnew(ScatterLayerList)); // B5c
+		return true;
+	}
+	if (Object::cast_to<ScatterPath>(p_object)) { // D3: path textures from thumbnails
+		if (p_type != Variant::PACKED_INT32_ARRAY || (p_name != "center_textures" && p_name != "shoulder_textures")) return false;
+		ScatterAssetPicker *picker = memnew(ScatterAssetPicker);
+		picker->set_kind(ScatterAssetPicker::KIND_TEXTURE);
+		add_property_editor(p_name, picker);
 		return true;
 	}
 	if (Object::cast_to<ScatterGroundPaint>(p_object)) { // D2: pick the paint textures from thumbnails

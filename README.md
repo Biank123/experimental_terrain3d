@@ -66,15 +66,28 @@ Example: rocks sit on small mounds, grass grows on the mounds' slopes.
 
 How it stays non-destructive: each node remembers only what it **added** (a height delta per 32 px cell, saved as `scatter_terrain_delta_<id>.dat` next to the terrain data). Terrain3D's heights = your terrain + every node's delta. So:
 - moving a volume, removing the layer or emptying `terrain_influence` takes the old mound back out exactly;
+- deleting (or cutting) a volume or path takes back everything it caused at once: carve, mounds, paint and instances. As a safety net the node also checks every second that each stored change still belongs to a volume or path, and takes back any that doesn't;
 - what you sculpt by hand afterwards stays: it becomes part of your terrain, and the mounds are re-applied on top of it;
 - **Scatter all** and **Clear all** include the terrain changes in their Ctrl+Z step; deleting the node takes its changes out;
 - with several TerrainScatter nodes, each starts from your terrain plus the changes of the nodes **above** it in the Scene dock, and a change cascades to the nodes below.
+
+Autoshaded ground: painted pixels leave Terrain3D's autoshader automatically, taking the texture the autoshader showed there as their base, so the paint shows without unpainting by hand; when the paint goes, the autoshader comes back.
 
 Paint works the same way: the node remembers what each pixel held before it painted (`scatter_terrain_paint_<id>.dat`) and puts it back when the paint moves or goes away; a pixel you paint over by hand afterwards is yours and stays.
 
 On the TerrainScatter node (**Terrain changes** group): `terrain_changes` off takes all of this node's changes out; **bake_terrain_changes_now** keeps the terrain as it is and forgets the record (the mounds become part of your terrain, `terrain_changes` turns off; Ctrl+Z undoes it).
 
 Terrain changes are made in the editor only; a running game uses the terrain as saved. Old scenes: a volume with `negative = true` loads as `mode` Hole.
+
+## Roads and rivers (D3)
+1. Add a **ScatterPath** as a child of the TerrainScatter (Add Child Node → ScatterPath). It starts as a 20 m straight line.
+2. Draw it like a volume: drag points, **Shift+click** near the line to add a point, **Shift+click past an end** to extend it, Alt+click to delete, drag the centre to move it all. The viewport shows the centre line and both edges (orange road, blue river).
+3. Pick **`path_mode`**: Road (flat, follows the terrain smoothed) or River (`depth` 1.5 m, `downhill` on: draw it from the spring to the mouth). Then `width`, `shoulder_width`, optional `bank_curve` (channel profile) and `width_curve` (wider downstream).
+4. **Height:** `height_mode` *Follow terrain smoothed* averages your terrain over `smoothing_length`; *Follow curve* uses the points' own height for ramps (set them in the curve, they are not draped then).
+5. **Paint:** `center_textures` on the flat part, `shoulder_textures` beside it (thumbnail pickers). Blending: `center_falloff` (how soft the edge is), `edge_noise` + `edge_noise_scale` (how far and how long the edge wobbles), `blend_noise` (strength varies so the ground shows through), `paint_strength` / `shoulder_strength`, `mix_scale` (patch size with several textures).
+6. **Scatter:** layers avoid the path by default (nothing on it, thinner and smaller toward it: the path's `clearance`, `edge_density`, `edge_scale`). Per layer **`path_rule`** (Filters): Ignore paths, Only on paths (pebbles on a river bed), Near paths within `path_distance` (reeds along a river).
+
+It all goes through the terrain changes: moving or deleting the path heals the trench and restores the textures, sculpting beside it stays, objects stand on the carved ground, and Scatter all / Clear all include it in their undo step. Paths apply in Scene dock order; where two overlap, the later one wins (road over river = ford). A path of a TerrainScatter higher in the Scene dock is avoided by the nodes below it. No road or water meshes; `get_cross_section_at(offset)` is there for a tool that adds them.
 
 ## Variants from one scene (D8)
 Example: five rocks modelled side by side in `rocks.glb`.

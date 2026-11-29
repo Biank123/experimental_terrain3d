@@ -46,9 +46,9 @@ void ScatterVolume::_ready() {
 	add_to_group(sc_groups::volumes); // lets a TerrainScatter find this volume even when it is not a child of it
 	set_notify_transform(true);
 	if (get_curve().is_null()) {
-		reset_to_circle(shape_radius); // new node: smooth closed circle you can drag
-	} else if (!get_curve()->is_closed()) {
-		get_curve()->set_closed(true);
+		reset_to_circle(shape_radius); // new node: smooth closed circle (a path: a straight line) you can drag
+	} else if (get_curve()->is_closed() == path_node) {
+		get_curve()->set_closed(!path_node);
 	}
 	// terrain data may not be ready during the first _ready; drape once it is (also lifts volumes from older builds)
 	if (Engine::get_singleton()->is_editor_hint()) call_deferred("drape_on_terrain");
@@ -64,11 +64,16 @@ float ScatterVolume::draped_height(float p_x, float p_z, float p_fallback) const
 PackedVector3Array ScatterVolume::get_draped_outline(float p_spacing, int p_max_points) const {
 	PackedVector3Array out;
 	const PackedVector2Array poly = get_polygon_xz();
-	if (poly.size() < 3) return out;
+	if (poly.size() < min_points()) return out;
 	std::vector<sc::P2> pts;
 	pts.reserve(poly.size());
 	for (int i = 0; i < poly.size(); i++) pts.emplace_back(poly[i].x, poly[i].y);
 	const float fallback = is_inside_tree() ? get_global_position().y : get_position().y;
+	if (path_node) { // D3: open line, no closing segment
+		const std::vector<sc::P2> rs = sc::resample_open(pts, p_spacing, (size_t)std::max(2, p_max_points));
+		for (const sc::P2 &p : rs) out.push_back(Vector3(p.x, draped_height(p.x, p.z, fallback), p.z));
+		return out;
+	}
 	for (const sc::P2 &p : sc::resample_closed(pts, p_spacing, (size_t)std::max(3, p_max_points))) out.push_back(Vector3(p.x, draped_height(p.x, p.z, fallback), p.z));
 	return out;
 }
@@ -112,7 +117,9 @@ PackedStringArray ScatterVolume::_get_configuration_warnings() const {
 		if (!is_child) w.push_back(String("This volume is not a child of a TerrainScatter. It is used by '") + String(ts->get_name()) + String("' because that is the first TerrainScatter in the scene. Move it under the node you want to use, or set scatter_node."));
 	}
 	Ref<Curve3D> c = get_curve();
-	if (c.is_null() || c->get_point_count() < 3) w.push_back("The curve needs at least 3 points. Nothing is scattered by this volume until it has them.");
+	if (c.is_null() || c->get_point_count() < min_points()) {
+		w.push_back(path_node ? "The path needs at least 2 points. It does nothing until it has them." : "The curve needs at least 3 points. Nothing is scattered by this volume until it has them.");
+	}
 	return w;
 }
 
@@ -125,6 +132,11 @@ void ScatterVolume::refresh_warnings() {
 }
 
 void ScatterVolume::_notification(int p_what) {
+	if (p_what == NOTIFICATION_EXIT_TREE && Engine::get_singleton()->is_editor_hint()) {
+		// deleted, cut or moved: its node takes back everything it caused, right away (a move re-adds it on re-entry)
+		if (TerrainScatter *ts = get_scatter()) ts->on_shape_exit(this);
+		return;
+	}
 	if (p_what == NOTIFICATION_TRANSFORM_CHANGED) {
 		// D1: moving the volume (or its parent) moves the outline over other ground: put the points back on it.
 		// Draping changes only heights, so it does not re-scatter; the move itself does (notify_changed).
@@ -144,14 +156,19 @@ void ScatterVolume::reset_to_circle(float p_radius, int p_points) {
 	}
 	suppress_notify = true;
 	c->clear_points();
-	const float k = (4.f / 3.f) * Math::tan(3.14159265f / (2.f * p_points)) * p_radius;
-	for (int i = 0; i < p_points; i++) {
-		float a = 6.2831853f * i / p_points;
-		Vector3 pos(p_radius * Math::cos(a), 0.f, p_radius * Math::sin(a));
-		Vector3 out(-Math::sin(a) * k, 0.f, Math::cos(a) * k);
-		c->add_point(pos, -out, out);
+	if (path_node) { // D3: a straight line along X, 2 * radius long
+		for (int i = 0; i < 3; i++) c->add_point(Vector3(-p_radius + p_radius * i, 0.f, 0.f));
+		c->set_closed(false);
+	} else {
+		const float k = (4.f / 3.f) * Math::tan(3.14159265f / (2.f * p_points)) * p_radius;
+		for (int i = 0; i < p_points; i++) {
+			float a = 6.2831853f * i / p_points;
+			Vector3 pos(p_radius * Math::cos(a), 0.f, p_radius * Math::sin(a));
+			Vector3 out(-Math::sin(a) * k, 0.f, Math::cos(a) * k);
+			c->add_point(pos, -out, out);
+		}
+		c->set_closed(true);
 	}
-	c->set_closed(true);
 	drape_on_terrain(); // A5: never leave the new points at height 0 when the terrain is known
 	suppress_notify = false;
 	notify_changed();
@@ -162,6 +179,7 @@ void ScatterVolume::reset_to_circle(float p_radius, int p_points) {
 bool ScatterVolume::drape_on_terrain() {
 	Ref<Curve3D> c = get_curve();
 	if (c.is_null() || c->get_point_count() == 0 || !is_inside_tree()) return false;
+	if (!auto_drape()) return true; // D3: a path with its own heights keeps them
 	TerrainScatter *ts = get_scatter();
 	if (!ts) return false;
 	const Transform3D xf = get_global_transform();
@@ -227,7 +245,7 @@ void ScatterVolume::set_curve_data(const Array &p_data) {
 			c->set_point_out(i, i < out.size() ? out[i] : Vector3());
 		}
 	}
-	if (!c->is_closed()) c->set_closed(true);
+	if (c->is_closed() == path_node) c->set_closed(!path_node);
 	suppress_notify = was;
 	notify_changed();
 }
@@ -257,7 +275,7 @@ double ScatterVolume::estimate_instance_count() const {
 PackedVector2Array ScatterVolume::get_polygon_xz() const {
 	PackedVector2Array out;
 	Ref<Curve3D> c = get_curve();
-	if (c.is_null() || c->get_point_count() < 3) return out;
+	if (c.is_null() || c->get_point_count() < min_points()) return out;
 	Transform3D xf = is_inside_tree() ? get_global_transform() : get_transform();
 	PackedVector3Array pts = c->tessellate();
 	for (int i = 0; i < pts.size(); i++) {
@@ -269,13 +287,14 @@ PackedVector2Array ScatterVolume::get_polygon_xz() const {
 
 AABB ScatterVolume::get_bounds() const {
 	PackedVector2Array p = get_polygon_xz();
-	if (p.size() < 3) return AABB();
+	if (p.size() < min_points()) return AABB();
 	Vector2 mn = p[0], mx = p[0];
 	for (int i = 1; i < p.size(); i++) {
 		mn.x = Math::min(mn.x, p[i].x); mn.y = Math::min(mn.y, p[i].y);
 		mx.x = Math::max(mx.x, p[i].x); mx.y = Math::max(mx.y, p[i].y);
 	}
-	return AABB(Vector3(mn.x, 0, mn.y), Vector3(mx.x - mn.x, 1, mx.y - mn.y));
+	const float m = get_bounds_margin(); // D3: a path's width
+	return AABB(Vector3(mn.x - m, 0, mn.y - m), Vector3(mx.x - mn.x + 2 * m, 1, mx.y - mn.y + 2 * m));
 }
 
 void ScatterVolume::set_mode(int v) {

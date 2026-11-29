@@ -7,6 +7,7 @@
 // Only the overlay texture and the blend are changed, so your base texture stays and the paint fades into it.
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -27,6 +28,22 @@ inline uint32_t compose(uint32_t p_base, int p_tex, float p_blend) {
 	int b = (int)std::lround(std::min(1.f, std::max(0.f, p_blend)) * 255.f);
 	if (overlay(p_base) == p_tex) b = std::max(b, blend(p_base));
 	return (p_base & ~(OVERLAY_MASK | BLEND_MASK)) | ((uint32_t)(p_tex & 0x1F) << 22) | ((uint32_t)b << 14);
+}
+// The autoshader (bit 0) replaces a pixel's textures with its own, so paint would never show there. A painted pixel
+// leaves the autoshader: its base becomes p_tex (the autoshader texture that dominates at that spot, so it looks the
+// same), then the paint goes on top. The original word is kept, so removing the paint gives the autoshader back.
+constexpr uint32_t AUTO_BIT = 0x1u;
+constexpr uint32_t BASE_MASK = 0x1Fu << 27;
+inline bool is_auto(uint32_t c) { return (c & AUTO_BIT) != 0; }
+inline uint32_t deauto(uint32_t p_word, int p_tex) {
+	const uint32_t t = (uint32_t)(p_tex & 0x1F);
+	return (p_word & ~(AUTO_BIT | BASE_MASK | OVERLAY_MASK | BLEND_MASK)) | (t << 27) | (t << 22);
+}
+// What the autoshader shows: blend toward its overlay texture on flat, low ground (Terrain3D's auto_shader.glsl).
+inline int auto_dominant(float p_normal_y, float p_height, float p_auto_slope, float p_height_reduction, int p_base_tex, int p_overlay_tex) {
+	float b = p_auto_slope * 2.f * (p_normal_y - 1.f) + 1.f - p_height_reduction * 0.01f * p_height;
+	b = std::min(1.f, std::max(0.f, b));
+	return b >= 0.5f ? p_overlay_tex : p_base_tex;
 }
 } // namespace ctl
 
@@ -53,9 +70,19 @@ struct PaintStore {
 		return it == cells.end() ? nullptr : &it->second;
 	}
 
+	// The word apply_cell paints over at pixel k of cell (cx, cz) whose control word is now p_cur: the original under
+	// this node's own paint (the pixel still holds what the node wrote), else p_cur itself. Callers that decide per pixel
+	// from the ground underneath (is it autoshaded?) must look at this, not at p_cur: once painted, p_cur has left the
+	// autoshader while the original it is repainted over has not.
+	uint32_t base_word(int cx, int cz, int k, uint32_t p_cur) const {
+		const PaintCell *c = find(cx, cz);
+		return (c && c->on[k] && p_cur == c->written[k]) ? c->orig[k] : p_cur;
+	}
+
 	// Applies new paint to one cell. r_cur: the cell's 32 x 32 control words as they are now (changed in place).
-	// p_tex: texture per pixel (-1 = no paint), p_blend 0..1. Returns true when a word changed.
-	bool apply_cell(int cx, int cz, uint32_t *r_cur, const int *p_tex, const float *p_blend) {
+	// p_tex: texture per pixel (-1 = no paint), p_blend 0..1. p_auto_base (may be null): per pixel, the texture an
+	// autoshaded pixel gets as its base when it is painted (-1 = leave it). Returns true when a word changed.
+	bool apply_cell(int cx, int cz, uint32_t *r_cur, const int *p_tex, const float *p_blend, const int *p_auto_base = nullptr) {
 		auto it = cells.find({ cx, cz });
 		PaintCell *c = it == cells.end() ? nullptr : &it->second;
 		bool changed = false;
@@ -71,7 +98,9 @@ struct PaintStore {
 				}
 			}
 			if (want) {
-				const uint32_t v = ctl::compose(base, p_tex[k], p_blend[k]);
+				uint32_t under = base;
+				if (p_auto_base && ctl::is_auto(base) && p_auto_base[k] >= 0) under = ctl::deauto(base, p_auto_base[k]);
+				const uint32_t v = ctl::compose(under, p_tex[k], p_blend[k]);
 				if (!c) {
 					c = &cells[{ cx, cz }];
 				}
