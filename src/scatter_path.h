@@ -96,6 +96,7 @@ private:
 	float sim_resolution = 0.f; // m per cell; 0 = the terrain's vertex spacing
 	float sim_corridor = 6.f; // m simulated beyond the banks
 	float sim_max_time = 900.f; // simulated seconds at most
+	float sim_fall_thickness = 0.25f; // m of extra shown water where the bed falls at 45 deg or more (mesh only, not the sim)
 	bool sim_resimulate_on_change = false;
 	bool sim_active = false; // the mesh comes from a simulation
 	String sim_signature; // what it was simulated for (path, settings, terrain along the line)
@@ -293,6 +294,7 @@ public:
 	SP_SIM_PROP(float, sim_resolution)
 	SP_SIM_PROP(float, sim_corridor)
 	SP_SIM_PROP(float, sim_max_time)
+	SP_SIM_PROP(float, sim_fall_thickness)
 	SP_SIM_PROP(bool, sim_resimulate_on_change)
 	SP_SIM_PROP(bool, sim_active)
 	SP_SIM_PROP(String, sim_signature)

@@ -1882,10 +1882,30 @@ void ScatterPath::build_sim_mesh(const sc::RiverSim &S, const std::vector<int> *
 	// surface: thin sheets (rapids) lifted to at least MIN_SHOWN above the ground, so the water and the terrain don't
 	// flicker through each other; then smoothed twice over the wet 3x3 (the grid's steps would show), never below that
 	const float MIN_SHOWN = 0.06f;
+	// Falls: on a steep bed the simulated sheet is mm thin, and the flat triangles between grid vertices cut through
+	// the rock that bulges between them (the lip, ledges), so the rock shows through the water. Show it thicker there:
+	// sim_fall_thickness at a bed grade of 1 (45 deg) or more, less on gentler beds, nothing on flat water (pools stay
+	// exactly as simulated). The grade is the steepest drop to any of the 8 neighbours, so the lip of a fall counts too.
+	std::vector<float> extra(n, 0.f);
+	if (sim_fall_thickness > 0.f) {
+		for (int i : S.cells) {
+			if (!wet[i] || S.b[i] < -1.0e3f) continue;
+			const int x = i % nx, z = i / nx;
+			float g = 0.f;
+			for (int dz = -1; dz <= 1; dz++)
+				for (int dx = -1; dx <= 1; dx++) {
+					if ((dx == 0 && dz == 0) || !in(x + dx, z + dz)) continue;
+					const float bj = S.b[S.idx(x + dx, z + dz)];
+					if (bj < -1.0e3f) continue;
+					g = std::max(g, std::fabs(bj - S.b[i]) / (S.cell * ((dx != 0 && dz != 0) ? 1.41421356f : 1.f)));
+				}
+			extra[i] = sim_fall_thickness * std::min(1.f, g);
+		}
+	}
 	std::vector<float> surf(n, 0.f), fu(n, 0.f), fv(n, 0.f), tmp(n, 0.f);
 	for (int i : S.cells)
 		if (wet[i]) {
-			surf[i] = S.b[i] + std::max(S.d[i], MIN_SHOWN);
+			surf[i] = S.b[i] + std::max(S.d[i], MIN_SHOWN) + extra[i];
 			fu[i] = S.u[i];
 			fv[i] = S.v[i];
 			inset[i] = 1;
@@ -1905,7 +1925,7 @@ void ScatterPath::build_sim_mesh(const sc::RiverSim &S, const std::vector<int> *
 						s += surf[j];
 						c++;
 					}
-				tmp[i] = std::max(s / (float)c, S.b[i] + 0.5f * MIN_SHOWN);
+				tmp[i] = std::max(s / (float)c, S.b[i] + 0.5f * MIN_SHOWN + extra[i]); // the smoothing never thins a fall again
 			}
 		for (int i : S.cells)
 			if (wet[i]) surf[i] = tmp[i];
@@ -1979,7 +1999,7 @@ void ScatterPath::build_sim_mesh(const sc::RiverSim &S, const std::vector<int> *
 			st->set_uv2(Vector2(wx, wz)); // metres, world X / Z: the flow below is in the same frame
 			st->set_color(Color(1.f, 1.f, 1.f, 1.f)); // the simulation already slows the banks
 			st->set_custom(0, sp > 1e-4f ? Color(fu[i] / sp, fv[i] / sp, -(sp + 0.001f), steep) : Color(1.f, 0.f, -0.001f, steep));
-			st->set_custom(1, Color(foam, wet[i] ? S.d[i] : 0.f, 0.f, 0.f));
+			st->set_custom(1, Color(foam, wet[i] ? S.d[i] + extra[i] : 0.f, 0.f, 0.f)); // falls: their shown depth, so they look as thick as they are
 			// the normal from the shared surface's slope, so two rivers meeting get the same normals at the join (no seam)
 			st->set_normal(Vector3(-gx, 1.f, -gz).normalized());
 			st->add_vertex(Vector3(wx, surf[i], wz));
@@ -2190,6 +2210,7 @@ void ScatterPath::_bind_methods() {
 	SP_BIND_RANGE(sim_resolution, Variant::FLOAT, "0,8,0.05,or_greater,suffix:m")
 	SP_BIND_RANGE(sim_corridor, Variant::FLOAT, "0,50,0.5,or_greater,suffix:m")
 	SP_BIND_RANGE(sim_max_time, Variant::FLOAT, "10,7200,10,or_greater,suffix:s")
+	SP_BIND_RANGE(sim_fall_thickness, Variant::FLOAT, "0,2,0.01,or_greater,suffix:m")
 	SP_BIND(sim_resimulate_on_change, Variant::BOOL)
 	ClassDB::bind_method(D_METHOD("get_btn_simulate"), &ScatterPath::get_btn_simulate);
 	ClassDB::bind_method(D_METHOD("get_btn_cancel_sim"), &ScatterPath::get_btn_cancel_sim);

@@ -263,6 +263,9 @@
 		<member name="sim_corridor" type="float" setter="set_sim_corridor" getter="get_sim_corridor" default="6.0">
 			How far beyond the banks (metres) the simulation reaches. Water that flows out of this corridor counts as spilling over the banks.
 		</member>
+		<member name="sim_fall_thickness" type="float" setter="set_sim_fall_thickness" getter="get_sim_fall_thickness" default="0.25">
+			Extra water thickness (metres) shown where the river bed falls steeply, so falls and cascades look like a full sheet of water instead of a thin film with rock showing through. The full amount applies where the bed drops at 45 degrees or more, proportionally less on gentler slopes; flat water and pools are unchanged. Only the displayed water mesh changes, not the simulation. 0 shows the water exactly as simulated. Takes effect the next time the river is simulated.
+		</member>
 		<member name="sim_max_time" type="float" setter="set_sim_max_time" getter="get_sim_max_time" default="900.0">
 			The most simulated seconds a simulation runs. It usually stops earlier, as soon as the flow is steady (the status then says "steady").
 		</member>
