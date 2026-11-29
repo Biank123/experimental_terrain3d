@@ -485,7 +485,7 @@ Inspector tooltips and help pages are generated from `doc_classes/*.xml` at buil
 
 `.github/workflows/build.yml` builds Windows, Linux and macOS (debug and release), runs the unit tests and packages
 `addons/terrain3d_scatter` on every push; the archive is available as a workflow artifact. Pushing a tag such as
-`v1.0.0` publishes it as a GitHub Release.
+`v1.0.0` attaches it to a draft GitHub Release; add the release notes there and publish it.
 
 ### Source layout
 
@@ -504,4 +504,4 @@ Inspector tooltips and help pages are generated from `doc_classes/*.xml` at buil
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Release history: [CHANGELOG.md](CHANGELOG.md).
+MIT. See [LICENSE](LICENSE). Release history and notes are on the [Releases](../../releases) page.

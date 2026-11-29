@@ -1,7 +1,7 @@
 # Builds the GDExtension for Linux, Windows and macOS and packages a ready-to-use addon zip,
 # so users copy addons/terrain3d_scatter into their project without building anything.
 #   push / pull request / manual run -> the zip is a workflow artifact (Actions tab -> run -> Artifacts)
-#   push a tag like v1.0.0           -> the zip is also attached to a GitHub Release
+#   push a tag like v1.0.0           -> the zip is also attached to a draft GitHub Release; write the notes, then publish it
 name: Build
 
 on:
@@ -82,7 +82,7 @@ jobs:
           cp -r "$ADDON" dist/addons/
           rm -f dist/addons/terrain3d_scatter/bin/BUILD_ME.txt
           cp README.md dist/addons/terrain3d_scatter/
-          cp LICENSE CHANGELOG.md dist/addons/terrain3d_scatter/
+          cp LICENSE dist/addons/terrain3d_scatter/
           ls -la dist/addons/terrain3d_scatter/bin
           # all six libraries the .gdextension file points at must be there
           for f in $(grep -o 'bin/[^"]*' "$ADDON/terrain3d_scatter.gdextension"); do
@@ -93,7 +93,9 @@ jobs:
         run: echo "ZIP=terrain3d_scatter-${GITHUB_REF_NAME//\//-}.zip" >> "$GITHUB_ENV"
 
       - name: Zip
-        run: cd dist && zip -r "../$ZIP" addons
+        run: |
+          (cd dist && zip -r "$RUNNER_TEMP/$ZIP" addons)
+          test -s "$RUNNER_TEMP/$ZIP"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -104,5 +106,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ env.ZIP }}
+          files: ${{ runner.temp }}/${{ env.ZIP }}
+          fail_on_unmatched_files: true # never a release without the zip
+          draft: true # not public until you've written the notes and pressed Publish
           generate_release_notes: true
