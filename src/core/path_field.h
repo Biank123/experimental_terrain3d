@@ -70,6 +70,18 @@ struct PathDef {
 	}
 };
 
+// A flat-bottomed cross-section (a natural river bed): full depth to 70 % of the half width, then a smooth rise to the
+// bank. On a flat bottom even thin water spreads across the whole width; in a bowl it runs down the middle.
+inline std::vector<float> flat_bed_profile(int p_samples = 64) {
+	std::vector<float> lut(std::max(2, p_samples));
+	for (size_t k = 0; k < lut.size(); k++) {
+		const float t = (float)k / (float)(lut.size() - 1);
+		const float u = std::min(1.f, std::max(0.f, (t - 0.7f) / 0.3f));
+		lut[k] = 1.f - u * u * (3.f - 2.f * u);
+	}
+	return lut;
+}
+
 // D3 "follow terrain, smoothed": moving average over p_window samples on each side, so the path does not copy every
 // bump. Ends use the samples that exist.
 inline void smooth_heights(std::vector<float> &r_y, int p_window) {

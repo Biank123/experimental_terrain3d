@@ -36,6 +36,7 @@ private:
 	Ref<Curve> width_curve; // along the path: width multiplier from start (left) to end (right)
 	int height_mode = 0; // 0 follow terrain smoothed, 1 follow curve (the points' own height)
 	float smoothing_length = 20.f;
+	int bed_shape = 0; // 0 Bowl (deepest in the middle), 1 Flat (a natural river bed; water spreads across it); bank_curve overrides
 	float max_cut = 3.f; // P5: the smoothed centre stays within this of the ground below it (Follow terrain)
 	float bank_angle = 40.f; // P5: degrees; the ground beside the path is never steeper (0 = off)
 	float steep_narrowing = 0.f; // P5: narrower on steep stretches (rivers: rapids)
@@ -112,6 +113,8 @@ private:
 	float shape_freeboard = 0.3f;
 	int shape_fit_iterations = 3;
 	int shape_seed = 0;
+	float shape_max_slope = 0.f; // %: gentle rivers (0 = off, the default): least-resistance course, reaches at most this steep, falls between
+	float shape_max_fall = 2.f; // m: the tallest fall
 	int shape_fit_left = 0; // fit rounds still to do (simulate, widen what spills)
 	bool shape_waiting_carve = false; // the widened channel is being carved: simulate when the terrain is updated
 	String shape_message;
@@ -183,6 +186,7 @@ public:
 	void set_height_mode(int v);
 	int get_height_mode() const { return height_mode; }
 	SP_PROP(float, smoothing_length)
+	SP_PROP(int, bed_shape)
 	SP_PROP(float, max_cut)
 	SP_PROP(float, bank_angle)
 	SP_PROP(float, steep_narrowing)
@@ -323,6 +327,8 @@ public:
 	SP_SHAPE_PROP(int, shape_fit_iterations)
 	SP_SHAPE_PROP(int, shape_seed)
 	SP_SHAPE_PROP(bool, shape_pin_edited_points)
+	SP_SHAPE_PROP(float, shape_max_slope)
+	SP_SHAPE_PROP(float, shape_max_fall)
 #undef SP_SHAPE_PROP
 	void set_btn_shape(bool v) { if (v) shape_river(); }
 	// P6: flips the path (spring <-> mouth) with its widths, depths, handle types and pins; one undo step.

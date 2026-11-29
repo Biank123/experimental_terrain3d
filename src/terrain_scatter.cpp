@@ -1297,6 +1297,8 @@ static bool build_path_def(const ScatterPath *p_path, const sc::TerrainView *p_t
 		const float a = bc->get_min_domain(), b = bc->get_max_domain();
 		r_def.bank.resize(64);
 		for (int k = 0; k < 64; k++) r_def.bank[k] = bc->sample_baked(a + (b - a) * (float)k / 63.f);
+	} else if (p_path->get_bed_shape() == 1) {
+		r_def.bank = sc::flat_bed_profile(); // water spreads across the whole width, not just down the middle
 	}
 	const PackedInt32Array ct = p_path->get_center_textures(), st = p_path->get_shoulder_textures();
 	r_def.n_center = std::min(4, (int)ct.size());

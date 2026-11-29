@@ -1144,6 +1144,10 @@ int main() {
 			const float edge_pool = pool.carve(100.f, 2.f, 0.f, t2), edge_base = base.carve(100.f, 2.f, 0.f, t2);
 			CHECK(std::fabs((mid_base - mid_pool) - 1.f) < 1e-4f && std::fabs(edge_pool - edge_base) < 1e-4f, "P8 depth offset: 1 m deeper at the centre, the bank edge unchanged");
 		}
+		{ // a flat bed holds its full depth across most of the width; a bowl only in the middle
+			const std::vector<float> fl = flat_bed_profile();
+			CHECK(std::fabs(fl[0] - 1.f) < 1e-5f && std::fabs(fl[38] - 1.f) < 1e-5f && fl[63] < 1e-5f && fl[55] > 0.f && fl[55] < 1.f, "flat bed: full depth to 70 % of the half width, then a smooth rise to the bank");
+		}
 		{ // rivers that meet merge their channels: a shallow tributary crossing a deep river doesn't fill it in
 			PathField net;
 			PathDef main_r = straight(0.f, 3.f, 2.f); // along X at z = 0, 6 m wide
@@ -1309,6 +1313,33 @@ int main() {
 		ShapeResult rh = shape_river(fx, fz, {}, {}, hump, hp);
 		printf("      gorge: a 6 m hump needs a %.1f m cut\n", rh.cut_needed);
 		CHECK(rh.cut_needed > 4.f && rh.cut_needed < 8.f, "P7 rises: the cut a downhill bed needs through a hump is reported");
+		// gentle rivers: a line straight down a 12 % hillside with max_slope 3 %: the course swings along the slope, and the
+		// bed is reaches of at most 3 % with falls of at most about 2 m between them, never above the ground
+		{
+			GroundFn hill = [](float x, float z) { (void)z; return 100.f - 0.12f * x; };
+			std::vector<float> hx, hz;
+			for (int i = 0; i <= 20; i++) { hx.push_back(i * 10.f); hz.push_back(100.f); }
+			ShapeParams gp; gp.meander = 0.f; gp.follow_valley = 0.f; gp.search = 60.f; gp.max_slope = 0.03f; gp.max_fall = 2.f;
+			ShapeResult rg = shape_river(hx, hz, {}, {}, hill, gp);
+			float len = 0.f, fall_max = 0.f, reach_max = 0.f, above = 0.f;
+			for (size_t i = 1; i < rg.x.size(); i++) len += std::sqrt((rg.x[i] - rg.x[i - 1]) * (rg.x[i] - rg.x[i - 1]) + (rg.z[i] - rg.z[i - 1]) * (rg.z[i] - rg.z[i - 1]));
+			for (size_t i = 0; i < rg.bed.size(); i++) above = std::max(above, rg.bed[i] - hill(rg.x[i], rg.z[i]));
+			for (size_t i = 0; i + 1 < rg.bed.size(); i++) {
+				const float drop = rg.bed[i] - rg.bed[i + 1];
+				bool fall = false;
+				for (size_t k = 0; k < rg.points.size(); k++) fall = fall || (rg.sharp[k] && rg.points[k] == (int)i);
+				if (fall) fall_max = std::max(fall_max, drop); else reach_max = std::max(reach_max, drop / rg.spacing);
+			}
+			const float grade_course = (hill(rg.x.front(), rg.z.front()) - hill(rg.x.back(), rg.z.back())) / std::max(1.f, len);
+			printf("      gentle: ground grade along my line %.1f %%, along the course %.1f %% (%.0f m instead of 200 m); bed reaches <= %.1f %%, %d falls, tallest %.2f m\n",
+					100.f * rg.steepest_before, 100.f * grade_course, len, 100.f * reach_max, rg.falls, fall_max);
+			CHECK(len > 230.f && grade_course < 0.10f, "gentle rivers: the course takes a longer, gentler way down the slope");
+			CHECK(reach_max <= 0.03f + 1e-3f && fall_max <= 2.6f && above <= 1e-3f && rg.falls > 0, "gentle rivers: pool and drop (reaches at most max_slope, falls at most about max_fall, the bed never above the ground)");
+			std::vector<float> bed;
+			std::vector<int> fl;
+			shape_detail::stepped_profile({ 10.f, 9.f, 8.f, 7.f, 6.f, 5.f }, 1.f, 0.1f, 1.f, bed, fl);
+			CHECK(fl.size() == 2 && std::fabs(bed.back() - 5.f) < 1e-5f && bed[0] <= 10.f, "pool and drop: a 1 m-per-metre ground becomes reaches with falls");
+		}
 		// with follow_valley 0 the course stays on my line
 		ShapeParams kp; kp.meander = 0.f; kp.follow_valley = 0.f;
 		ShapeResult rk = shape_river(gx, gz, {}, {}, ground, kp);

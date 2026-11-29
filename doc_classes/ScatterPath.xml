@@ -299,5 +299,14 @@
 		<member name="sim_in_master" type="bool" setter="set_sim_in_master" getter="get_sim_in_master" default="false">
 			A branch whose simulated water is drawn by its main river's mesh (saved with the scene).
 		</member>
+		<member name="shape_max_slope" type="float" setter="set_shape_max_slope" getter="get_shape_max_slope" default="0.0">
+			Shape river, gentle rivers: the steepest (in %) the riverbed may run. Real rivers fall gently (lowland well under 1 %, hill streams a few %), and the simulation behaves well on gentle water. The course takes the way of least resistance between your pinned points (swinging along a slope rather than straight down it, within [member shape_search_width]), and the drop that is left is gathered into short falls (pool and drop) of at most [member shape_max_fall]. The river is set to height_mode Follow curve, with the profile in its points' heights. 0 = off, the default (the river follows your line and the ground's slope). Note: on a hillside the gentle course runs across the slope, which cuts a tall wall on the uphill side.
+		</member>
+		<member name="shape_max_fall" type="float" setter="set_shape_max_fall" getter="get_shape_max_fall" default="2.0">
+			Shape river, gentle rivers: the tallest fall in metres, and how deep a gentle reach may cut into the ground before the next fall.
+		</member>
+		<member name="bed_shape" type="int" setter="set_bed_shape" getter="get_bed_shape" default="0">
+			Cross-section of the channel when [member bank_curve] is empty. [b]Bowl[/b]: deepest in the middle, rising all the way to the edges; shallow water runs down the middle only. [b]Flat[/b]: a natural river bed, full depth across 70 % of the width, then the banks; even shallow, fast water spreads across the whole width. Shape river sets Flat.
+		</member>
 	</members>
 </class>

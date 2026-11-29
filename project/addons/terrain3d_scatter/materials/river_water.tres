@@ -50,6 +50,7 @@ shader_parameter/flow_speed = 2.065
 shader_parameter/edge_speed = 0.30000001425
 shader_parameter/flow_cycle = 1.6
 shader_parameter/steep_speedup = 1.5
+shader_parameter/max_flow_speed = 2.5
 shader_parameter/roughness = 0.025
 shader_parameter/refraction = 0.035
 shader_parameter/shore_fade = 0.12

@@ -46,6 +46,9 @@ uniform float edge_speed : hint_range(0.0, 1.0) = 0.3;
 uniform float flow_cycle = 1.6;
 /** How much faster (and rougher) the water gets on steep stretches. */
 uniform float steep_speedup : hint_range(0.0, 4.0) = 1.5;
+/** The fastest the waves and foam are moved (m/s). Faster water (falls, simulated rapids) would stretch them into streaks; it
+shows as more whitewater and choppier waves instead. */
+uniform float max_flow_speed : hint_range(0.5, 10.0) = 2.5;
 
 group_uniforms surface;
 uniform float roughness : hint_range(0.0, 1.0) = 0.025;
@@ -148,7 +151,9 @@ void fragment() {
 	fdir = vec2(fdir.x * cos(turn) - fdir.y * sin(turn), fdir.x * sin(turn) + fdir.y * cos(turn));
 	float speed = simulated ? -fspeed * flow_speed_mult :
 							  flow_speed * flow_speed_mult * fspeed * mix(edge_speed, 1.0, COLOR.a) * (1.0 + steep * steep_speedup);
-	vec2 flow = fdir * speed * flow_cycle;
+	// moved at most max_flow_speed: where fast water changes speed from vertex to vertex, a faster scroll stretches the
+	// pattern into streaks
+	vec2 flow = fdir * min(speed, max_flow_speed) * flow_cycle;
 	float t = TIME / flow_cycle;
 
 	// --- waves
