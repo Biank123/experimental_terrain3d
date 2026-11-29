@@ -1,6 +1,9 @@
 #pragma once
 
+#include <godot_cpp/classes/array_mesh.hpp>
 #include <godot_cpp/classes/curve.hpp>
+#include <godot_cpp/classes/material.hpp>
+#include <godot_cpp/classes/mesh_instance3d.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_float32_array.hpp>
 #include <godot_cpp/variant/packed_int32_array.hpp>
@@ -46,6 +49,22 @@ private:
 	float width_random_max = 0.f;
 	float width_random_scale = 20.f; // metres along the path between random changes
 	int width_random_seed = 0;
+	// E1: road / water surface mesh, built from the final (carved) terrain after every scatter run
+	int mesh_type = 0; // 0 None, 1 Road surface, 2 Water surface
+	Ref<Material> mesh_material; // empty = a plain default (grey road, see-through blue water)
+	float mesh_offset = 0.04f; // road: above the ground, against z-fighting
+	float water_level = 1.f; // water: above the river bed (the carved centre)
+	float mesh_extra_width = 0.3f; // road: beyond the flat width; water: under the banks
+	float mesh_spacing = 1.f; // metres along the path between rows
+	int mesh_cross_segments = 6;
+	float uv_scale = 4.f; // metres along the path per texture repeat
+	bool mesh_cast_shadows = true;
+	Ref<ArrayMesh> surface_mesh; // saved with the scene, so a game needs no rebuild
+	MeshInstance3D *mesh_node = nullptr; // internal child, not in the scene file
+	Ref<Material> default_material[3];
+	void ensure_mesh_node();
+	void show_mesh();
+	void on_mesh_setting_changed();
 
 	void set_curve_slot(Ref<Curve> &r_slot, const Ref<Curve> &p_value);
 	void on_sub_changed() { notify_changed(); }
@@ -53,6 +72,7 @@ private:
 protected:
 	static void _bind_methods();
 	void _validate_property(PropertyInfo &p_property) const;
+	void _notification(int p_what);
 
 public:
 	ScatterPath() { path_node = true; }
@@ -101,6 +121,30 @@ public:
 	std::vector<float> widths_along(int p_count) const;
 	// Full width at curve point p_index, and where it sits: world position, unit normal in XZ (to the right edge side).
 	bool point_frame(int p_index, Vector3 &r_world, Vector2 &r_normal, float &r_width) const;
+
+	// E1 surface mesh
+	void set_mesh_type(int v);
+	int get_mesh_type() const { return mesh_type; }
+	void set_mesh_material(const Ref<Material> &v);
+	Ref<Material> get_mesh_material() const { return mesh_material; }
+#define SP_MESH_PROP(T, N) \
+	void set_##N(T v) { N = v; on_mesh_setting_changed(); } \
+	T get_##N() const { return N; }
+	SP_MESH_PROP(float, mesh_offset)
+	SP_MESH_PROP(float, water_level)
+	SP_MESH_PROP(float, mesh_extra_width)
+	SP_MESH_PROP(float, mesh_spacing)
+	SP_MESH_PROP(int, mesh_cross_segments)
+	SP_MESH_PROP(float, uv_scale)
+	SP_MESH_PROP(bool, mesh_cast_shadows)
+#undef SP_MESH_PROP
+	void set_surface_mesh(const Ref<ArrayMesh> &v);
+	Ref<ArrayMesh> get_surface_mesh() const { return surface_mesh; }
+	// Builds the surface mesh from the terrain as it is now (call after the carve is written). Clears it for mesh_type
+	// None or a disabled path. TerrainScatter calls it at the end of every run and after undo / redo.
+	void rebuild_surface_mesh();
+	void set_btn_rebuild_mesh(bool v) { if (v) rebuild_surface_mesh(); }
+	bool get_btn_rebuild_mesh() const { return false; }
 
 	Array get_curve_data() const override;
 	void set_curve_data(const Array &p_data) override;

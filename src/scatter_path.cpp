@@ -3,6 +3,10 @@
 #include <algorithm>
 #include <cmath>
 
+#include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/resource_loader.hpp>
+#include <godot_cpp/classes/standard_material3d.hpp>
+#include <godot_cpp/classes/surface_tool.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/callable_method_pointer.hpp>
 
@@ -251,6 +255,197 @@ void ScatterPath::get_draped_edges(float p_spacing, PackedVector3Array &r_left, 
 	}
 }
 
+// ------------------------------------------------------------------ E1: road / water surface mesh
+void ScatterPath::_notification(int p_what) {
+	if (p_what == NOTIFICATION_READY) {
+		ensure_mesh_node();
+		show_mesh();
+		// nothing saved yet (older scene or a new path): build it once the terrain is loaded
+		if (mesh_type != 0 && surface_mesh.is_null() && Engine::get_singleton()->is_editor_hint()) call_deferred("rebuild_surface_mesh");
+	}
+}
+
+void ScatterPath::ensure_mesh_node() {
+	if (mesh_node || !is_inside_tree()) return;
+	mesh_node = memnew(MeshInstance3D);
+	mesh_node->set_name("SurfaceMesh");
+	add_child(mesh_node, false, INTERNAL_MODE_FRONT); // internal: not listed in the Scene dock, not saved
+	mesh_node->set_as_top_level(true); // the vertices are in world space
+	mesh_node->set_global_transform(Transform3D());
+}
+
+void ScatterPath::show_mesh() {
+	if (!mesh_node) return;
+	const bool on = mesh_type != 0 && get_enabled() && surface_mesh.is_valid();
+	mesh_node->set_mesh(on ? Ref<Mesh>(surface_mesh) : Ref<Mesh>());
+	mesh_node->set_cast_shadows_setting(mesh_cast_shadows ? GeometryInstance3D::SHADOW_CASTING_SETTING_ON : GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+	mesh_node->set_visible(on);
+}
+
+void ScatterPath::on_mesh_setting_changed() {
+	if (is_inside_tree() && Engine::get_singleton()->is_editor_hint()) rebuild_surface_mesh(); // the terrain is unchanged: no re-scatter
+	else show_mesh();
+}
+
+void ScatterPath::set_mesh_type(int v) {
+	v = std::min(2, std::max(0, v));
+	if (v == mesh_type) return;
+	mesh_type = v;
+	// starting points, like path_mode (a saved mesh_cast_shadows loads after this and wins)
+	if (v == 2) mesh_cast_shadows = false; // water usually casts no shadow
+	if (v == 1) mesh_cast_shadows = true;
+	notify_property_list_changed();
+	on_mesh_setting_changed();
+}
+
+void ScatterPath::set_mesh_material(const Ref<Material> &v) {
+	mesh_material = v;
+	if (surface_mesh.is_valid() && surface_mesh->get_surface_count() > 0) {
+		surface_mesh->surface_set_material(0, v.is_valid() ? v : default_material[mesh_type]);
+		show_mesh();
+	} else {
+		on_mesh_setting_changed();
+	}
+}
+
+void ScatterPath::set_surface_mesh(const Ref<ArrayMesh> &v) {
+	surface_mesh = v;
+	show_mesh();
+}
+
+void ScatterPath::rebuild_surface_mesh() {
+	if (!is_inside_tree()) return;
+	ensure_mesh_node();
+	if (mesh_type == 0 || !get_enabled()) {
+		surface_mesh.unref();
+		show_mesh();
+		return;
+	}
+	TerrainScatter *ts = get_scatter();
+	const PackedVector3Array cl = get_centerline(std::max(0.25f, mesh_spacing));
+	const int n = cl.size();
+	if (n < 2) {
+		surface_mesh.unref();
+		show_mesh();
+		return;
+	}
+	const std::vector<float> ws = widths_along(n);
+	const int segs = std::max(1, std::min(64, mesh_cross_segments));
+	const bool water = mesh_type == 2;
+	auto H = [&](float x, float z, float fb) {
+		const float h = ts ? ts->get_terrain_height(Vector3(x, 0.f, z)) : NAN;
+		return std::isfinite(h) ? h : fb;
+	};
+	// frame per row: unit normal to the left, distance along
+	std::vector<Vector2> nrm(n, Vector2(1.f, 0.f));
+	std::vector<float> along(n, 0.f);
+	for (int i = 0; i < n; i++) {
+		const Vector3 a = cl[std::max(0, i - 1)], b = cl[std::min(n - 1, i + 1)];
+		Vector2 dir(b.x - a.x, b.z - a.z);
+		if (dir.length() > 1e-6f) {
+			dir = dir.normalized();
+			nrm[i] = Vector2(-dir.y, dir.x);
+		} else if (i > 0) nrm[i] = nrm[i - 1];
+		if (i > 0) along[i] = along[i - 1] + Vector2(cl[i].x - cl[i - 1].x, cl[i].z - cl[i - 1].z).length();
+	}
+	// extent to each side (left, right) and, for water, the level
+	std::vector<float> el(n), er(n), lvl(n, 0.f);
+	for (int i = 0; i < n; i++) {
+		const float hw = 0.5f * ws[i];
+		const float fb = cl[i].y - get_surface_offset();
+		if (!water) {
+			el[i] = er[i] = hw + mesh_extra_width;
+			continue;
+		}
+		lvl[i] = H(cl[i].x, cl[i].z, fb) + water_level; // the carved bed at the centre, plus the water depth
+		const float reach = hw + shoulder_width + 1.f;
+		for (int side = 0; side < 2; side++) {
+			const float sg = side == 0 ? 1.f : -1.f;
+			float e = reach;
+			for (float d = 0.25f; d <= reach; d += 0.25f) { // out from the centre until the bank rises above the water
+				if (H(cl[i].x + sg * nrm[i].x * d, cl[i].z + sg * nrm[i].y * d, -1e30f) >= lvl[i]) {
+					e = d;
+					break;
+				}
+			}
+			(side == 0 ? el : er)[i] = e + mesh_extra_width; // a little under the bank, so no gap shows
+		}
+	}
+	if (water) { // calm the edges a little along the path
+		auto smooth = [&](std::vector<float> &v) {
+			std::vector<float> o(v.size());
+			for (int i = 0; i < n; i++) {
+				float s = 0.f;
+				int c = 0;
+				for (int k = std::max(0, i - 2); k <= std::min(n - 1, i + 2); k++, c++) s += v[k];
+				o[i] = std::max(v[i], s / (float)c); // never narrower than measured: no gaps at the banks
+			}
+			v.swap(o);
+		};
+		smooth(el);
+		smooth(er);
+	}
+	Ref<SurfaceTool> st;
+	st.instantiate();
+	st->begin(Mesh::PRIMITIVE_TRIANGLES);
+	const float uvs = std::max(0.01f, uv_scale);
+	for (int i = 0; i < n; i++) {
+		for (int j = 0; j <= segs; j++) {
+			const float q = (float)j / (float)segs;
+			const float lat = el[i] + (-er[i] - el[i]) * q; // +left ... -right
+			const float x = cl[i].x + nrm[i].x * lat, z = cl[i].z + nrm[i].y * lat;
+			const float y = water ? lvl[i] : H(x, z, cl[i].y - get_surface_offset()) + mesh_offset;
+			st->set_uv(Vector2(q, along[i] / uvs));
+			st->set_uv2(Vector2(-lat, along[i])); // metres: across (+ right, the same way as UV.x) and along, for flow shaders
+			st->set_color(Color(1.f, 1.f, 1.f, 1.f - std::fabs(2.f * q - 1.f))); // alpha 1 at the centre, 0 at the edges
+			st->add_vertex(Vector3(x, y, z));
+		}
+	}
+	const int row = segs + 1;
+	for (int i = 0; i + 1 < n; i++) {
+		for (int j = 0; j < segs; j++) {
+			const int a = i * row + j, b = (i + 1) * row + j, c = i * row + j + 1, d = (i + 1) * row + j + 1;
+			st->add_index(a); // clockwise seen from above = front face in Godot
+			st->add_index(c);
+			st->add_index(b);
+			st->add_index(c);
+			st->add_index(d);
+			st->add_index(b);
+		}
+	}
+	st->generate_normals();
+	st->generate_tangents();
+	Ref<ArrayMesh> m = st->commit();
+	if (m.is_null() || m->get_surface_count() == 0) return;
+	if (default_material[mesh_type].is_null()) {
+		static const char *WATER_PATH = "res://addons/terrain3d_scatter/materials/river_water.tres";
+		if (water && ResourceLoader::get_singleton()->exists(WATER_PATH)) {
+			// the river shader that ships with the addon (absorption, refraction, flowing waves, foam, caustics)
+			Ref<Material> wm = ResourceLoader::get_singleton()->load(WATER_PATH);
+			if (wm.is_valid()) default_material[mesh_type] = wm;
+		}
+	}
+	if (default_material[mesh_type].is_null()) { // plain fallbacks (road; water when the addon's material is missing)
+		Ref<StandardMaterial3D> dm;
+		dm.instantiate();
+		if (water) {
+			dm->set_albedo(Color(0.16f, 0.36f, 0.45f, 0.72f));
+			dm->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+			dm->set_roughness(0.05f);
+			dm->set_metallic(0.1f);
+			dm->set_specular(0.6f);
+			dm->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
+		} else {
+			dm->set_albedo(Color(0.42f, 0.4f, 0.37f));
+			dm->set_roughness(0.95f);
+		}
+		default_material[mesh_type] = dm;
+	}
+	m->surface_set_material(0, mesh_material.is_valid() ? mesh_material : default_material[mesh_type]);
+	surface_mesh = m;
+	show_mesh();
+}
+
 // Volume settings that mean nothing for a path are hidden (and not saved).
 void ScatterPath::_validate_property(PropertyInfo &p_property) const {
 	const StringName n = p_property.name;
@@ -263,6 +458,16 @@ void ScatterPath::_validate_property(PropertyInfo &p_property) const {
 		if (height_mode != 0) p_property.usage = PROPERTY_USAGE_STORAGE;
 	}
 	if (n == StringName("surface_offset") && height_mode == 1) p_property.usage = PROPERTY_USAGE_STORAGE;
+	// E1: the mesh settings that apply to the chosen mesh type only
+	if (n == StringName("surface_mesh")) p_property.usage = PROPERTY_USAGE_STORAGE;
+	const bool none = mesh_type == 0;
+	if (none && (n == StringName("mesh_material") || n == StringName("mesh_extra_width") || n == StringName("mesh_spacing") || n == StringName("mesh_cross_segments") ||
+				n == StringName("uv_scale") || n == StringName("mesh_cast_shadows") || n == StringName("rebuild_mesh_now"))) {
+		p_property.usage = PROPERTY_USAGE_STORAGE;
+	}
+	if (n == StringName("rebuild_mesh_now") && none) p_property.usage = PROPERTY_USAGE_NONE;
+	if (n == StringName("mesh_offset") && mesh_type != 1) p_property.usage = PROPERTY_USAGE_STORAGE;
+	if (n == StringName("water_level") && mesh_type != 2) p_property.usage = PROPERTY_USAGE_STORAGE;
 }
 
 #define SP_BIND(NAME, VT) \
@@ -315,6 +520,27 @@ void ScatterPath::_bind_methods() {
 	SP_BIND_RANGE(width_random_scale, Variant::FLOAT, "0.5,500,0.5,or_greater,suffix:m")
 	SP_BIND(width_random_seed, Variant::INT)
 	SP_BIND(point_width_offsets, Variant::PACKED_FLOAT32_ARRAY)
+	ADD_GROUP("Mesh", "");
+	ClassDB::bind_method(D_METHOD("set_mesh_type", "value"), &ScatterPath::set_mesh_type);
+	ClassDB::bind_method(D_METHOD("get_mesh_type"), &ScatterPath::get_mesh_type);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "mesh_type", PROPERTY_HINT_ENUM, "None,Road surface,Water surface"), "set_mesh_type", "get_mesh_type");
+	ClassDB::bind_method(D_METHOD("set_mesh_material", "material"), &ScatterPath::set_mesh_material);
+	ClassDB::bind_method(D_METHOD("get_mesh_material"), &ScatterPath::get_mesh_material);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "mesh_material", PROPERTY_HINT_RESOURCE_TYPE, "BaseMaterial3D,ShaderMaterial"), "set_mesh_material", "get_mesh_material");
+	SP_BIND_RANGE(mesh_offset, Variant::FLOAT, "0,1,0.005,or_greater,suffix:m")
+	SP_BIND_RANGE(water_level, Variant::FLOAT, "-5,20,0.01,or_less,or_greater,suffix:m")
+	SP_BIND_RANGE(mesh_extra_width, Variant::FLOAT, "0,5,0.05,or_greater,suffix:m")
+	SP_BIND_RANGE(mesh_spacing, Variant::FLOAT, "0.25,10,0.05,or_greater,suffix:m")
+	SP_BIND_RANGE(mesh_cross_segments, Variant::INT, "1,64,1")
+	SP_BIND_RANGE(uv_scale, Variant::FLOAT, "0.05,100,0.05,or_greater,suffix:m")
+	SP_BIND(mesh_cast_shadows, Variant::BOOL)
+	ClassDB::bind_method(D_METHOD("set_btn_rebuild_mesh", "v"), &ScatterPath::set_btn_rebuild_mesh);
+	ClassDB::bind_method(D_METHOD("get_btn_rebuild_mesh"), &ScatterPath::get_btn_rebuild_mesh);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "rebuild_mesh_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_rebuild_mesh", "get_btn_rebuild_mesh");
+	ClassDB::bind_method(D_METHOD("set_surface_mesh", "mesh"), &ScatterPath::set_surface_mesh);
+	ClassDB::bind_method(D_METHOD("get_surface_mesh"), &ScatterPath::get_surface_mesh);
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "surface_mesh", PROPERTY_HINT_RESOURCE_TYPE, "ArrayMesh", PROPERTY_USAGE_STORAGE), "set_surface_mesh", "get_surface_mesh");
+	ClassDB::bind_method(D_METHOD("rebuild_surface_mesh"), &ScatterPath::rebuild_surface_mesh);
 	ClassDB::bind_method(D_METHOD("get_point_width_offset", "index"), &ScatterPath::get_point_width_offset);
 	ClassDB::bind_method(D_METHOD("set_point_width_offset", "index", "offset"), &ScatterPath::set_point_width_offset);
 	ClassDB::bind_method(D_METHOD("get_centerline", "spacing"), &ScatterPath::get_centerline, DEFVAL(1.f));

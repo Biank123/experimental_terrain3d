@@ -130,5 +130,32 @@
 		<member name="width_random_seed" type="int" setter="set_width_random_seed" getter="get_width_random_seed" default="0">
 			Change it for a different random width pattern (the path's name is mixed in, so two paths differ anyway).
 		</member>
+		<member name="mesh_type" type="int" setter="set_mesh_type" getter="get_mesh_type" default="0">
+			[b]None[/b] (0): no mesh. [b]Road surface[/b] (1): a ribbon over the flat width (plus [member mesh_extra_width]), [member mesh_offset] above the ground. [b]Water surface[/b] (2): a flat water surface [member water_level] above the river bed, out to where the banks rise above it. Built from the final, carved terrain after every scatter run (and after undo / redo), so it always fits the trench and your sculpting. Saved with the scene; a running game needs no rebuild.
+		</member>
+		<member name="mesh_material" type="Material" setter="set_mesh_material" getter="get_mesh_material">
+			Material of the surface mesh. Empty = the default: a plain grey road, or for water the addon's river shader ([code]addons/terrain3d_scatter/materials/river_water.tres[/code]: depth absorption, refraction, Fresnel reflections, waves flowing downstream, shore foam, caustics; Forward+ / Mobile). Duplicate that material to make your own water. UV: x across (0 left edge .. 1 right edge), y along the path in repeats of [member uv_scale] metres. UV2 is in metres (x across, + right like UV x; y along, downstream) for flow and foam shaders. Vertex colour alpha is 1 at the centre and 0 at the edges.
+		</member>
+		<member name="mesh_offset" type="float" setter="set_mesh_offset" getter="get_mesh_offset" default="0.04">
+			Road: how far above the ground the surface sits (against flickering with the terrain).
+		</member>
+		<member name="water_level" type="float" setter="set_water_level" getter="get_water_level" default="1.0">
+			Water: height of the surface above the river bed (the carved centre). Keep it below [member depth] so the banks hold it.
+		</member>
+		<member name="mesh_extra_width" type="float" setter="set_mesh_extra_width" getter="get_mesh_extra_width" default="0.3">
+			Road: extra width beyond the flat part on each side. Water: how far the surface reaches under the banks, so no gap shows.
+		</member>
+		<member name="mesh_spacing" type="float" setter="set_mesh_spacing" getter="get_mesh_spacing" default="1.0">
+			Metres along the path between mesh rows. Smaller = follows curves and bumps more closely, more vertices.
+		</member>
+		<member name="mesh_cross_segments" type="int" setter="set_mesh_cross_segments" getter="get_mesh_cross_segments" default="6">
+			Segments across the path. A road needs a few to follow a crowned or uneven bed; water is flat across.
+		</member>
+		<member name="uv_scale" type="float" setter="set_uv_scale" getter="get_uv_scale" default="4.0">
+			Metres along the path per texture repeat.
+		</member>
+		<member name="mesh_cast_shadows" type="bool" setter="set_mesh_cast_shadows" getter="get_mesh_cast_shadows" default="true">
+			Whether the surface casts shadows. Choosing Water surface turns it off, Road surface on.
+		</member>
 	</members>
 </class>

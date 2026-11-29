@@ -2206,6 +2206,8 @@ void TerrainScatter::flush_touched(Object *p_terrain) {
 }
 
 void TerrainScatter::finish_run() {
+	for (ScatterPath *p : find_paths()) // E1: road / water meshes follow the terrain that was just written
+		if (p->get_mesh_type() != 0 || p->get_surface_mesh().is_valid()) p->rebuild_surface_mesh();
 	last_duration_ms = (Time::get_singleton()->get_ticks_usec() - run_start_usec) / 1000.0;
 	last_instance_count = run_instances;
 	if (dirty.empty() && pending.empty()) extra_clear_ids.clear();
@@ -2585,6 +2587,8 @@ void TerrainScatter::_apply_undo_snapshot(int64_t p_id, bool p_use_after) {
 	save_record();
 	save_delta();
 	save_paint();
+	for (ScatterPath *p : find_paths()) // E1: the meshes follow the restored terrain
+		if (p->get_mesh_type() != 0 || p->get_surface_mesh().is_valid()) p->rebuild_surface_mesh();
 	request_viewport_redraw();
 	if (debug_log) UtilityFunctions::print("TerrainScatter: ", p_use_after ? "redo" : "undo", " '", it->second.title, "'.");
 }
