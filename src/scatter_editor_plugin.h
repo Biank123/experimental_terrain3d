@@ -19,6 +19,7 @@
 #include <godot_cpp/variant/rect2.hpp>
 #include <godot_cpp/variant/transform3d.hpp>
 #include <map>
+#include <vector>
 #include <godot_cpp/variant/string.hpp>
 
 using namespace godot;
@@ -68,7 +69,18 @@ private:
 	Label *hover_tip_label = nullptr;
 	uint64_t hover_since_usec = 0;
 	bool outline_collapsed = false;
-	HFlowContainer *outline_box = nullptr;
+	VBoxContainer *outline_box = nullptr; // the sections below, one per row
+	// A titled group of the outline panel: [separator] / [heading | wrapping row of controls]. Hidden when none of its
+	// controls is visible (e.g. River on a road).
+	struct OutlineSection {
+		Control *separator = nullptr;
+		Control *row = nullptr;
+		Label *heading = nullptr;
+		HFlowContainer *flow = nullptr;
+	};
+	std::vector<OutlineSection> outline_sections;
+	HFlowContainer *add_outline_section(const char *p_title, bool p_separator);
+	void refresh_outline_sections();
 	void attach_outline_panel();
 	// Hover help: tooltips don't show for controls inside the 3D view, so the panel's help line shows the hovered
 	// control's tooltip instead.

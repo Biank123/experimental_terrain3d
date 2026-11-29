@@ -8,6 +8,7 @@
 #include <godot_cpp/classes/line_edit.hpp>
 #include <cmath>
 #include <godot_cpp/classes/v_separator.hpp>
+#include <godot_cpp/classes/h_separator.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/callable_method_pointer.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
@@ -103,24 +104,33 @@ void ScatterEditorPlugin::_enter_tree() {
 
 	// B2: outline editing, only while a ScatterVolume is selected
 	outline = new ScatterOutlineEditor(this);
-	outline_box = memnew(HFlowContainer); // wraps into rows inside the floating panel
+	// Grouped rows, each with a dim heading on the left; a row's buttons wrap under its own heading
+	outline_box = memnew(VBoxContainer);
+	outline_box->add_theme_constant_override("separation", 4);
+	HFlowContainer *shape_flow = add_outline_section("Shape", false);
+	HFlowContainer *point_flow = add_outline_section("Point", true);
+	HFlowContainer *river_flow = add_outline_section("River", true);
+	HFlowContainer *status_flow = add_outline_section("", false);
+	HBoxContainer *height_box = memnew(HBoxContainer); // label + field (+ button) stay together when the row wraps
+	HBoxContainer *width_box = memnew(HBoxContainer);
+	HBoxContainer *depth_box = memnew(HBoxContainer);
 	outline_toggle = memnew(Button);
 	outline_toggle->set_text("Edit outline");
 	outline_toggle->set_toggle_mode(true);
 	outline_toggle->set_pressed_no_signal(true);
 	outline_toggle->set_tooltip_text("Edit the volume's outline in the viewport: drag points (they follow the terrain), Shift+click to add, Alt+click to delete, double-click for smooth/sharp, drag the yellow knobs of the selected point to bend the curve, drag the centre to move, drag the diamond or Ctrl+wheel to resize. Turn off to hide the editor (the thin outline stays)");
 	outline_toggle->connect("toggled", callable_mp(this, &ScatterEditorPlugin::on_outline_toggled));
-	outline_box->add_child(outline_toggle);
+	shape_flow->add_child(outline_toggle);
 	smooth_button = memnew(Button);
 	smooth_button->set_text("Smooth");
 	smooth_button->set_tooltip_text("Toggle the selected point between smooth (curved) and sharp (corner). Same as double-clicking it.");
 	smooth_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_smooth_pressed));
-	outline_box->add_child(smooth_button);
+	point_flow->add_child(smooth_button);
 	delete_point_button = memnew(Button);
 	delete_point_button->set_text("Delete point");
 	delete_point_button->set_tooltip_text("Delete the selected point (a volume keeps at least 3). Same as Alt+clicking it.");
 	delete_point_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_delete_point_pressed));
-	outline_box->add_child(delete_point_button);
+	point_flow->add_child(delete_point_button);
 	// P2: handle type of the selected path point, and Smooth all
 	handle_mode = memnew(OptionButton);
 	handle_mode->add_item("Auto", 0);
@@ -129,16 +139,16 @@ void ScatterEditorPlugin::_enter_tree() {
 	handle_mode->add_item("Sharp", 3);
 	handle_mode->set_tooltip_text("Handles of the selected path point.\nAuto: smooth, follows the neighbouring points.\nAligned: you set them; both sides stay in line, each keeps its length.\nFree: each side on its own (a bend with a corner).\nSharp: no handles.\nDragging an Auto handle makes it Aligned. Double-click a point: Sharp / Auto.");
 	handle_mode->connect("item_selected", callable_mp(this, &ScatterEditorPlugin::on_handle_mode_selected));
-	outline_box->add_child(handle_mode);
+	point_flow->add_child(handle_mode);
 	smooth_all_button = memnew(Button);
 	smooth_all_button->set_text("Smooth all");
 	smooth_all_button->set_tooltip_text("Give every point of the path Auto handles: a smooth curve through all points (undoable).");
 	smooth_all_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_smooth_all_pressed));
-	outline_box->add_child(smooth_all_button);
+	shape_flow->add_child(smooth_all_button);
 	// D3: exact height of the selected path point
 	point_height_label = memnew(Label);
 	point_height_label->set_text("Height");
-	outline_box->add_child(point_height_label);
+	height_box->add_child(point_height_label);
 	point_height = memnew(SpinBox);
 	point_height->set_min(-10000.0);
 	point_height->set_max(10000.0);
@@ -149,15 +159,15 @@ void ScatterEditorPlugin::_enter_tree() {
 	point_height->set_custom_minimum_size(Vector2(110, 0));
 	point_height->set_tooltip_text("Height of the selected path point (world Y of the path surface). Setting it switches the path's height_mode to Follow curve. In the viewport: drag the arrow knob above the point, or Alt+wheel over it (Shift: 1 m steps).");
 	point_height->connect("value_changed", callable_mp(this, &ScatterEditorPlugin::on_point_height_changed));
-	outline_box->add_child(point_height);
+	height_box->add_child(point_height);
 	ground_button = memnew(Button);
 	ground_button->set_text("To ground");
 	ground_button->set_tooltip_text("Put the selected path point on the terrain under it (switches height_mode to Follow curve).");
 	ground_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_ground_pressed));
-	outline_box->add_child(ground_button);
+	height_box->add_child(ground_button);
 	point_width_label = memnew(Label);
 	point_width_label->set_text("Width");
-	outline_box->add_child(point_width_label);
+	width_box->add_child(point_width_label);
 	point_width = memnew(SpinBox);
 	point_width->set_min(-100.0);
 	point_width->set_max(100.0);
@@ -169,11 +179,11 @@ void ScatterEditorPlugin::_enter_tree() {
 	point_width->set_custom_minimum_size(Vector2(110, 0));
 	point_width->set_tooltip_text("Width offset of the selected path point: + wider, - narrower than the path's width there. It blends smoothly to the next points. In the viewport: drag the round knob on the edge, or Ctrl+wheel over the point (Shift: 1 m steps).");
 	point_width->connect("value_changed", callable_mp(this, &ScatterEditorPlugin::on_point_width_changed));
-	outline_box->add_child(point_width);
+	width_box->add_child(point_width);
 	// P8: depth offset and pin of the selected path point
 	point_depth_label = memnew(Label);
 	point_depth_label->set_text("Depth");
-	outline_box->add_child(point_depth_label);
+	depth_box->add_child(point_depth_label);
 	point_depth = memnew(SpinBox);
 	point_depth->set_min(-50.0);
 	point_depth->set_max(50.0);
@@ -185,49 +195,52 @@ void ScatterEditorPlugin::_enter_tree() {
 	point_depth->set_custom_minimum_size(Vector2(110, 0));
 	point_depth->set_tooltip_text("Extra depth at the selected point: + a deeper pool, - a shallow riffle. Added to the path's depth and blended to the next points; the water level stays the same, so a pool is deeper water.");
 	point_depth->connect("value_changed", callable_mp(this, &ScatterEditorPlugin::on_point_depth_changed));
-	outline_box->add_child(point_depth);
+	depth_box->add_child(point_depth);
 	pin_button = memnew(Button);
 	pin_button->set_toggle_mode(true);
 	pin_button->set_text("Pin");
 	pin_button->set_tooltip_text("Pin the selected point: Shape river keeps it exactly where it is and bends the river through it (a bridge, a waterfall lip, a ford). Pinned points wear a purple ring.");
 	pin_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_pin_pressed));
-	outline_box->add_child(pin_button);
+	point_flow->add_child(pin_button);
+	point_flow->add_child(height_box);
+	point_flow->add_child(width_box);
+	point_flow->add_child(depth_box);
 	// P6: bank check for rivers
 	bank_label = memnew(Label);
 	bank_label->set_tooltip_text("Freeboard: how far the water stays below the lower bank at the selected point (the numbers at the points in the viewport). Red = it spills over, yellow = within 15 cm.\nTo contain it: widen the river there (simulated water runs lower in a wider channel), deepen it (depth), lower that stretch (point height, Follow curve), or send less water (sim_discharge). Without a simulation the water sits water_level above the bed, so lower water_level or raise depth.");
 	bank_label->set_mouse_filter(Control::MOUSE_FILTER_PASS);
-	outline_box->add_child(bank_label);
+	status_flow->add_child(bank_label);
 	widen_button = memnew(Button);
 	widen_button->set_tooltip_text("Add the suggested width to this point (its width offset), so the simulated water would sit about 15 cm under the banks. Simulate again afterwards to check.");
 	widen_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_widen_pressed));
-	outline_box->add_child(widen_button);
+	status_flow->add_child(widen_button);
 	fix_spills_button = memnew(Button);
 	fix_spills_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_fix_spills_pressed));
-	outline_box->add_child(fix_spills_button);
+	status_flow->add_child(fix_spills_button);
 	// P7: Shape river
 	shape_button = memnew(Button);
 	shape_button->set_text("Shape river");
 	shape_button->set_tooltip_text("Turn this rough line into a natural river: onto the valley floor, a channel sized for the water (sim_discharge), meanders and pools where it's flat, smooth points (pins stay). Then it simulates and widens what spills (shape_fit_iterations rounds). One undo step for the shape; settings in the Shape river group.");
 	shape_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_shape_pressed));
-	outline_box->add_child(shape_button);
+	river_flow->add_child(shape_button);
 	reverse_button = memnew(Button);
 	reverse_button->set_text("Reverse");
 	reverse_button->set_tooltip_text("Flip the path's direction (the first point is the spring: water flows from it). Widths, depths, handles and pins go with their points. Undoable.");
 	reverse_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_reverse_pressed));
-	outline_box->add_child(reverse_button);
+	shape_flow->add_child(reverse_button);
 	branch_button = memnew(Button);
 	branch_button->set_text("Add branch");
 	branch_button->set_tooltip_text("Add a branch (a tributary) to this river: a new river under it in the Scene dock, ending on it at the selected point (or the middle). A river with its branches is one network: the channels merge where they meet, one simulation, and, simulated, one water mesh with this river's look. Any river you put under another in the Scene dock becomes a branch too.");
 	branch_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_branch_pressed));
-	outline_box->add_child(branch_button);
+	river_flow->add_child(branch_button);
 	// P4: river simulation
 	simulate_button = memnew(Button);
 	simulate_button->set_text("Simulate river");
 	simulate_button->set_tooltip_text("Simulate how the water flows down this path's channel (a 2D flow simulation on the carved terrain) and build the water from it: pools, faster water on slopes, eddies, overflow. Runs in the background; press again to cancel. Sets mesh_type to Water surface.");
 	simulate_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_simulate_pressed));
-	outline_box->add_child(simulate_button);
+	river_flow->add_child(simulate_button);
 	sim_label = memnew(Label);
-	outline_box->add_child(sim_label);
+	status_flow->add_child(sim_label);
 	circle_radius = memnew(SpinBox);
 	circle_radius->set_min(0.5);
 	circle_radius->set_max(5000.0);
@@ -236,12 +249,12 @@ void ScatterEditorPlugin::_enter_tree() {
 	circle_radius->set_suffix("m");
 	circle_radius->set_value(10.0);
 	circle_radius->set_tooltip_text("Radius for Reset to circle.");
-	outline_box->add_child(circle_radius);
+	shape_flow->add_child(circle_radius);
 	circle_button = memnew(Button);
 	circle_button->set_text("Reset to circle");
 	circle_button->set_tooltip_text("Replace the outline with a smooth circle of this radius around the volume's origin, draped on the terrain (undoable).");
 	circle_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_circle_pressed));
-	outline_box->add_child(circle_button);
+	shape_flow->add_child(circle_button);
 	// the panel that holds them, floating in the 3D viewport (attached once the viewport exists, see attach_outline_panel)
 	outline_panel = memnew(PanelContainer);
 	outline_panel->set_name("ScatterOutlinePanel");
@@ -290,7 +303,16 @@ void ScatterEditorPlugin::_enter_tree() {
 	point_width_label->set_tooltip_text(point_width->get_tooltip_text());
 	point_depth_label->set_tooltip_text(point_depth->get_tooltip_text());
 	sim_label->set_tooltip_text(simulate_button->get_tooltip_text());
-	for (int i = 0; i < outline_box->get_child_count(); i++) hook_hover_help(Object::cast_to<Control>(outline_box->get_child(i)));
+	for (const OutlineSection &sec : outline_sections) { // the controls, two levels down for the label+field boxes
+		for (int i = 0; i < sec.flow->get_child_count(); i++) {
+			Control *c = Object::cast_to<Control>(sec.flow->get_child(i));
+			if (Object::cast_to<HBoxContainer>(c)) {
+				for (int j = 0; j < c->get_child_count(); j++) hook_hover_help(Object::cast_to<Control>(c->get_child(j)));
+			} else {
+				hook_hover_help(c);
+			}
+		}
+	}
 	hook_hover_help(outline_collapse);
 	outline_panel->hide();
 
@@ -345,6 +367,7 @@ void ScatterEditorPlugin::_exit_tree() {
 		outline_panel->queue_free();
 		outline_panel = nullptr;
 		outline_box = nullptr;
+		outline_sections.clear();
 	}
 	if (hover_tip) {
 		if (hover_tip->get_parent()) hover_tip->get_parent()->remove_child(hover_tip);
@@ -637,6 +660,57 @@ void ScatterEditorPlugin::on_ground_pressed() {
 }
 
 // The first 3D view's control (Node3DEditorViewport: the parent of its SubViewportContainer) hosts the panel.
+HFlowContainer *ScatterEditorPlugin::add_outline_section(const char *p_title, bool p_separator) {
+	OutlineSection sec;
+	if (p_separator) {
+		HSeparator *sep = memnew(HSeparator);
+		sep->set_modulate(Color(1, 1, 1, 0.5f));
+		outline_box->add_child(sep);
+		sec.separator = sep;
+	}
+	HBoxContainer *row = memnew(HBoxContainer);
+	row->add_theme_constant_override("separation", 6);
+	sec.heading = memnew(Label);
+	sec.heading->set_text(p_title);
+	sec.heading->set_custom_minimum_size(Vector2(44, 0)); // the same for all, so the rows line up
+	sec.heading->set_vertical_alignment(VERTICAL_ALIGNMENT_CENTER);
+	sec.heading->set_v_size_flags(Control::SIZE_SHRINK_BEGIN); // beside the first line of a wrapped row
+	sec.heading->add_theme_color_override("font_color", Color(1, 1, 1, 0.45f));
+	row->add_child(sec.heading);
+	sec.flow = memnew(HFlowContainer);
+	sec.flow->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+	row->add_child(sec.flow);
+	outline_box->add_child(row);
+	sec.row = row;
+	outline_sections.push_back(sec);
+	return sec.flow;
+}
+
+void ScatterEditorPlugin::refresh_outline_sections() {
+	const float line_h = outline_toggle ? outline_toggle->get_combined_minimum_size().y : 0.f;
+	bool first = true;
+	for (const OutlineSection &sec : outline_sections) {
+		bool any = false;
+		for (int i = 0; i < sec.flow->get_child_count(); i++) {
+			Control *c = Object::cast_to<Control>(sec.flow->get_child(i));
+			if (!c) continue;
+			if (Object::cast_to<HBoxContainer>(c)) { // a label+field box: shown while its field is
+				bool inner = false;
+				for (int j = 0; j < c->get_child_count(); j++) {
+					Control *cc = Object::cast_to<Control>(c->get_child(j));
+					inner = inner || (cc && cc->is_visible());
+				}
+				c->set_visible(inner);
+			}
+			any = any || c->is_visible();
+		}
+		sec.row->set_visible(any);
+		if (sec.separator) sec.separator->set_visible(any && !first);
+		if (sec.heading->get_custom_minimum_size().y != line_h) sec.heading->set_custom_minimum_size(Vector2(44, line_h));
+		first = first && !any;
+	}
+}
+
 void ScatterEditorPlugin::attach_outline_panel() {
 	if (!outline_panel) return;
 	EditorInterface *ei = EditorInterface::get_singleton();
@@ -830,6 +904,7 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 	if (has_height && !point_height->get_line_edit()->has_focus()) point_height->set_value_no_signal(std::round(h * 100.0) / 100.0);
 	circle_button->set_disabled(!on);
 	circle_radius->set_editable(on);
+	refresh_outline_sections();
 }
 
 void ScatterEditorPlugin::on_pause_toggled(bool p_pressed) {
