@@ -30,6 +30,9 @@ private:
 	Ref<Curve> width_curve; // along the path: width multiplier from start (left) to end (right)
 	int height_mode = 0; // 0 follow terrain smoothed, 1 follow curve (the points' own height)
 	float smoothing_length = 20.f;
+	float max_cut = 3.f; // P5: the smoothed centre stays within this of the ground below it (Follow terrain)
+	float bank_angle = 40.f; // P5: degrees; the ground beside the path is never steeper (0 = off)
+	float steep_narrowing = 0.f; // P5: narrower on steep stretches (rivers: rapids)
 	bool downhill = false; // rivers: the centre never rises along the path
 	bool carve = true;
 	PackedInt32Array center_textures, shoulder_textures;
@@ -99,6 +102,11 @@ public:
 	void set_height_mode(int v);
 	int get_height_mode() const { return height_mode; }
 	SP_PROP(float, smoothing_length)
+	SP_PROP(float, max_cut)
+	SP_PROP(float, bank_angle)
+	SP_PROP(float, steep_narrowing)
+	// P5: metres beyond the shoulder that the laid-back bank (bank_angle) may reach; 0 when bank_angle is off
+	float get_slope_reach() const;
 	SP_PROP(bool, downhill)
 	SP_PROP(bool, carve)
 	SP_PROP(PackedInt32Array, center_textures)

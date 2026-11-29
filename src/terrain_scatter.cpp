@@ -1253,8 +1253,10 @@ static bool build_path_def(const ScatterPath *p_path, const sc::TerrainView *p_t
 		}
 		for (int i = 0; i < n && !std::isfinite(last); i++) ys[i] = cl[i].y; // never sampled: keep the curve
 		if (p_path->get_height_mode() == 0) {
+			const std::vector<float> ground = ys; // P5: the unsmoothed ground, for the cut limit
 			sc::smooth_heights(ys, (int)std::lround(0.5f * p_path->get_smoothing_length())); // samples are ~1 m apart
 			if (p_path->get_downhill()) sc::make_downhill(ys);
+			sc::limit_cut(ys, ground, p_path->get_max_cut()); // on steep ground: rapids, not a trench
 		}
 	}
 	const std::vector<float> widths = p_path->widths_along(n); // width curve, per-point offsets and random variation
@@ -1269,6 +1271,10 @@ static bool build_path_def(const ScatterPath *p_path, const sc::TerrainView *p_t
 	}
 	r_def.carve = p_path->get_carve();
 	r_def.depth = p_path->get_depth();
+	if (p_path->get_bank_angle() > 0.f) { // P5: banks no steeper than this
+		r_def.bank_slope = std::tan(std::min(89.f, p_path->get_bank_angle()) * 0.017453293f);
+		r_def.slope_reach = p_path->get_slope_reach();
+	}
 	Ref<Curve> bc = p_path->get_bank_curve();
 	if (bc.is_valid() && bc->get_point_count() > 0) {
 		const float a = bc->get_min_domain(), b = bc->get_max_domain();

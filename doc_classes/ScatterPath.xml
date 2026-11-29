@@ -157,5 +157,14 @@
 		<member name="mesh_cast_shadows" type="bool" setter="set_mesh_cast_shadows" getter="get_mesh_cast_shadows" default="true">
 			Whether the surface casts shadows. Choosing Water surface turns it off, Road surface on.
 		</member>
+		<member name="max_cut" type="float" setter="set_max_cut" getter="get_max_cut" default="3.0">
+			With [member height_mode] Follow terrain smoothed: the smoothed centre height never goes more than this below the ground under it (on top of [member depth]). On steep ground the path then follows the slope (rapids) instead of cutting a trench into the hill. Set it high for no limit.
+		</member>
+		<member name="bank_angle" type="float" setter="set_bank_angle" getter="get_bank_angle" default="40.0">
+			Degrees. The ground beside the path is never steeper than this: where the height difference to your terrain is large, the shoulder widens (a cut is laid back, an embankment spreads out), still with a soft profile. About 35 to 45 degrees is what loose ground holds. 0 = off (the shoulder width alone, which can give near-vertical walls).
+		</member>
+		<member name="steep_narrowing" type="float" setter="set_steep_narrowing" getter="get_steep_narrowing" default="0.0">
+			Narrower on steep stretches: width x 1 / (1 + steep_narrowing x 2 x grade). At 1, a 25 % grade gives two thirds of the width. Choosing River sets 0.5.
+		</member>
 	</members>
 </class>

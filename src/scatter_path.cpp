@@ -11,6 +11,7 @@
 #include <godot_cpp/variant/callable_method_pointer.hpp>
 
 #include "core/outline_edit.h"
+#include "core/path_field.h"
 #include "terrain_scatter.h"
 
 using namespace godot;
@@ -36,6 +37,7 @@ void ScatterPath::set_path_mode(int v) {
 		if (depth <= 0.f) depth = 1.5f;
 		downhill = true;
 		height_mode = 0;
+		if (steep_narrowing <= 0.f) steep_narrowing = 0.5f; // P5: rapids on steep stretches
 	}
 	notify_property_list_changed();
 	notify_changed();
@@ -64,7 +66,14 @@ float ScatterPath::get_bounds_margin() const {
 	float extra = std::max(0.f, std::max(width_random_min, width_random_max));
 	float po = 0.f;
 	for (int i = 0; i < point_width_offsets.size(); i++) po = std::max(po, (float)point_width_offsets[i]);
-	return 0.5f * (width * m + po + extra) + shoulder_width + clearance + edge_noise + 0.5f * center_falloff + 1.f;
+	return 0.5f * (width * m + po + extra) + shoulder_width + clearance + edge_noise + 0.5f * center_falloff + get_slope_reach() + 1.f;
+}
+
+float ScatterPath::get_slope_reach() const {
+	if (bank_angle <= 0.f) return 0.f;
+	// enough for the deepest cut the path allows (max_cut + depth) plus a margin, at the bank angle; at most 40 m
+	const float t = std::tan(std::min(89.f, bank_angle) * 0.017453293f);
+	return std::min(40.f, (std::max(0.f, max_cut) + std::fabs(depth) + 2.f) / std::max(0.02f, t));
 }
 
 void ScatterPath::set_width_random_scale(float v) {
@@ -243,6 +252,18 @@ std::vector<float> ScatterPath::widths_along(int p_count) const {
 		}
 		if (random) w += width_random_min + (width_random_max - width_random_min) * sp_noise1(seed, d / std::max(0.5f, width_random_scale));
 		out[k] = std::max(0.1f, w);
+	}
+	if (steep_narrowing > 0.f && p_count >= 3) { // P5: narrower where the line is steep (the curve's own height: draped or set)
+		std::vector<float> xs(p_count), ys(p_count), zs(p_count);
+		for (int k = 0; k < p_count; k++) {
+			const Vector3 q = c->sample_baked(len * (float)k / (float)(p_count - 1), true);
+			xs[k] = q.x;
+			ys[k] = q.y;
+			zs[k] = q.z;
+		}
+		const int win = std::max(1, (int)std::lround(3.f * (float)(p_count - 1) / std::max(1.f, len))); // about +-3 m
+		const std::vector<float> f = sc::steep_width_factors(xs, ys, zs, steep_narrowing, win);
+		for (int k = 0; k < p_count; k++) out[k] = std::max(0.1f, out[k] * f[k]);
 	}
 	return out;
 }
@@ -583,6 +604,10 @@ void ScatterPath::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "height_mode", PROPERTY_HINT_ENUM, "Follow terrain smoothed,Follow curve"), "set_height_mode", "get_height_mode");
 	SP_BIND_RANGE(smoothing_length, Variant::FLOAT, "0,500,0.5,or_greater,suffix:m")
 	SP_BIND(downhill, Variant::BOOL)
+	ADD_GROUP("Banks", "");
+	SP_BIND_RANGE(max_cut, Variant::FLOAT, "0,50,0.1,or_greater,suffix:m")
+	SP_BIND_RANGE(bank_angle, Variant::FLOAT, "0,89,0.5,degrees")
+	SP_BIND_RANGE(steep_narrowing, Variant::FLOAT, "0,2,0.01")
 	ADD_GROUP("Paint", "");
 	SP_BIND(center_textures, Variant::PACKED_INT32_ARRAY)
 	SP_BIND(shoulder_textures, Variant::PACKED_INT32_ARRAY)

@@ -7,6 +7,9 @@
 // Cross-section, for one path, at lateral distance d from the centre:
 //   |d| <= half width        the path itself: target = centre height - depth * bank(|d| / half width)
 //   ... + shoulder           blends from the path's edge height back to your terrain (smooth)
+//   ... + slope_reach        P5: with bank_slope the shoulder widens where the height difference is large, so the
+//                            ground beside the path is never steeper than the bank angle (a cut laid back, an
+//                            embankment spread out), up to slope_reach metres further
 // Paths are applied in order; where they overlap, the later one wins (road over river = a ford).
 #pragma once
 
@@ -35,6 +38,8 @@ struct PathDef {
 	bool carve = true; // change the terrain height
 	float depth = 0.f; // m below the centre height at the middle (rivers); 0 = flat (roads)
 	std::vector<float> bank; // cross profile: depth fraction from the centre (t = 0) to the edge (t = 1); empty = bowl
+	float bank_slope = 0.f; // P5: tan(bank angle); 0 = off (the shoulder blend alone)
+	float slope_reach = 0.f; // P5: metres beyond the shoulder the laid-back bank may reach
 	// paint
 	int center_tex[4] = { -1, -1, -1, -1 }, n_center = 0;
 	int shoulder_tex[4] = { -1, -1, -1, -1 }, n_shoulder = 0;
@@ -54,8 +59,9 @@ struct PathDef {
 	float reach() const {
 		float m = 0.f;
 		for (const PathSample &p : s) m = std::max(m, p.hw + p.sh);
-		return m + std::max(0.f, clearance) + std::max(0.f, edge_noise) + 0.5f * std::max(0.f, center_falloff);
+		return m + std::max(0.f, clearance) + std::max(0.f, edge_noise) + 0.5f * std::max(0.f, center_falloff) + extra_reach();
 	}
+	float extra_reach() const { return bank_slope > 0.f ? std::max(0.f, slope_reach) : 0.f; }
 	float bank_at(float t) const {
 		t = std::min(1.f, std::max(0.f, t));
 		return bank.empty() ? 1.f - t * t : lut_sample(bank, t);
@@ -80,6 +86,38 @@ inline void smooth_heights(std::vector<float> &r_y, int p_window) {
 // D3 rivers: water never flows uphill. The centre height never rises along the path (from its first point).
 inline void make_downhill(std::vector<float> &r_y) {
 	for (size_t i = 1; i < r_y.size(); i++) r_y[i] = std::min(r_y[i], r_y[i - 1]);
+}
+
+// P5: the smoothed centre never goes more than p_max_cut below the ground it was taken from, so on steep ground the
+// path follows the slope (rapids) instead of cutting a trench into it. p_ground: the unsmoothed ground per sample (NaN =
+// unknown, left alone). The clamp is eased in over a few samples so it leaves no kink.
+inline void limit_cut(std::vector<float> &r_y, const std::vector<float> &p_ground, float p_max_cut) {
+	if (p_max_cut < 0.f || r_y.size() != p_ground.size()) return;
+	auto clamp_up = [&]() {
+		for (size_t i = 0; i < r_y.size(); i++)
+			if (std::isfinite(p_ground[i])) r_y[i] = std::max(r_y[i], p_ground[i] - p_max_cut);
+	};
+	clamp_up();
+	smooth_heights(r_y, 2);
+	clamp_up(); // smoothing may pull a sample back under the limit
+}
+
+// P5: on steep stretches a river runs narrower (rapids). Width factor per sample = 1 / (1 + p_amount x 2 x grade),
+// grade = rise over run of the centre line (from its neighbours, averaged over +-p_window samples so single bumps don't
+// pinch it), so p_amount 1 and a 25 % grade make it two thirds as wide.
+inline std::vector<float> steep_width_factors(const std::vector<float> &p_x, const std::vector<float> &p_y, const std::vector<float> &p_z, float p_amount, int p_window = 3) {
+	const int n = (int)p_x.size();
+	std::vector<float> f(n, 1.f);
+	if (p_amount <= 0.f || n < 3 || (int)p_y.size() != n || (int)p_z.size() != n) return f;
+	std::vector<float> g(n, 0.f);
+	for (int i = 0; i < n; i++) {
+		const int a = std::max(0, i - 1), b = std::min(n - 1, i + 1);
+		const float run = std::sqrt((p_x[b] - p_x[a]) * (p_x[b] - p_x[a]) + (p_z[b] - p_z[a]) * (p_z[b] - p_z[a]));
+		g[i] = run > 1e-4f ? std::fabs(p_y[b] - p_y[a]) / run : 0.f;
+	}
+	smooth_heights(g, p_window);
+	for (int i = 0; i < n; i++) f[i] = 1.f / (1.f + p_amount * 2.f * g[i]);
+	return f;
 }
 
 struct PathHit {
@@ -128,7 +166,7 @@ struct PathField {
 			const float px = a.x + vx * u, pz = a.z + vz * u;
 			const float d = std::sqrt((x - px) * (x - px) + (z - pz) * (z - pz));
 			const float hw = a.hw + (b.hw - a.hw) * u, sh = a.sh + (b.sh - a.sh) * u;
-			if (d > hw + sh + P.clearance + P.edge_noise) continue;
+			if (d > hw + sh + P.clearance + P.edge_noise + P.extra_reach()) continue;
 			PathHit *h = nullptr;
 			for (PathHit &e : r_out)
 				if (e.path == ps.first) h = &e;
@@ -154,16 +192,22 @@ struct PathField {
 		for (const PathHit &e : r_tmp) {
 			const PathDef &P = paths[e.path];
 			if (!P.carve) continue;
-			if (e.d >= e.hw + e.sh) continue;
-			float target, w;
+			if (e.d >= e.hw + e.sh + P.extra_reach()) continue;
 			if (e.d <= e.hw) {
-				target = e.y - P.depth * P.bank_at(e.hw > 1e-6f ? e.d / e.hw : 0.f);
-				w = 1.f;
-			} else {
-				target = e.y - P.depth * P.bank_at(1.f);
-				w = 1.f - smoothstep(e.hw, e.hw + e.sh, e.d);
+				const float target = e.y - P.depth * P.bank_at(e.hw > 1e-6f ? e.d / e.hw : 0.f);
+				h = target;
+				continue;
 			}
-			h += (target - h) * w;
+			const float edge = e.y - P.depth * P.bank_at(1.f); // height at the path's edge
+			float sh = e.sh;
+			if (P.bank_slope > 0.f) {
+				// P5: the shoulder's steepest point (a smoothstep: 1.5 x height / width) no steeper than the bank angle, so
+				// a deep cut is laid back and an embankment spreads its foot out, both still soft
+				sh = std::min(e.sh + P.extra_reach(), std::max(e.sh, 1.5f * std::fabs(h - edge) / P.bank_slope));
+			}
+			if (e.d >= e.hw + sh) continue;
+			const float w = 1.f - smoothstep(e.hw, e.hw + sh, e.d);
+			h += (edge - h) * w;
 		}
 		return h - p_base;
 	}

@@ -1089,6 +1089,55 @@ int main() {
 				"D3 heights: smoothing removes bumps, rivers only go downhill");
 	}
 
+	// P5: believable banks on steep ground
+	{
+		// a river drawn uphill with downhill on would sit flat and cut ever deeper; the cut limit keeps it near the ground
+		std::vector<float> ground, ys;
+		for (int i = 0; i < 60; i++) ground.push_back(0.5f * i); // 50 % grade, 30 m rise
+		ys = ground;
+		smooth_heights(ys, 10);
+		make_downhill(ys); // flat at the first sample: up to 29.5 m below the ground
+		limit_cut(ys, ground, 3.f);
+		float worst = 0.f;
+		for (size_t i = 0; i < ys.size(); i++) worst = std::max(worst, ground[i] - ys[i]);
+		CHECK(worst <= 3.f + 1e-4f, "P5 max_cut: the smoothed centre never more than max_cut below the ground");
+
+		// a straight path at height 0 through ground at 10 m: the wall beside it is laid back at the bank angle
+		auto straight = [](float y, float hw, float sh) {
+			PathDef P;
+			for (int i = 0; i <= 40; i++) {
+				PathSample q; q.x = 5.f * i; q.z = 0.f; q.y = y; q.hw = hw; q.sh = sh;
+				P.s.push_back(q);
+			}
+			P.edge_noise = 0.f; P.clearance = 0.f; P.center_falloff = 0.f;
+			return P;
+		};
+		auto steepest = [](const PathField &f, float base, float from, float to) {
+			std::vector<PathHit> tmp;
+			float m = 0.f, prev = base + f.carve(100.f, from, base, tmp);
+			for (float z = from + 0.1f; z <= to; z += 0.1f) {
+				const float h = base + f.carve(100.f, z, base, tmp);
+				m = std::max(m, std::fabs(h - prev) / 0.1f);
+				prev = h;
+			}
+			return m;
+		};
+		const float tan40 = std::tan(40.f * 0.017453293f);
+		PathField plain; plain.paths.push_back(straight(0.f, 2.f, 3.f)); plain.build();
+		PathField laid = plain; laid.paths[0].bank_slope = tan40; laid.paths[0].slope_reach = 20.f; laid.build();
+		const float s_plain = steepest(plain, 10.f, 2.f, 20.f), s_cut = steepest(laid, 10.f, 2.f, 20.f), s_fill = steepest(laid, -10.f, 2.f, 20.f);
+		std::vector<PathHit> tmp;
+		const float flat_ok = std::fabs(laid.carve(100.f, 1.f, 10.f, tmp) - (-10.f)); // the path itself is unchanged
+		printf("      banks: steepest wall %.2f without, %.2f with bank_angle 40 (tan 0.84); embankment %.2f\n", s_plain, s_cut, s_fill);
+		CHECK(s_plain > 2.f && s_cut <= tan40 * 1.05f && s_fill <= tan40 * 1.05f && flat_ok < 1e-4f,
+				"P5 bank_angle: cuts and embankments beside the path no steeper than the bank angle, the path itself unchanged");
+
+		std::vector<float> xs, yf, ys2, zs;
+		for (int i = 0; i < 20; i++) { xs.push_back((float)i); zs.push_back(0.f); yf.push_back(0.f); ys2.push_back(0.25f * i); }
+		const std::vector<float> f_flat = steep_width_factors(xs, yf, zs, 1.f), f_steep = steep_width_factors(xs, ys2, zs, 1.f);
+		CHECK(std::fabs(f_flat[10] - 1.f) < 1e-5f && std::fabs(f_steep[10] - 2.f / 3.f) < 1e-3f, "P5 steep_narrowing: flat keeps the width, a 25 % grade at amount 1 is two thirds");
+	}
+
 	// D2: paint on autoshaded ground
 	{
 		PaintStore ps;
