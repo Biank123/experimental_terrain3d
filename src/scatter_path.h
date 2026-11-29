@@ -18,6 +18,7 @@ using namespace godot;
 
 namespace sc {
 struct RiverSim;
+struct StepMark;
 }
 
 // D3: a road or river. An open centre line, edited in the viewport like a ScatterVolume (same editor, same draping);
@@ -41,6 +42,17 @@ private:
 	float bank_angle = 40.f; // P5: degrees; the ground beside the path is never steeper (0 = off)
 	float steep_narrowing = 0.f; // P5: narrower on steep stretches (rivers: rapids)
 	bool downhill = false; // rivers: the centre never rises along the path
+	// Stepped bed (rivers): reaches almost flat, the drop gathered into falls with plunge pools (pool and drop)
+	bool bed_steps = false;
+	float step_reach_slope = 1.f; // %: the steepest a reach runs between falls
+	float step_max_height = 1.5f; // m: the tallest automatic fall
+	float step_min_height = 0.3f; // m: smaller drops stay in the reach (a riffle)
+	float step_spacing = 0.f; // m between falls at the least; 0 = 3 x the width
+	float step_pool_depth = 0.5f; // plunge pool below a fall: this x the fall's height deeper
+	// the carve's last stepped bed (main thread, from build_path_def): pools per 1 m sample, and the falls for the viewport
+	mutable std::vector<float> step_pools;
+	mutable PackedVector3Array step_fall_marks; // world position of each fall's lip
+	mutable PackedFloat32Array step_fall_heights;
 	bool carve = true;
 	PackedInt32Array center_textures, shoulder_textures;
 	float paint_strength = 1.f;
@@ -57,7 +69,9 @@ private:
 	PackedFloat32Array point_width_offsets; // one per curve point; missing = 0
 	PackedInt32Array point_handle_modes; // P2: one per curve point (HandleMode); missing = from the point's tangents
 	PackedFloat32Array point_depth_offsets; // P8: one per curve point, m deeper (+) or shallower (-); missing = 0
-	PackedInt32Array point_pins; // P8: one per curve point, 1 = pinned (Shape river keeps it where it is); missing = 0
+	PackedInt32Array point_steps; // one per curve point (StepMode); missing = Auto
+	// a Fall point's own fall: height, plunge pool depth and length (m), one per curve point; < 0 or missing = automatic
+	PackedFloat32Array point_fall_heights, point_pool_depths, point_pool_lengths;
 	float width_random_min = 0.f;
 	float width_random_max = 0.f;
 	float width_random_scale = 20.f; // metres along the path between random changes
@@ -96,6 +110,7 @@ private:
 	float sim_resolution = 0.f; // m per cell; 0 = the terrain's vertex spacing
 	float sim_corridor = 6.f; // m simulated beyond the banks
 	float sim_max_time = 900.f; // simulated seconds at most
+	float sim_roughness = 0.05f; // Manning's n of the bed: rougher = deeper, slower, calmer water
 	float sim_fall_thickness = 0.25f; // m of extra shown water where the bed falls at 45 deg or more (mesh only, not the sim)
 	bool sim_resimulate_on_change = false;
 	bool sim_active = false; // the mesh comes from a simulation
@@ -106,20 +121,6 @@ private:
 	bool sim_in_master = false; // a branch whose simulated water is part of its main river's mesh
 	String sim_message;
 	PackedFloat32Array sim_levels; // the simulated water level along the centre line (1 m samples, when it ran)
-	// P7 Shape river
-	float shape_follow_valley = 0.f; // 0 = follow my line; above 0 the course may move toward the valley floor
-	bool shape_pin_edited_points = true; // points you add or move are pinned (Shape river keeps them)
-	float shape_search_width = 0.f; // m; 0 = 3 x the channel width
-	float shape_meander = 0.5f;
-	float shape_freeboard = 0.3f;
-	int shape_fit_iterations = 3;
-	int shape_seed = 0;
-	float shape_max_slope = 0.f; // %: gentle rivers (0 = off, the default): least-resistance course, reaches at most this steep, falls between
-	float shape_max_fall = 2.f; // m: the tallest fall
-	int shape_fit_left = 0; // fit rounds still to do (simulate, widen what spills)
-	bool shape_waiting_carve = false; // the widened channel is being carved: simulate when the terrain is updated
-	String shape_message;
-	void shape_after_simulation();
 	// P6: bank check, along the centre line every metre: is the water below both banks?
 	struct BankSample {
 		float x = 0.f, z = 0.f, nx = 0.f, nz = 0.f; // position and unit normal to the left
@@ -194,6 +195,13 @@ public:
 	// P5: metres beyond the shoulder that the laid-back bank (bank_angle) may reach; 0 when bank_angle is off
 	float get_slope_reach() const;
 	SP_PROP(bool, downhill)
+	void set_bed_steps(bool v) { bed_steps = v; notify_property_list_changed(); notify_changed(); update_gizmos(); }
+	bool get_bed_steps() const { return bed_steps; }
+	SP_PROP(float, step_reach_slope)
+	SP_PROP(float, step_max_height)
+	SP_PROP(float, step_min_height)
+	SP_PROP(float, step_spacing)
+	SP_PROP(float, step_pool_depth)
 	SP_PROP(bool, carve)
 	SP_PROP(PackedInt32Array, center_textures)
 	SP_PROP(PackedInt32Array, shoulder_textures)
@@ -295,6 +303,7 @@ public:
 	SP_SIM_PROP(float, sim_corridor)
 	SP_SIM_PROP(float, sim_max_time)
 	SP_SIM_PROP(float, sim_fall_thickness)
+	SP_SIM_PROP(float, sim_roughness)
 	SP_SIM_PROP(bool, sim_resimulate_on_change)
 	SP_SIM_PROP(bool, sim_active)
 	SP_SIM_PROP(String, sim_signature)
@@ -310,29 +319,7 @@ public:
 	PackedStringArray _get_configuration_warnings() const override;
 	~ScatterPath();
 
-	// P7: replaces the points with a natural course (valley floor, channel sized from the discharge, meanders, pools),
-	// one undo step; then, with shape_fit_iterations > 0, simulates and widens what spills, a few rounds. False (with a
-	// warning) when it can't.
-	bool shape_river();
-	void cancel_shaping();
-	bool is_shaping() const { return shape_fit_left > 0 || shape_waiting_carve; }
-	// Widens every point that spills in the bank check (simulated water), one undo step. Returns how many.
-	int widen_spilling_points(const String &p_action);
-#define SP_SHAPE_PROP(T, N) \
-	void set_##N(T v) { N = v; } \
-	T get_##N() const { return N; }
-	SP_SHAPE_PROP(float, shape_follow_valley)
-	SP_SHAPE_PROP(float, shape_search_width)
-	SP_SHAPE_PROP(float, shape_meander)
-	SP_SHAPE_PROP(float, shape_freeboard)
-	SP_SHAPE_PROP(int, shape_fit_iterations)
-	SP_SHAPE_PROP(int, shape_seed)
-	SP_SHAPE_PROP(bool, shape_pin_edited_points)
-	SP_SHAPE_PROP(float, shape_max_slope)
-	SP_SHAPE_PROP(float, shape_max_fall)
-#undef SP_SHAPE_PROP
-	Callable get_btn_shape() const { return Callable(const_cast<ScatterPath *>(this), "shape_river"); }
-	// P6: flips the path (spring <-> mouth) with its widths, depths, handle types and pins; one undo step.
+	// P6: flips the path (spring <-> mouth) with its widths, depths, handle types and step settings; one undo step.
 	void reverse_path();
 
 	// River networks: a ScatterPath under another river (in the Scene dock) is a branch of it. A network is simulated as
@@ -378,16 +365,56 @@ public:
 	static void auto_tangent(const PackedVector3Array &p_pos, int p_index, bool p_flat, Vector3 &r_in, Vector3 &r_out);
 	bool flat_tangents() const { return height_mode == 0; }
 
-	// P8 per-point depth offset and pin (curve data entries 6 and 7)
+	// Curve data (get_curve_data): 0-2 positions and handles, 3 width offsets, 4 handle modes, 5 depth offsets, 6 step
+	// modes, 7 fall heights, 8 pool depths, 9 pool lengths (one per point each).
+	// P8 per-point depth offset
 	float get_point_depth_offset(int p_index) const;
 	void set_point_depth_offset(int p_index, float p_offset);
 	void set_point_depth_offsets(const PackedFloat32Array &v);
 	PackedFloat32Array get_point_depth_offsets() const { return point_depth_offsets; }
-	bool is_point_pinned(int p_index) const;
-	void set_point_pins(const PackedInt32Array &v);
-	PackedInt32Array get_point_pins() const { return point_pins; }
 	// The points' depth offsets blended along the line (same samples as get_centerline with p_count points).
 	std::vector<float> depth_offsets_along(int p_count) const;
+	// What the water adds back over the carved bed: the depth offsets plus the stepped bed's plunge pools (a pool is
+	// deeper water, not lower water). Same samples as get_centerline with p_count points.
+	std::vector<float> bed_offsets_along(int p_count) const;
+	// Stepped bed: what happens at a point.
+	enum StepMode {
+		STEP_MODE_AUTO = 0, // falls where the drop needs them
+		STEP_MODE_FALL = 1, // a fall at this point, of its own height (point_fall_heights), with its own plunge pool
+		STEP_MODE_NONE = 2, // no fall near this point (half way to its neighbours): a rapid that follows the slope
+	};
+	int get_point_step(int p_index) const;
+	void set_point_step(int p_index, int p_mode);
+	void set_point_steps(const PackedInt32Array &v);
+	PackedInt32Array get_point_steps() const { return point_steps; }
+	// A Fall point's own settings (STEP_VALUE_*): the stored value (< 0 = automatic), or what is used (automatic resolved).
+	enum StepValue {
+		STEP_VALUE_HEIGHT = 0, // m: the fall's height (automatic: step_max_height)
+		STEP_VALUE_POOL_DEPTH = 1, // m: its plunge pool's extra depth (automatic: step_pool_depth x the height)
+		STEP_VALUE_POOL_LENGTH = 2, // m: how far the pool reaches downstream (automatic: 0.75 x the width there, at least 2)
+	};
+	PackedFloat32Array &step_values(int p_which);
+	std::vector<int> point_samples(int p_count) const;
+	float get_point_step_value(int p_index, int p_which) const;
+	void set_point_step_value(int p_index, int p_which, float p_value);
+	float get_point_step_value_used(int p_index, int p_which) const;
+	void set_point_fall_heights(const PackedFloat32Array &v);
+	PackedFloat32Array get_point_fall_heights() const { return point_fall_heights; }
+	void set_point_pool_depths(const PackedFloat32Array &v);
+	PackedFloat32Array get_point_pool_depths() const { return point_pool_depths; }
+	void set_point_pool_lengths(const PackedFloat32Array &v);
+	PackedFloat32Array get_point_pool_lengths() const { return point_pool_lengths; }
+	// Per centre-line sample (p_count, as get_centerline): sc::StepFlag from the points' step modes (No fall).
+	std::vector<uint8_t> step_flags_along(int p_count) const;
+	// The Fall points as the core's marked falls (sample index, height, pool), on the same samples.
+	std::vector<sc::StepMark> step_marks_along(int p_count) const;
+	// The stepped bed's settings in the core's terms (p_mean_width: the mean channel width, for the spacing).
+	bool uses_bed_steps() const { return path_mode == 1 && bed_steps; }
+	void step_params(float p_mean_width, float &r_slope, float &r_max, float &r_min, float &r_spacing, float &r_pool, float &r_pool_len) const;
+	// Called by the carve (build_path_def, main thread) with what it made: pools per centre-line sample, the falls.
+	void store_step_result(const std::vector<float> &p_pools, const PackedVector3Array &p_marks, const PackedFloat32Array &p_heights) const;
+	PackedVector3Array get_step_fall_marks() const { return step_fall_marks; }
+	PackedFloat32Array get_step_fall_heights() const { return step_fall_heights; }
 	// A per-point value at p_count evenly spaced samples, eased between the points (as the width offsets are).
 	std::vector<float> blend_point_values(const PackedFloat32Array &p_values, int p_count) const;
 	void set_bank_curve(const Ref<Curve> &v) { set_curve_slot(bank_curve, v); }

@@ -4,7 +4,6 @@
 #include "../src/core/outline_edit.h"
 #include "../src/core/layer_order.h"
 #include "../src/core/river_sim.h"
-#include "../src/core/river_shape.h"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -1264,88 +1263,165 @@ int main() {
 				"P4 sim: the corridor is the cells within reach of the centre line");
 	}
 
-	// P7: Shape river
+	// River sim physics: Manning's normal flow at any cell size; a stepped bed runs steady and continuous
 	{
-		// a valley running along X whose floor is at z = 30 + 10 sin(x / 40) (it wanders), falling 1 % to the east;
-		// the rough line is straight along z = 20, 10 m off the floor in places
-		auto floor_z = [](float x) { return 30.f + 10.f * std::sin(x / 40.f); };
-		GroundFn ground = [&](float x, float z) { const float dz = z - floor_z(x); return 100.f - 0.01f * x + 0.02f * dz * dz; };
-		std::vector<float> gx, gz;
-		for (int i = 0; i <= 30; i++) { gx.push_back(i * 10.f); gz.push_back(20.f); }
-		ShapeParams sp; sp.discharge = 3.f; sp.meander = 0.f; sp.follow_valley = 0.9f; sp.search = 25.f;
-		ShapeResult r = shape_river(gx, gz, {}, {}, ground, sp);
-		float worst = 0.f, worst_line = 0.f;
-		for (size_t i = 0; i < r.x.size(); i++) {
-			if (r.x[i] < 20.f || r.x[i] > 280.f) continue; // the ends stay on the line
-			worst = std::max(worst, std::fabs(r.z[i] - floor_z(r.x[i])));
-			worst_line = std::max(worst_line, std::fabs(20.f - floor_z(r.x[i])));
-		}
-		printf("      shape: width %.1f m, water depth %.2f m, %zu points, off the valley floor at most %.1f m (the rough line: %.1f m)\n", r.width, r.water_depth, r.points.size(), worst, worst_line);
-		CHECK(r.ok && std::fabs(r.width - 4.8f * std::sqrt(3.f)) < 0.01f && r.water_depth > 0.2f && r.water_depth < 3.f, "P7 size: Lacey width and a Manning depth for 3 m3/s");
-		CHECK(worst < 3.5f && worst < 0.4f * worst_line, "P7 route: the course moves onto the valley floor");
-		CHECK(std::fabs(r.x.front() - 0.f) < 1e-3f && std::fabs(r.z.front() - 20.f) < 1e-3f && std::fabs(r.x.back() - 300.f) < 1e-3f, "P7 route: spring and mouth stay where they were");
-
-		// a pin halfway stays exactly there
-		ShapeResult rp = shape_river(gx, gz, { 150.f }, { 20.f }, ground, sp);
-		bool pin_ok = false;
-		for (size_t k = 0; k < rp.points.size(); k++)
-			if (rp.pinned[k] && std::fabs(rp.x[rp.points[k]] - 150.f) < 1e-3f && std::fabs(rp.z[rp.points[k]] - 20.f) < 1e-3f) pin_ok = true;
-		CHECK(pin_ok, "P7 pins: a pinned position is a point, exactly where it was");
-
-		// flat, wide valley: meanders swing within the low ground and add pools; steep: no swing
-		GroundFn flat = [](float x, float z) { const float dz = z - 50.f; return 50.f - 0.002f * x + (std::fabs(dz) > 30.f ? 0.5f * (std::fabs(dz) - 30.f) : 0.f); };
-		std::vector<float> fx, fz;
-		for (int i = 0; i <= 40; i++) { fx.push_back(i * 10.f); fz.push_back(50.f); }
-		ShapeParams mp; mp.discharge = 2.f; mp.meander = 1.f; mp.follow_valley = 0.f;
-		ShapeResult rm = shape_river(fx, fz, {}, {}, flat, mp);
-		float swing = 0.f, maxdd = -1e9f, mindd = 1e9f;
-		for (size_t i = 0; i < rm.x.size(); i++) { swing = std::max(swing, std::fabs(rm.z[i] - 50.f)); maxdd = std::max(maxdd, rm.dd[i]); mindd = std::min(mindd, rm.dd[i]); }
-		GroundFn steep = [](float x, float z) { const float dz = z - 50.f; return 50.f - 0.08f * x + 0.01f * dz * dz; };
-		ShapeResult rs = shape_river(fx, fz, {}, {}, steep, mp);
-		float sswing = 0.f;
-		for (size_t i = 0; i < rs.x.size(); i++) sswing = std::max(sswing, std::fabs(rs.z[i] - 50.f));
-		printf("      meander: flat valley swings %.1f m (pools %.2f / riffles %.2f m), 8 %% slope swings %.1f m; steep water depth %.2f vs flat %.2f m\n", swing, maxdd, mindd, sswing, rs.water_depth, rm.water_depth);
-		CHECK(swing > 0.5f * rm.width && swing < 30.f && maxdd > 0.f && mindd < 0.f, "P7 meander: bends on flat ground stay in the valley, pools and riffles");
-		CHECK(sswing < 1.f && rs.water_depth < rm.water_depth, "P7 meander: none on steep ground, where the water is shallower");
-		// a course over a 6 m hump needs a gorge about that deep to keep going down
-		GroundFn hump = [](float x, float z) { (void)z; return 20.f - 0.01f * x + 6.f * std::exp(-((x - 200.f) * (x - 200.f)) / 400.f); };
-		ShapeParams hp; hp.meander = 0.f; hp.follow_valley = 0.f;
-		ShapeResult rh = shape_river(fx, fz, {}, {}, hump, hp);
-		printf("      gorge: a 6 m hump needs a %.1f m cut\n", rh.cut_needed);
-		CHECK(rh.cut_needed > 4.f && rh.cut_needed < 8.f, "P7 rises: the cut a downhill bed needs through a hump is reported");
-		// gentle rivers: a line straight down a 12 % hillside with max_slope 3 %: the course swings along the slope, and the
-		// bed is reaches of at most 3 % with falls of at most about 2 m between them, never above the ground
-		{
-			GroundFn hill = [](float x, float z) { (void)z; return 100.f - 0.12f * x; };
-			std::vector<float> hx, hz;
-			for (int i = 0; i <= 20; i++) { hx.push_back(i * 10.f); hz.push_back(100.f); }
-			ShapeParams gp; gp.meander = 0.f; gp.follow_valley = 0.f; gp.search = 60.f; gp.max_slope = 0.03f; gp.max_fall = 2.f;
-			ShapeResult rg = shape_river(hx, hz, {}, {}, hill, gp);
-			float len = 0.f, fall_max = 0.f, reach_max = 0.f, above = 0.f;
-			for (size_t i = 1; i < rg.x.size(); i++) len += std::sqrt((rg.x[i] - rg.x[i - 1]) * (rg.x[i] - rg.x[i - 1]) + (rg.z[i] - rg.z[i - 1]) * (rg.z[i] - rg.z[i - 1]));
-			for (size_t i = 0; i < rg.bed.size(); i++) above = std::max(above, rg.bed[i] - hill(rg.x[i], rg.z[i]));
-			for (size_t i = 0; i + 1 < rg.bed.size(); i++) {
-				const float drop = rg.bed[i] - rg.bed[i + 1];
-				bool fall = false;
-				for (size_t k = 0; k < rg.points.size(); k++) fall = fall || (rg.sharp[k] && rg.points[k] == (int)i);
-				if (fall) fall_max = std::max(fall_max, drop); else reach_max = std::max(reach_max, drop / rg.spacing);
+		// a straight channel, W wide, slope S, Q in; returns the mean depth and speed in its middle
+		float rough = 0.035f;
+		auto channel = [&rough](float p_cell, float p_slope, float p_q, const std::vector<float> *p_profile, float &r_d, float &r_u, float &r_min, bool &r_steady, float &r_spill) {
+			const float L = 80.f, W = 6.f;
+			const int nx = (int)std::lround(L / p_cell), nz = (int)std::lround((W + 4.f) / p_cell);
+			RiverSim s;
+			s.cell = p_cell;
+			s.resize(nx, nz);
+			for (int z = 0; z < nz; z++)
+				for (int x = 0; x < nx; x++) {
+					const int i = s.idx(x, z);
+					const float zc = (z + 0.5f) * p_cell - 0.5f * (W + 4.f);
+					const bool ch = std::fabs(zc) <= 0.5f * W;
+					const float xm = x * p_cell;
+					float bed = 20.f - p_slope * xm;
+					if (p_profile) bed = (*p_profile)[std::min((int)p_profile->size() - 1, (int)std::lround(xm))];
+					s.b[i] = bed + (ch ? 0.f : 3.f);
+					s.kind[i] = RiverSim::WATER;
+					if (ch && xm < 1.5f) s.kind[i] = RiverSim::SOURCE;
+					if (ch && xm > L - 1.5f) {
+						s.kind[i] = RiverSim::OUTLET;
+						s.outlet_level[i] = s.b[i];
+					}
+				}
+			s.inflow = p_q;
+			s.manning = rough;
+			s.finish_setup();
+			while (s.time < 1500.0 && !s.steady()) s.step(s.stable_dt());
+			double sd = 0.0, su = 0.0;
+			int c = 0;
+			r_min = 1e9f;
+			for (int x = (int)(20.f / p_cell); x < (int)(60.f / p_cell); x++) {
+				const int i = s.idx(x, nz / 2);
+				sd += s.d[i];
+				su += s.u[i];
+				r_min = std::min(r_min, s.d[i]);
+				c++;
 			}
-			const float grade_course = (hill(rg.x.front(), rg.z.front()) - hill(rg.x.back(), rg.z.back())) / std::max(1.f, len);
-			printf("      gentle: ground grade along my line %.1f %%, along the course %.1f %% (%.0f m instead of 200 m); bed reaches <= %.1f %%, %d falls, tallest %.2f m\n",
-					100.f * rg.steepest_before, 100.f * grade_course, len, 100.f * reach_max, rg.falls, fall_max);
-			CHECK(len > 230.f && grade_course < 0.10f, "gentle rivers: the course takes a longer, gentler way down the slope");
-			CHECK(reach_max <= 0.03f + 1e-3f && fall_max <= 2.6f && above <= 1e-3f && rg.falls > 0, "gentle rivers: pool and drop (reaches at most max_slope, falls at most about max_fall, the bed never above the ground)");
-			std::vector<float> bed;
-			std::vector<int> fl;
-			shape_detail::stepped_profile({ 10.f, 9.f, 8.f, 7.f, 6.f, 5.f }, 1.f, 0.1f, 1.f, bed, fl);
-			CHECK(fl.size() == 2 && std::fabs(bed.back() - 5.f) < 1e-5f && bed[0] <= 10.f, "pool and drop: a 1 m-per-metre ground becomes reaches with falls");
+			r_d = (float)(sd / c);
+			r_u = (float)(su / c);
+			r_steady = s.steady();
+			r_spill = s.spill_share();
+		};
+		const float S = 0.01f, Q = 1.5f, n = 0.035f;
+		const float d_manning = std::pow(Q / 6.f * n / std::sqrt(S), 0.6f);
+		float d1, u1, m1, d2, u2, m2, sp1, sp2;
+		bool st1, st2;
+		channel(1.f, S, Q, nullptr, d1, u1, m1, st1, sp1);
+		channel(0.5f, S, Q, nullptr, d2, u2, m2, st2, sp2);
+		printf("      sim physics: 1 %% slope, Manning depth %.3f m; simulated %.3f m (1 m cells) and %.3f m (0.5 m cells), %.2f / %.2f m/s\n", d_manning, d1, d2, u1, u2);
+		CHECK(st1 && st2 && std::fabs(d1 - d_manning) < 0.15f * d_manning && std::fabs(d2 - d_manning) < 0.15f * d_manning,
+				"river sim: steady water is Manning's normal depth, whatever the cell size");
+		// a 15 % ramp: the Froude limit keeps the sheet at least critical depth, not mm thin
+		float dr, ur, mr, spr;
+		bool str;
+		channel(1.f, 0.15f, Q, nullptr, dr, ur, mr, str, spr);
+		const float hc = std::cbrt((Q / 6.f) * (Q / 6.f) / 9.81f);
+		printf("      sim physics: 15 %% ramp: depth %.3f m (critical %.3f), %.2f m/s, steady %d\n", dr, hc, ur, (int)str);
+		CHECK(str && dr > 0.8f * hc && mr > 0.05f, "river sim: on a steep ramp the water is a sheet of about critical depth, not a film");
+		// the same 15 % drop as a stepped bed (1 % reaches, falls): steady, wet everywhere, nothing spills
+		std::vector<float> prof(81);
+		for (int i = 0; i <= 80; i++) prof[i] = 20.f - 0.15f * i;
+		StepBedParams bp;
+		bp.reach_slope = 0.01f;
+		bp.max_step = 1.5f;
+		bp.spacing = 18.f;
+		const std::vector<StepFall> sf = step_bed(prof, 1.f, bp, {}, {}, nullptr);
+		float ds_, us_, ms_, sps;
+		bool sts;
+		channel(1.f, 0.f, Q, &prof, ds_, us_, ms_, sts, sps);
+		printf("      sim physics: stepped 15 %% (%zu falls): mean depth %.3f m, shallowest %.3f m, %.2f m/s, steady %d, spill %.1f %%\n", sf.size(), ds_, ms_, us_, (int)sts, 100.f * sps);
+		CHECK(sts && ms_ > 0.05f && sps < 0.01f && ds_ > dr, "river sim: a stepped bed runs steady and continuous, with deeper, calmer water than the ramp");
+		// sim_roughness: a rougher bed (0.05, a cobbled mountain stream) carries the same water deeper and slower
+		rough = 0.05f;
+		float dn, un, mn, spn;
+		bool stn;
+		channel(1.f, S, Q, nullptr, dn, un, mn, stn, spn);
+		const float d_rough = std::pow(Q / 6.f * 0.05f / std::sqrt(S), 0.6f);
+		printf("      sim physics: roughness 0.05: Manning depth %.3f m, simulated %.3f m, %.2f m/s (0.035: %.3f m, %.2f m/s)\n", d_rough, dn, un, d1, u1);
+		CHECK(stn && std::fabs(dn - d_rough) < 0.15f * d_rough && dn > d1 && un < u1, "river sim: a rougher bed (sim_roughness) runs deeper and slower, as Manning says");
+	}
+
+	// Stepped bed (pool and drop)
+	{
+		std::vector<float> y(201);
+		for (int i = 0; i <= 200; i++) y[i] = 100.f - 0.1f * i; // 10 % for 200 m
+		const std::vector<float> ref = y;
+		StepBedParams p;
+		p.reach_slope = 0.01f;
+		p.max_step = 1.5f;
+		p.min_step = 0.3f;
+		p.spacing = 15.f;
+		std::vector<float> pool;
+		const std::vector<StepFall> f = step_bed(y, 1.f, p, {}, {}, &pool);
+		float reach = 0.f, tallest = 0.f, above = -1e9f, pmax = 0.f;
+		for (int i = 0; i + 1 <= 200; i++) {
+			bool fall = false;
+			for (const StepFall &s : f) fall = fall || s.i == i;
+			const float drop = y[i] - y[i + 1];
+			if (fall) tallest = std::max(tallest, drop); else reach = std::max(reach, drop);
+			above = std::max(above, y[i] - ref[i]);
 		}
-		// with follow_valley 0 the course stays on my line
-		ShapeParams kp; kp.meander = 0.f; kp.follow_valley = 0.f;
-		ShapeResult rk = shape_river(gx, gz, {}, {}, ground, kp);
-		float off = 0.f;
-		for (size_t i = 0; i < rk.x.size(); i++) off = std::max(off, std::fabs(rk.z[i] - 20.f));
-		CHECK(off < 1e-3f, "P7 follow_valley 0: the course is exactly my line");
+		for (float v : pool) pmax = std::max(pmax, v);
+		printf("      stepped bed: 10 %% over 200 m -> %zu falls, tallest %.2f m, reaches <= %.2f %%, pools up to %.2f m\n", f.size(), tallest, 100.f * reach, pmax);
+		CHECK(f.size() >= 10 && tallest <= 1.5f + 0.02f && reach <= 0.01f + 1e-4f && above <= 1e-4f && std::fabs(y[200] - ref[200]) < 1e-4f,
+				"stepped bed: reaches at most reach_slope, falls at most max_step, never above the profile, same mouth");
+		CHECK(pmax > 0.5f && pmax <= 0.76f, "stepped bed: a plunge pool below each fall (half its height)");
+		std::vector<float> g(201);
+		for (int i = 0; i <= 200; i++) g[i] = 100.f - 0.005f * i; // 0.5 %: a lowland river
+		const std::vector<float> g0 = g;
+		const std::vector<StepFall> fg = step_bed(g, 1.f, p, {}, {}, nullptr);
+		CHECK(fg.empty() && g == g0, "stepped bed: a gentle river (under reach_slope) is left as it is");
+		// medium slope: smaller steps about spacing apart (step-pool), not one tall fall every 100+ m
+		std::vector<float> m(201);
+		for (int i = 0; i <= 200; i++) m[i] = 100.f - 0.03f * i;
+		const std::vector<StepFall> fm = step_bed(m, 1.f, p, {}, {}, nullptr);
+		float hmax = 0.f;
+		for (const StepFall &s : fm) hmax = std::max(hmax, s.height);
+		printf("      stepped bed: 3 %% -> %zu steps up to %.2f m\n", fm.size(), hmax);
+		CHECK(fm.size() >= 8 && hmax < 0.6f, "stepped bed: a 3 % stream gets small steps about spacing apart");
+		// a Fall point: exactly its own height and pool, and only the short stretch below it changes
+		auto marked = [&](float p_h, float p_pool, float p_len, std::vector<float> &r_y, std::vector<float> &r_pool, StepFall &r_fall) {
+			r_y = ref;
+			StepMark mk;
+			mk.i = 100;
+			mk.height = p_h;
+			mk.pool_depth = p_pool;
+			mk.pool_length = p_len;
+			const std::vector<StepFall> ff = step_bed(r_y, 1.f, p, {}, { mk }, &r_pool);
+			r_fall = StepFall();
+			for (const StepFall &s : ff)
+				if (s.i == 100) r_fall = s;
+		};
+		std::vector<float> ys, ps, yt, pt;
+		StepFall small, tall;
+		marked(0.8f, 0.3f, 3.f, ys, ps, small);
+		marked(6.f, -1.f, -1.f, yt, pt, tall);
+		int changed_below = 0, last_changed = 0; // samples below the fall whose bed differs from the all-Auto bed
+		for (int i = 101; i <= 200; i++)
+			if (std::fabs(ys[i] - y[i]) > 1e-4f) {
+				changed_below++;
+				last_changed = i;
+			}
+		const float pool_small = ps[101];
+		printf("      stepped bed: Fall 0.8 m -> %.2f m (pool %.2f m, %d samples below changed, to %d); Fall 6 m -> %.2f m (pool %.2f m)\n", small.height,
+				pool_small, changed_below, last_changed, tall.height, tall.pool);
+		CHECK(small.marked && std::fabs(small.height - 0.8f) < 0.03f && std::fabs(small.pool - 0.3f) < 1e-4f && pool_small > 0.29f,
+				"stepped bed: a Fall point is its own height with its own pool");
+		CHECK(changed_below > 0 && last_changed <= 100 + 15, "stepped bed: a small Fall changes only the short stretch below it (on 10 %: about 9 m)");
+		CHECK(std::fabs(tall.height - 6.f) < 0.03f && std::fabs(tall.pool - 3.f) < 0.05f, "stepped bed: a tall Fall too (pool from pool_depth)");
+		std::vector<uint8_t> nf(201, STEP_AUTO);
+		for (int i = 50; i <= 150; i++) nf[i] = STEP_NONE;
+		std::vector<float> yn = ref;
+		const std::vector<StepFall> fn = step_bed(yn, 1.f, p, nf, {}, nullptr);
+		bool none_in = true;
+		for (const StepFall &s : fn) none_in = none_in && (s.i < 50 || s.i > 150);
+		CHECK(none_in, "stepped bed: No fall keeps falls out (a rapid)");
 	}
 
 	// D2: paint on autoshaded ground

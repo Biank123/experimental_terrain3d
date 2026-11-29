@@ -506,19 +506,6 @@ void ScatterOutlineEditor::end_drag(bool p_commit) {
 		redraw();
 		return;
 	}
-	// P7: a path point you moved is yours: pin it (Shape river keeps it where you put it)
-	if (pth && pth->get_shape_pin_edited_points() && (drag_kind == HIT_POINT || drag_kind == HIT_HEIGHT) && drag_index >= 0 &&
-			drag_before.size() > 0 && Variant(pth->get_curve_data()[0]) != drag_before[0]) { // moved, not just clicked
-		Array data = pth->get_curve_data();
-		if (data.size() > 6) {
-			PackedInt32Array pins = data[6];
-			if (drag_index < pins.size() && !pins[drag_index]) {
-				pins.set(drag_index, 1);
-				data[6] = pins;
-				pth->set_curve_data(data);
-			}
-		}
-	}
 	if (height) {
 		commit_heights("Change path point height", drag_before, v->get_curve_data(), drag_old_height_mode, UndoRedo::MERGE_DISABLE);
 		redraw();
@@ -642,9 +629,43 @@ void ScatterOutlineEditor::set_selected_depth_offset(float p_offset) {
 	redraw();
 }
 
-bool ScatterOutlineEditor::is_selected_pinned() const {
+int ScatterOutlineEditor::get_selected_step() const {
 	const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
-	return p && selected >= 0 && p->is_point_pinned(selected);
+	if (!p || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return -1;
+	return p->get_point_step(selected);
+}
+
+void ScatterOutlineEditor::set_selected_step(int p_mode) {
+	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	if (!p || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return;
+	const Array before = p->get_curve_data();
+	if (before.size() < 7) return;
+	PackedInt32Array stp = before[6];
+	if (selected >= stp.size() || stp[selected] == p_mode) return;
+	stp.set(selected, std::min(2, std::max(0, p_mode)));
+	Array after = before.duplicate();
+	after[6] = stp;
+	p->set_curve_data(after);
+	static const char *names[] = { "Auto", "Fall", "No fall" };
+	commit(String("Path point step: ") + names[std::min(2, std::max(0, p_mode))], before, p->get_curve_data());
+	redraw();
+}
+
+float ScatterOutlineEditor::get_selected_step_value(int p_which) const {
+	const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	if (!p || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return -1.f;
+	return p->get_point_step_value_used(selected, p_which);
+}
+
+void ScatterOutlineEditor::set_selected_step_value(int p_which, float p_value) {
+	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	if (!p || !std::isfinite(p_value) || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return;
+	if (std::fabs(p->get_point_step_value_used(selected, p_which) - p_value) < 1e-4f) return;
+	const Array before = p->get_curve_data();
+	p->set_point_step_value(selected, p_which, std::max(0.f, p_value));
+	static const char *names[] = { "Path point fall height", "Path point pool depth", "Path point pool length" };
+	commit(names[std::min(2, std::max(0, p_which))], before, p->get_curve_data(), UndoRedo::MERGE_ENDS);
+	redraw();
 }
 
 void ScatterOutlineEditor::add_branch_here() {
@@ -658,22 +679,7 @@ void ScatterOutlineEditor::add_branch_here() {
 		const PackedVector3Array cl = p->get_centerline(2.f);
 		at = cl.size() > 0 ? cl[cl.size() / 2] : p->get_global_position();
 	}
-	if (ScatterPath *b = p->add_branch(at)) set_message(String("Added '") + String(b->get_name()) + "': drag its points; its last point stays on the river (pinned). Select it in the Scene dock to edit it.");
-}
-
-void ScatterOutlineEditor::toggle_selected_pin() {
-	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
-	if (!p || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return;
-	const Array before = p->get_curve_data();
-	if (before.size() < 7) return;
-	PackedInt32Array pins = before[6];
-	if (selected >= pins.size()) return;
-	pins.set(selected, pins[selected] ? 0 : 1);
-	Array after = before.duplicate();
-	after[6] = pins;
-	p->set_curve_data(after);
-	commit(pins[selected] ? "Pin path point" : "Unpin path point", before, p->get_curve_data());
-	redraw();
+	if (ScatterPath *b = p->add_branch(at)) set_message(String("Added '") + String(b->get_name()) + "': drag its points; its last point ends on the river. Select it in the Scene dock to edit it.");
 }
 
 bool ScatterOutlineEditor::get_selected_bank(float &r_freeboard, int &r_side, float &r_widen) const {
@@ -898,21 +904,30 @@ void ScatterOutlineEditor::insert_point(const Vector3 &p_hit) {
 		m.insert(insert_at, ScatterPath::HANDLE_AUTO);
 		after.push_back(m);
 	}
-	if (before.size() > 6) { // P8: the neighbours' average depth offset, not pinned
+	if (before.size() > 5) { // P8: the neighbours' average depth offset
 		PackedFloat32Array dep = before[5];
-		PackedInt32Array pin = before[6];
 		dep.resize(n);
-		pin.resize(n);
 		float o = 0.f;
 		if (n > 0) {
 			const int a = std::max(0, std::min(n - 1, insert_at - 1)), b = std::max(0, std::min(n - 1, insert_at));
 			o = 0.5f * (dep[a] + dep[b]);
 		}
 		dep.insert(insert_at, o);
-		const ScatterPath *pp = Object::cast_to<ScatterPath>(v);
-		pin.insert(insert_at, pp && pp->get_shape_pin_edited_points() ? 1 : 0); // a point you add is yours: pinned
 		after.push_back(dep);
-		after.push_back(pin);
+	}
+	if (before.size() > 6) { // stepped bed: a new point is Auto
+		PackedInt32Array stp = before[6];
+		stp.resize(n);
+		stp.insert(insert_at, 0);
+		after.push_back(stp);
+	}
+	for (int e = 7; e < before.size(); e++) { // a Fall's height and pool: automatic
+		PackedFloat32Array a = before[e];
+		const int old = a.size();
+		a.resize(n);
+		for (int i = old; i < n; i++) a.set(i, -1.f);
+		a.insert(insert_at, -1.f);
+		after.push_back(a);
 	}
 	v->set_curve_data(after);
 	selected = insert_at;
@@ -947,13 +962,20 @@ void ScatterOutlineEditor::delete_point(int p_index) {
 		if (p_index < m.size()) m.remove_at(p_index);
 		after.push_back(m);
 	}
-	if (before.size() > 6) { // P8: its depth offset and pin
+	if (before.size() > 5) { // P8: its depth offset
 		PackedFloat32Array dep = before[5];
-		PackedInt32Array pin = before[6];
 		if (p_index < dep.size()) dep.remove_at(p_index);
-		if (p_index < pin.size()) pin.remove_at(p_index);
 		after.push_back(dep);
-		after.push_back(pin);
+	}
+	if (before.size() > 6) { // and its step mode
+		PackedInt32Array stp = before[6];
+		if (p_index < stp.size()) stp.remove_at(p_index);
+		after.push_back(stp);
+	}
+	for (int e = 7; e < before.size(); e++) { // and a Fall's height and pool
+		PackedFloat32Array a = before[e];
+		if (p_index < a.size()) a.remove_at(p_index);
+		after.push_back(a);
 	}
 	v->set_curve_data(after);
 	selected = -1;
@@ -1424,12 +1446,6 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 		const bool hot = (hover_kind == HIT_POINT && hover_index == i) || (dragging && drag_kind == HIT_POINT && drag_index == i);
 		const float r = hot ? HANDLE_PX + 2.f : HANDLE_PX;
 		const Color fill = (i == selected) ? Color(1.f, 0.85f, 0.2f) : (hot ? Color(1, 1, 1) : base);
-		if (const ScatterPath *pp = Object::cast_to<ScatterPath>(v)) { // P8: pinned points wear a ring
-			if (pp->is_point_pinned(i)) {
-				p_overlay->draw_arc(s, r + 6.f, 0.f, 6.2831853f, 24, Color(0, 0, 0, 0.6f), 4.f, true);
-				p_overlay->draw_arc(s, r + 6.f, 0.f, 6.2831853f, 24, Color(0.75f, 0.55f, 1.f), 2.f, true);
-			}
-		}
 		if (point_is_smooth(i)) {
 			p_overlay->draw_circle(s, r + 1.5f, Color(0, 0, 0, 0.7f), true, -1.f, true);
 			p_overlay->draw_circle(s, r, fill, true, -1.f, true);
@@ -1455,6 +1471,34 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 			Vector2 s;
 			if (to_screen(p_camera, xf.xform(c->get_point_position(upstream ? last : first)), s)) text(s + Vector2(-20.f, -14.f), "spring", HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(0.7f, 0.9f, 1.f));
 			if (to_screen(p_camera, xf.xform(c->get_point_position(upstream ? first : last)), s)) text(s + Vector2(-20.f, -14.f), "mouth", HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(0.7f, 0.9f, 1.f));
+		}
+	}
+
+	// stepped bed: each fall's lip (cyan, with its height), and the points set to Fall / No fall
+	if (ScatterPath *fp = Object::cast_to<ScatterPath>(v)) {
+		if (fp->uses_bed_steps()) {
+			const PackedVector3Array fm = fp->get_step_fall_marks();
+			const PackedFloat32Array fh = fp->get_step_fall_heights();
+			const Color cy(0.35f, 0.95f, 1.f);
+			for (int i = 0; i < fm.size(); i++) {
+				Vector2 s;
+				if (!to_screen(p_camera, fm[i], s)) continue;
+				PackedVector2Array tri; // a small downward arrow: the bed drops here
+				tri.push_back(s + Vector2(-6.f, -4.f));
+				tri.push_back(s + Vector2(6.f, -4.f));
+				tri.push_back(s + Vector2(0.f, 5.f));
+				tri.push_back(s + Vector2(-6.f, -4.f));
+				p_overlay->draw_polyline(tri, Color(0, 0, 0, 0.7f), 4.f, true);
+				p_overlay->draw_polyline(tri, cy, 2.f, true);
+				if (i < fh.size()) text(s + Vector2(9.f, 5.f), String::num(fh[i], 1) + " m", HORIZONTAL_ALIGNMENT_LEFT, -1.f, cy);
+			}
+			static const char *tags[] = { "", "fall", "no fall" };
+			for (int i = 0; i < c->get_point_count(); i++) {
+				const int m = fp->get_point_step(i);
+				Vector2 s;
+				if (m == ScatterPath::STEP_MODE_AUTO || !to_screen(p_camera, xf.xform(c->get_point_position(i)), s)) continue;
+				text(s + Vector2(10.f, 18.f), tags[m], HORIZONTAL_ALIGNMENT_LEFT, -1.f, m == ScatterPath::STEP_MODE_FALL ? cy : Color(1.f, 0.75f, 0.45f));
+			}
 		}
 	}
 

@@ -243,7 +243,8 @@ Terrain changes are made in the editor only; a running game uses the terrain as 
 Add a `ScatterPath` as a child of the `TerrainScatter` node. It starts as a 20 m line. Choose `path_mode`:
 
 - **Road:** flat, follows the smoothed terrain.
-- **River:** carved channel (`depth` 1.5 m), flows downhill from the first point (the spring) to the last (the mouth).
+- **River:** carved channel (`depth` 1.5 m), flows downhill from the first point (the spring) to the last (the mouth),
+  with a stepped bed (see below).
 
 Set `width`, `shoulder_width`, and optionally `bank_curve` (cross-section) and `width_curve` (width along the path).
 
@@ -261,8 +262,9 @@ Set `width`, `shoulder_width`, and optionally `bank_curve` (cross-section) and `
 The **Path tools** panel at the bottom left of the 3D view is grouped as follows:
 
 - **Shape:** Edit outline, Smooth all, Reverse, Reset to circle.
-- **Point** (the selected point): handle type, Pin, Delete point, Height + To ground, Width ±, Depth ±.
-- **River:** Shape river, Simulate river, Add branch, followed by the simulation and bank-check status.
+- **Point** (the selected point): handle type, Step (rivers; a Fall point also shows Fall, Pool deep, Pool long),
+  Delete point, Height + To ground, Width ±, Depth ±.
+- **River:** Simulate river, Add branch, followed by the simulation and bank-check status.
 
 Handle types: **Auto** (smooth, follows neighbouring points; the default), **Aligned** (your handles, kept in line),
 **Free** (independent sides), **Sharp** (a corner). Double-click a point to toggle Sharp/Auto.
@@ -275,6 +277,27 @@ group (`width_random_min/max/scale/seed`) adds natural variation along the path.
 
 **Banks on steep ground:** `max_cut` limits how deep the path cuts below the terrain, `bank_angle` lays cut and fill
 slopes back to a natural angle, and `steep_narrowing` narrows the path on steep stretches.
+
+**Stepped bed (rivers):** real rivers are almost flat along their reaches. Where the land falls faster they don't
+run down it as one steep ramp: they collect the drop into steps and waterfalls with calm pools between them ("pool and
+drop"; step-pool streams have steps 2–4 channel widths apart). With `bed_steps` on (choosing River turns it on), the
+carve keeps every reach at most `step_reach_slope` steep (1 %) and puts the remaining drop into falls up to
+`step_max_height` (1.5 m), with a plunge pool below each (`step_pool_depth`). `step_min_height` and `step_spacing`
+give medium slopes many small steps rather than a few tall ones. Follow terrain steps the smoothed ground, Follow
+curve steps your points' heights. Gentle rivers (under
+`step_reach_slope`) are left as they are. Falls show in the viewport as cyan arrows with their height.
+
+Per point, **Step** in the Path tools panel picks:
+- **Auto:** falls wherever the drop needs them.
+- **Fall here:** a waterfall at this point, with three settings of its own beside the Step list:
+  - **Fall:** its height in metres (starts at `step_max_height`). The bed drops exactly this much. The lip stays on
+    the ground and only the stretch just below is cut lower, at `step_reach_slope`, until it meets the ground again.
+    On a 10 % slope a 1 m fall changes about 10 m of bed below it. On gentle ground the same fall needs a much longer
+    cut, so put falls where the ground drops. The automatic falls around it stay as they were.
+  - **Pool deep:** extra depth of its plunge pool (0 = none). It starts at `step_pool_depth` × the height.
+  - **Pool long:** how far the pool reaches downstream. It starts at ¾ of the river's width there.
+- **No fall:** no fall within half the distance to either neighbouring point. The bed follows the slope there as a
+  rapid or chute.
 
 **Direction:** chevrons along the centre line show the direction of travel or flow; rivers label their spring and
 mouth. **Reverse** flips the path with its per-point data.
@@ -316,10 +339,17 @@ refraction, reflectivity, caustics and shore softness.
 > or a backup of the scene until you are happy with it.
 
 Press **Simulate river** (or `sim_simulate_now`) to run a 2D shallow-water simulation of the carved channel in the
-background. The water mesh is then built from the result: pools in wide or flat stretches, fast shallow water on
-slopes, slower water at the banks, foam where the flow is fast or turbulent, and waves that follow the current.
+background. It uses the local inertial scheme (as in LISFLOOD-FP) with Manning bed friction (`sim_roughness`, n =
+0.05 by default: a stony stream). Steady water settles at Manning's normal depth for the channel, and the result
+does not depend on `sim_resolution`. A Froude limit keeps the flow critical at a fall's lip, like a real overfall,
+so water on steep stretches stays a sheet instead of a film a few millimetres thick. The water mesh is then built from the result: pools in wide or flat stretches, fast shallow water on
+slopes, slower water at the banks, whitewater where the flow nears critical (falls, chutes, lips) rather than wherever
+it is fast, and waves that follow the current.
 
 - `sim_discharge`: inflow at the spring in m³/s (0 = derived from the channel size).
+- `sim_roughness`: how rough the bed is (Manning's n). Rougher means deeper, slower, calmer water that hides the
+  bed's bumps. Typical values are 0.035 for a lowland river, 0.05 for stones, and 0.07–0.1 for boulders and
+  step-pool streams. If simulated water looks too thin or choppy, raise it.
 - `sim_resolution`, `sim_corridor`, `sim_max_time`: grid cell size, simulated area beside the banks, time limit.
 - Overflow is marked in red in the viewport and reported as a warning.
 - When the path or terrain changes, the result is marked out of date; `sim_resimulate_on_change` re-runs it
@@ -331,30 +361,7 @@ below the lower bank): green, yellow under 15 cm, red when it spills. Select a r
 **Fix all spills** for every point at once. Alternatives: more `depth`, lowering the stretch, or less `sim_discharge`.
 Without a simulation, **Lower water level to fit** adjusts `water_level`.
 
-### Shape river
-
-> [!WARNING]
-> **Experimental.** Shape river is still being developed; it uses the river simulation to fit the channel. Results can vary with the terrain and settings, and its behaviour, settings and
-> saved data may change between versions. Check the result before relying on it, and keep the river's undo history
-> or a backup of the scene until you are happy with it.
-
-Draw a rough river from spring to mouth and press **Shape river**. It replaces the points with a natural course in one
-undo step:
-
-- **Follows your line:** points you add or move are pinned (`shape_pin_edited_points`, purple ring) and kept exactly.
-  `shape_follow_valley` (0–1) lets the course move toward the valley floor within `shape_search_width`.
-- **Flows downhill:** a river drawn uphill is reversed. Where the ground rises, `max_cut` is increased just enough to
-  cut a gorge (up to 25 m), with a warning.
-- **Sized for its discharge:** width from Lacey's regime equation, depth from Manning's equation for the local slope.
-  Sets `width`, `water_level`, `depth` (water + `shape_freeboard`) and `sim_discharge`.
-- **Meanders** on flat stretches (`shape_meander`, `shape_seed`), with pools on the outside of bends and riffles between.
-- **Fits the water:** with `shape_fit_iterations` > 0 it then simulates and widens spilling points, repeatedly.
-  **Stop shaping** cancels.
-- **Gentle rivers** (`shape_max_slope`, off by default; try 3 %): the course avoids steep slopes and the remaining
-  drop becomes pool-and-drop reaches with falls of up to `shape_max_fall`.
-
-Per point, **Depth ±** deepens (pool) or shallows (riffle) the channel without changing the water level, and **Pin**
-keeps a point fixed during shaping.
+Per point, **Depth ±** deepens (pool) or shallows (riffle) the channel without changing the water level.
 
 ### River networks
 
@@ -443,12 +450,22 @@ default); undo restores it. Nodes freed from a script are not cleaned up: call `
   with `negative = true` load as `mode` Hole.
 - Paths created before handle support start with sharp points; use **Smooth all**.
 - Bank limits (`max_cut`, `bank_angle`) are on by default and apply to existing paths on their next update.
+- **Stepped bed:** existing rivers keep their old bed until you turn on `bed_steps`. New rivers turn it on.
+- **Fall points** now make a fall of exactly their own height, instead of collecting the drop down to the next
+  point. Existing Fall points start at `step_max_height`; set **Fall** in the Path tools panel for a taller or
+  smaller one.
+- **Shape river and point pins are removed.** Rivers it already shaped keep their points, widths and depths.
+  Saved Shape river settings and pins are ignored when the scene loads, and disappear the next time it is saved.
+- **River simulation physics changed** (Manning friction with `sim_roughness`, Froude limit, whitewater by Froude
+  number). Existing simulated water stays as it is and is marked out of date. Press **Simulate again** for the new
+  result: water is fuller on falls and steep stretches. On gentle stretches it is shallower and faster than the old
+  simulation's ponded water; raise `sim_roughness` for a calmer look.
 - The `*_now` properties are inspector buttons. Scripts that set them (`set("scatter_all_now", true)`) must call the
-  method instead: `scatter_all()`, `clear_all()`, `start_simulation()`, `shape_river()`, `rebuild_surface_mesh()`, and so on.
+  method instead: `scatter_all()`, `clear_all()`, `start_simulation()`, `rebuild_surface_mesh()`, and so on.
 
 ## Limitations
 
-- **Experimental features:** river simulation, Shape river and simulated river networks are still being developed.
+- **Experimental features:** river simulation and simulated river networks are still being developed.
   Expect rough results on some terrain, and changes to their settings, behaviour and saved data in later versions.
 - Instances are written through Terrain3D's Variant-based instance API; very dense cells cost main-thread time
   (budgeted per frame by `apply_budget_ms`).

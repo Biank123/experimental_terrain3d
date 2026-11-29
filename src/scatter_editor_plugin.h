@@ -98,14 +98,16 @@ private:
 	Button *ground_button = nullptr;
 	Label *point_width_label = nullptr; // D3: width offset of the selected path point
 	SpinBox *point_width = nullptr;
-	Label *point_depth_label = nullptr; // P8: depth offset and pin of the selected path point
+	Label *point_depth_label = nullptr; // P8: depth offset of the selected path point
 	SpinBox *point_depth = nullptr;
-	Button *pin_button = nullptr;
+	OptionButton *step_mode = nullptr; // stepped bed: Auto / Fall / No fall at the selected point
+	HBoxContainer *step_value_box[3] = {}; // a Fall point's height, pool depth, pool length
+	Label *step_value_label[3] = {};
+	SpinBox *step_value[3] = {};
 	Label *bank_label = nullptr; // P6: does the selected point's water stay under its banks?
 	Button *widen_button = nullptr;
 	Button *fix_spills_button = nullptr;
 	String fix_message;
-	Button *shape_button = nullptr; // P7: Shape river / Stop shaping
 	Button *reverse_button = nullptr; // P6: flip spring and mouth
 	Button *branch_button = nullptr; // river networks: add a branch
 	Button *simulate_button = nullptr; // P4: Simulate river / Cancel
@@ -130,12 +132,12 @@ private:
 	void on_handle_mode_selected(int p_index);
 	void on_smooth_all_pressed();
 	void on_simulate_pressed();
-	void on_shape_pressed();
 	void on_reverse_pressed();
 	void on_branch_pressed();
 	void on_widen_pressed();
 	void on_point_depth_changed(double p_value);
-	void on_pin_pressed();
+	void on_step_value_changed(double p_value, int p_which);
+	void on_step_mode_selected(int p_index);
 	void on_fix_spills_pressed();
 	void on_ground_pressed();
 	void on_point_width_changed(double p_value);

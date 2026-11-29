@@ -116,6 +116,133 @@ inline void limit_cut(std::vector<float> &r_y, const std::vector<float> &p_groun
 	clamp_up(); // smoothing may pull a sample back under the limit
 }
 
+// Stepped river bed (pool and drop). Real rivers are almost flat in their reaches: lowland rivers fall well under 1 %,
+// and where the land falls faster a stream doesn't run as one steep ramp. It gathers the drop into steps (step-pool
+// streams, about 3-8 %: steps 2-4 channel widths apart) or falls, with calm pools between (Montgomery & Buffington
+// 1997; Abrahams et al. 1995: steps grow until H/L is about 1-2 x the slope). A steep ramp is also what shallow-water
+// simulation and a water mesh handle worst: a mm-thin, very fast sheet.
+// step_bed turns a centre-line profile (the terrain or the curve, already smoothed and made downhill) into that: reaches
+// no steeper than reach_slope, the rest of the drop in falls. Built from the mouth upward: each sample is at most
+// reach_slope x ds above the next one and at most the profile (the bed is only ever cut, so the banks hold the water);
+// where it would sit max_step below the profile, or min_step below it with the last fall at least spacing away, it
+// jumps back up to the profile: going downstream, a fall.
+// A marked fall (StepMark, a Fall point) is exactly its own height: its lip is on the profile and the profile below it
+// is cut that much lower, running at reach_slope until it meets the ground again (on a 10 % slope a 1 m fall cuts
+// about 11 m downstream; on gentle ground the same fall needs a much longer cut). Only that stretch changes; the
+// automatic falls around it go on as before. Its plunge pool is its own too.
+enum StepFlag : uint8_t {
+	STEP_AUTO = 0,
+	STEP_NONE = 2, // no fall here: the bed follows the profile's slope (a chute or rapid)
+};
+struct StepBedParams {
+	float reach_slope = 0.01f; // rise over run: the steepest a reach runs between falls
+	float max_step = 1.5f; // m: the tallest automatic fall
+	float min_step = 0.3f; // m: smaller drops stay in the reach until the next fall is spacing away
+	float spacing = 15.f; // m: how far apart falls are at the least, unless the drop forces one (about 3 channel widths)
+	float pool_depth = 0.5f; // a plunge pool below each automatic fall, this x the fall's height deeper
+	float pool_length = 6.f; // m it takes to rise back to the reach
+};
+struct StepMark {
+	int i = 0; // the lip: the bed drops between sample i and i + 1
+	float height = -1.f; // m; < 0 = max_step
+	float pool_depth = -1.f; // m of extra depth below it; < 0 = pool_depth x the height
+	float pool_length = -1.f; // m; < 0 = pool_length
+};
+struct StepFall {
+	int i = 0; // the lip: the bed drops between sample i and i + 1
+	float height = 0.f;
+	float pool = 0.f, pool_length = 0.f; // its plunge pool: m deeper, m long
+	bool marked = false; // a Fall point's
+};
+// r_y: the profile in, the stepped bed out (samples p_ds metres apart, spring first). p_flags: per sample (StepFlag),
+// may be empty. p_marks: the marked falls. r_pool: per sample, the plunge pools' extra depth (>= 0), may be null.
+// Returns the falls, spring first.
+inline std::vector<StepFall> step_bed(std::vector<float> &r_y, float p_ds, const StepBedParams &p, const std::vector<uint8_t> &p_flags,
+		const std::vector<StepMark> &p_marks, std::vector<float> *r_pool) {
+	std::vector<StepFall> falls;
+	const int n = (int)r_y.size();
+	if (r_pool) r_pool->assign(std::max(0, n), 0.f);
+	if (n < 2) return falls;
+	const float ds = std::max(1e-3f, p_ds);
+	const float s = std::max(0.f, p.reach_slope);
+	std::vector<float> ref = r_y;
+	auto flag = [&](int i) { return i < (int)p_flags.size() ? p_flags[i] : (uint8_t)STEP_AUTO; };
+	// marked falls, spring first: the profile below each is cut to its height, so the bed below runs on that
+	std::vector<StepMark> marks;
+	for (const StepMark &m : p_marks)
+		if (m.i >= 0 && m.i < n - 1) marks.push_back(m);
+	std::sort(marks.begin(), marks.end(), [](const StepMark &a, const StepMark &b) { return a.i < b.i; });
+	std::vector<int> mark_at(n, -1);
+	std::vector<uint8_t> tail(n, 0); // the last sample a mark cut: the bed catches up with the cut profile there
+	for (int k = 0; k < (int)marks.size(); k++) {
+		const int i = marks[k].i;
+		if (mark_at[i] >= 0 || !std::isfinite(ref[i])) continue;
+		mark_at[i] = k;
+		const float h = std::max(0.f, marks[k].height >= 0.f ? marks[k].height : p.max_step);
+		int low = -1;
+		for (int j = i + 1; j < n; j++) {
+			if (!std::isfinite(ref[j])) continue;
+			const float c = ref[i] - h - s * (float)(j - i - 1) * ds;
+			if (c >= ref[j]) break;
+			ref[j] = c;
+			low = j;
+		}
+		if (low >= 0) tail[low] = 1;
+	}
+	int last = n - 1; // the last fall below (the mouth counts as one for the spacing)
+	float chute = -1.f; // inside a No fall stretch: how far below the profile the bed is held
+	for (int i = n - 2; i >= 0; i--) {
+		if (!std::isfinite(ref[i])) {
+			r_y[i] = r_y[i + 1];
+			continue;
+		}
+		float b = std::min(ref[i], r_y[i + 1] + s * ds);
+		const int mk = mark_at[i];
+		if (mk < 0 && flag(i) == STEP_NONE) {
+			if (chute < 0.f) chute = std::isfinite(ref[i + 1]) ? std::max(0.f, ref[i + 1] - r_y[i + 1]) : 0.f;
+			r_y[i] = std::max(b, ref[i] - chute); // the bed keeps its depth under the profile: it runs as steep as the ground
+			continue;
+		}
+		chute = -1.f;
+		const float deficit = ref[i] - b;
+		bool fall;
+		if (mk >= 0) fall = deficit > 0.02f;
+		else if (tail[i]) fall = deficit > 0.02f; // the end of a marked fall's cut: the bed steps back up to it, so the marked fall is exactly its height
+		else fall = deficit >= std::max(0.01f, p.max_step) || (deficit >= p.min_step && (float)(last - i) * ds >= p.spacing);
+		if (fall) {
+			b = ref[i];
+			StepFall f;
+			f.i = i;
+			f.height = b - r_y[i + 1];
+			if (mk >= 0) {
+				const StepMark &m = marks[mk];
+				f.pool = m.pool_depth >= 0.f ? m.pool_depth : p.pool_depth * f.height;
+				f.pool_length = m.pool_length >= 0.f ? m.pool_length : p.pool_length;
+				f.marked = true;
+			} else {
+				f.pool = p.pool_depth * f.height;
+				f.pool_length = p.pool_length;
+			}
+			falls.push_back(f);
+			last = i;
+		}
+		r_y[i] = b;
+	}
+	std::reverse(falls.begin(), falls.end());
+	if (r_pool) {
+		for (const StepFall &fl : falls) {
+			if (fl.pool <= 0.f || fl.pool_length <= 0.f) continue;
+			for (int k = fl.i + 1; k < n; k++) {
+				const float t = (float)(k - fl.i - 1) * ds / fl.pool_length;
+				if (t >= 1.f) break;
+				const float e = 1.f - t * t * (3.f - 2.f * t);
+				(*r_pool)[k] = std::max((*r_pool)[k], fl.pool * e);
+			}
+		}
+	}
+	return falls;
+}
+
 // P5: on steep stretches a river runs narrower (rapids). Width factor per sample = 1 / (1 + p_amount x 2 x grade),
 // grade = rise over run of the centre line (from its neighbours, averaged over +-p_window samples so single bumps don't
 // pinch it), so p_amount 1 and a 25 % grade make it two thirds as wide.

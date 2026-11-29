@@ -196,12 +196,42 @@ void ScatterEditorPlugin::_enter_tree() {
 	point_depth->set_tooltip_text("Extra depth at the selected point: + a deeper pool, - a shallow riffle. Added to the path's depth and blended to the next points; the water level stays the same, so a pool is deeper water.");
 	point_depth->connect("value_changed", callable_mp(this, &ScatterEditorPlugin::on_point_depth_changed));
 	depth_box->add_child(point_depth);
-	pin_button = memnew(Button);
-	pin_button->set_toggle_mode(true);
-	pin_button->set_text("Pin");
-	pin_button->set_tooltip_text("Pin the selected point: Shape river keeps it exactly where it is and bends the river through it (a bridge, a waterfall lip, a ford). Pinned points wear a purple ring.");
-	pin_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_pin_pressed));
-	point_flow->add_child(pin_button);
+	// stepped bed: what the river does at the selected point
+	step_mode = memnew(OptionButton);
+	step_mode->add_item("Step: Auto", 0);
+	step_mode->add_item("Step: Fall here", 1);
+	step_mode->add_item("Step: No fall", 2);
+	step_mode->set_tooltip_text("Stepped bed (rivers with bed_steps): what the bed does at the selected point.\nAuto: falls where the drop needs them (reaches no steeper than step_reach_slope, falls up to step_max_height).\nFall here: a waterfall at this point, exactly as tall as you set (Fall), with its own plunge pool (Pool deep, Pool long). Only the stretch just below it changes: the bed there is cut that much lower and runs gently until it meets the ground again, so a small fall stays small.\nNo fall: no fall near this point (half way to its neighbours); the bed follows the slope there, a rapid or chute.\nFalls show in the viewport as cyan marks with their height.");
+	step_mode->connect("item_selected", callable_mp(this, &ScatterEditorPlugin::on_step_mode_selected));
+	point_flow->add_child(step_mode);
+	// a Fall point's own fall: height, pool depth, pool length
+	{
+		static const char *labels[] = { "Fall", "Pool deep", "Pool long" };
+		static const char *tips[] = {
+			"Height of this point's waterfall (m): the bed drops exactly this much here. Its lip stays on the ground; the stretch just below is cut this much lower and runs at step_reach_slope until it meets the ground again (on steep ground a few metres, on gentle ground much further: put falls where the ground drops). Starts at step_max_height.",
+			"Extra depth of the plunge pool below this fall (m), deepest just below it and rising back over Pool long. 0 = no pool. Starts at step_pool_depth x the fall's height. The water level stays the same: a pool is deeper water.",
+			"How far the plunge pool reaches downstream (m). Starts at three quarters of the river's width here.",
+		};
+		for (int k = 0; k < 3; k++) {
+			step_value_box[k] = memnew(HBoxContainer);
+			step_value_label[k] = memnew(Label);
+			step_value_label[k]->set_text(labels[k]);
+			step_value_label[k]->set_tooltip_text(tips[k]);
+			step_value_label[k]->set_mouse_filter(Control::MOUSE_FILTER_PASS);
+			step_value_box[k]->add_child(step_value_label[k]);
+			step_value[k] = memnew(SpinBox);
+			step_value[k]->set_min(0.0);
+			step_value[k]->set_max(k == 2 ? 100.0 : 30.0);
+			step_value[k]->set_step(k == 2 ? 0.5 : 0.05);
+			step_value[k]->set_allow_greater(true);
+			step_value[k]->set_suffix("m");
+			step_value[k]->set_custom_minimum_size(Vector2(90, 0));
+			step_value[k]->set_tooltip_text(tips[k]);
+			step_value[k]->connect("value_changed", callable_mp(this, &ScatterEditorPlugin::on_step_value_changed).bind(k));
+			step_value_box[k]->add_child(step_value[k]);
+			point_flow->add_child(step_value_box[k]);
+		}
+	}
 	point_flow->add_child(height_box);
 	point_flow->add_child(width_box);
 	point_flow->add_child(depth_box);
@@ -217,15 +247,9 @@ void ScatterEditorPlugin::_enter_tree() {
 	fix_spills_button = memnew(Button);
 	fix_spills_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_fix_spills_pressed));
 	status_flow->add_child(fix_spills_button);
-	// P7: Shape river
-	shape_button = memnew(Button);
-	shape_button->set_text("Shape river");
-	shape_button->set_tooltip_text("Turn this rough line into a natural river: onto the valley floor, a channel sized for the water (sim_discharge), meanders and pools where it's flat, smooth points (pins stay). Then it simulates and widens what spills (shape_fit_iterations rounds). One undo step for the shape; settings in the Shape river group.");
-	shape_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_shape_pressed));
-	river_flow->add_child(shape_button);
 	reverse_button = memnew(Button);
 	reverse_button->set_text("Reverse");
-	reverse_button->set_tooltip_text("Flip the path's direction (the first point is the spring: water flows from it). Widths, depths, handles and pins go with their points. Undoable.");
+	reverse_button->set_tooltip_text("Flip the path's direction (the first point is the spring: water flows from it). Widths, depths, handles and step settings go with their points. Undoable.");
 	reverse_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_reverse_pressed));
 	shape_flow->add_child(reverse_button);
 	branch_button = memnew(Button);
@@ -461,7 +485,7 @@ bool ScatterEditorPlugin::any_path_working() const {
 	TypedArray<Node> nodes = root->get_tree()->get_nodes_in_group(sc_groups::volumes);
 	for (int i = 0; i < nodes.size(); i++) {
 		const ScatterPath *p = Object::cast_to<ScatterPath>((Object *)nodes[i]);
-		if (p && (p->is_simulating() || p->is_shaping())) return true;
+		if (p && p->is_simulating()) return true;
 	}
 	return false;
 }
@@ -480,7 +504,7 @@ void ScatterEditorPlugin::_forward_3d_force_draw_over_viewport(Control *p_overla
 	TypedArray<Node> nodes = root->get_tree()->get_nodes_in_group(sc_groups::volumes);
 	for (int i = 0; i < nodes.size(); i++) {
 		ScatterPath *p = Object::cast_to<ScatterPath>((Object *)nodes[i]);
-		if (!p || !p->is_inside_tree() || !(p->is_simulating() || p->is_shaping())) continue;
+		if (!p || !p->is_inside_tree() || !p->is_simulating()) continue;
 		const Vector3 w = p->get_global_position();
 		if (cam->is_position_behind(w)) continue;
 		const Vector2 s = cam->unproject_position(w);
@@ -595,8 +619,14 @@ void ScatterEditorPlugin::on_point_depth_changed(double p_value) {
 	update_overlays();
 }
 
-void ScatterEditorPlugin::on_pin_pressed() {
-	if (outline) outline->toggle_selected_pin();
+void ScatterEditorPlugin::on_step_mode_selected(int p_index) {
+	if (outline) outline->set_selected_step(step_mode->get_item_id(p_index));
+	update_overlays();
+	refresh_outline_toolbar();
+}
+
+void ScatterEditorPlugin::on_step_value_changed(double p_value, int p_which) {
+	if (outline) outline->set_selected_step_value(p_which, (float)p_value);
 	update_overlays();
 	refresh_outline_toolbar();
 }
@@ -626,14 +656,6 @@ void ScatterEditorPlugin::on_reverse_pressed() {
 	refresh_outline_toolbar();
 }
 
-void ScatterEditorPlugin::on_shape_pressed() {
-	ScatterPath *p = outline ? Object::cast_to<ScatterPath>(outline->get_volume()) : nullptr;
-	if (!p) return;
-	if (p->is_shaping()) p->cancel_shaping();
-	else p->shape_river();
-	update_overlays();
-	refresh_outline_toolbar();
-}
 
 void ScatterEditorPlugin::on_simulate_pressed() {
 	ScatterPath *p = outline ? Object::cast_to<ScatterPath>(outline->get_volume()) : nullptr;
@@ -813,10 +835,8 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 		ScatterPath *sp = path ? Object::cast_to<ScatterPath>(outline->get_volume()) : nullptr;
 		simulate_button->set_visible(sp != nullptr);
 		sim_label->set_visible(sp != nullptr);
-		shape_button->set_visible(sp && sp->get_path_mode() == 1); // P7: rivers
 		reverse_button->set_visible(sp != nullptr);
 		branch_button->set_visible(sp && sp->get_path_mode() == 1);
-		if (sp) shape_button->set_text(sp->is_shaping() ? "Stop shaping" : "Shape river");
 		// P6: bank check
 		const bool check = sp && sp->has_bank_report();
 		bank_label->set_visible(check);
@@ -889,11 +909,19 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 		const bool has_depth = path && has_point && outline->get_selected_depth_offset(dof);
 		point_depth_label->set_visible(path);
 		point_depth->set_visible(path);
-		pin_button->set_visible(path);
 		point_depth->set_editable(has_depth);
-		pin_button->set_disabled(!has_depth);
 		if (has_depth && !point_depth->get_line_edit()->has_focus()) point_depth->set_value_no_signal(std::round(dof * 100.0) / 100.0);
-		pin_button->set_pressed_no_signal(has_depth && outline->is_selected_pinned());
+		const ScatterPath *spp = path ? Object::cast_to<ScatterPath>(outline->get_volume()) : nullptr;
+		const bool steps = spp && spp->uses_bed_steps();
+		step_mode->set_visible(steps);
+		const int sm = steps && has_point ? outline->get_selected_step() : -1;
+		step_mode->set_disabled(sm < 0);
+		if (sm >= 0 && step_mode->get_selected_id() != sm) step_mode->select(step_mode->get_item_index(sm));
+		for (int k = 0; k < 3; k++) { // a Fall point: its height and pool
+			step_value_box[k]->set_visible(sm == ScatterPath::STEP_MODE_FALL);
+			if (sm != ScatterPath::STEP_MODE_FALL || step_value[k]->get_line_edit()->has_focus()) continue;
+			step_value[k]->set_value_no_signal(std::round(outline->get_selected_step_value(k) * 100.0) / 100.0);
+		}
 	}
 	point_width_label->set_visible(path);
 	point_width->set_visible(path);

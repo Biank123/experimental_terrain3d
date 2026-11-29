@@ -1274,7 +1274,26 @@ static bool build_path_def(const ScatterPath *p_path, const sc::TerrainView *p_t
 		}
 	}
 	const std::vector<float> widths = p_path->widths_along(n); // width curve, per-point offsets and random variation
-	const std::vector<float> deeper = p_path->depth_offsets_along(n); // P8: pools and riffles
+	std::vector<float> deeper = p_path->depth_offsets_along(n); // P8: pools and riffles
+	if (p_terrain && p_path->uses_bed_steps()) {
+		// stepped bed: almost flat reaches, the drop in falls with a plunge pool below each (the profile it steps is the
+		// one worked out above: the smoothed, downhill terrain, or the curve's own heights)
+		float len = 0.f, wsum = 0.f;
+		for (int i = 1; i < n; i++) len += Vector2(cl[i].x - cl[i - 1].x, cl[i].z - cl[i - 1].z).length();
+		for (float w : widths) wsum += w;
+		sc::StepBedParams sp;
+		p_path->step_params(wsum / (float)n, sp.reach_slope, sp.max_step, sp.min_step, sp.spacing, sp.pool_depth, sp.pool_length);
+		std::vector<float> pools;
+		const std::vector<sc::StepFall> falls = sc::step_bed(ys, len / (float)std::max(1, n - 1), sp, p_path->step_flags_along(n), p_path->step_marks_along(n), &pools);
+		PackedVector3Array marks;
+		PackedFloat32Array heights;
+		for (const sc::StepFall &f : falls) {
+			marks.push_back(Vector3(cl[f.i].x, ys[f.i], cl[f.i].z));
+			heights.push_back(f.height);
+		}
+		for (int i = 0; i < n; i++) deeper[i] += pools[i];
+		p_path->store_step_result(pools, marks, heights);
+	}
 	for (int i = 0; i < n; i++) {
 		sc::PathSample q;
 		q.x = cl[i].x;

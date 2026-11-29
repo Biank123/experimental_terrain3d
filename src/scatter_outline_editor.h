@@ -72,11 +72,15 @@ public:
 	// suggested widening (0 = none / not simulated). False without a check.
 	bool get_selected_bank(float &r_freeboard, int &r_side, float &r_widen) const;
 	void widen_selected();
-	// P8: the selected path point's depth offset and pin
+	// P8: the selected path point's depth offset
 	bool get_selected_depth_offset(float &r_offset) const;
 	void set_selected_depth_offset(float p_offset);
-	bool is_selected_pinned() const;
-	void toggle_selected_pin();
+	// stepped bed: the selected path point's step mode (ScatterPath::StepMode), -1 without a point
+	int get_selected_step() const;
+	void set_selected_step(int p_mode);
+	// and a Fall point's height, pool depth, pool length (ScatterPath::StepValue), as used; -1 without a point
+	float get_selected_step_value(int p_which) const;
+	void set_selected_step_value(int p_which, float p_value);
 	// River networks: a branch of the edited river, ending on it at the selected point (or the middle)
 	void add_branch_here();
 	// Widens every point that spills (simulated water) or lowers water_level to fit (fixed-level water). One undo step.

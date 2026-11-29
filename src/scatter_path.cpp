@@ -18,7 +18,6 @@
 #include "core/outline_edit.h"
 #include "core/path_field.h"
 #include "core/river_sim.h"
-#include "core/river_shape.h"
 #include "scatter_editor_plugin.h"
 #include <godot_cpp/classes/editor_undo_redo_manager.hpp>
 
@@ -69,6 +68,7 @@ void ScatterPath::set_path_mode(int v) {
 		downhill = true;
 		height_mode = 0;
 		if (steep_narrowing <= 0.f) steep_narrowing = 0.5f; // P5: rapids on steep stretches
+		bed_steps = true; // almost flat reaches, the drop in falls (pool and drop)
 	}
 	notify_property_list_changed();
 	notify_changed();
@@ -106,7 +106,14 @@ float ScatterPath::get_slope_reach() const {
 	const float t = std::tan(std::min(89.f, bank_angle) * 0.017453293f);
 	float deepest = 0.f; // P8
 	for (int i = 0; i < point_depth_offsets.size(); i++) deepest = std::max(deepest, (float)point_depth_offsets[i]);
-	return std::min(40.f, (std::max(0.f, max_cut) + std::fabs(depth) + deepest + 2.f) / std::max(0.02f, t));
+	float steps = 0.f; // a stepped reach cuts up to a fall's height, and its pool deeper
+	if (uses_bed_steps()) {
+		steps = std::max(0.f, step_max_height) * (1.f + std::max(0.f, step_pool_depth));
+		const Ref<Curve3D> c = get_curve();
+		for (int i = 0; c.is_valid() && i < c->get_point_count(); i++)
+			if (get_point_step(i) == STEP_MODE_FALL) steps = std::max(steps, get_point_step_value_used(i, STEP_VALUE_HEIGHT) + get_point_step_value_used(i, STEP_VALUE_POOL_DEPTH));
+	}
+	return std::min(40.f, (std::max(0.f, max_cut) + std::fabs(depth) + deepest + steps + 2.f) / std::max(0.02f, t));
 }
 
 void ScatterPath::set_width_random_scale(float v) {
@@ -152,15 +159,19 @@ Array ScatterPath::get_curve_data() const {
 	a.push_back(w);
 	a.push_back(m); // P2
 	PackedFloat32Array dep; // P8
-	PackedInt32Array pin;
 	dep.resize(n);
-	pin.resize(n);
-	for (int i = 0; i < n; i++) {
-		dep.set(i, get_point_depth_offset(i));
-		pin.set(i, is_point_pinned(i) ? 1 : 0);
-	}
+	for (int i = 0; i < n; i++) dep.set(i, get_point_depth_offset(i));
 	a.push_back(dep);
-	a.push_back(pin);
+	PackedInt32Array stp; // stepped bed: Auto / Fall / No fall per point, and a Fall's height and pool
+	stp.resize(n);
+	for (int i = 0; i < n; i++) stp.set(i, get_point_step(i));
+	a.push_back(stp);
+	for (int w = STEP_VALUE_HEIGHT; w <= STEP_VALUE_POOL_LENGTH; w++) {
+		PackedFloat32Array v;
+		v.resize(n);
+		for (int i = 0; i < n; i++) v.set(i, get_point_step_value(i, w));
+		a.push_back(v);
+	}
 	return a;
 }
 
@@ -183,15 +194,6 @@ void ScatterPath::set_point_depth_offset(int p_index, float p_offset) {
 void ScatterPath::set_point_depth_offsets(const PackedFloat32Array &v) {
 	point_depth_offsets = v;
 	notify_changed();
-	update_gizmos();
-}
-
-bool ScatterPath::is_point_pinned(int p_index) const {
-	return p_index >= 0 && p_index < point_pins.size() && point_pins[p_index] != 0;
-}
-
-void ScatterPath::set_point_pins(const PackedInt32Array &v) {
-	point_pins = v;
 	update_gizmos();
 }
 
@@ -224,6 +226,144 @@ std::vector<float> ScatterPath::blend_point_values(const PackedFloat32Array &p_v
 
 std::vector<float> ScatterPath::depth_offsets_along(int p_count) const {
 	return blend_point_values(point_depth_offsets, p_count);
+}
+
+std::vector<float> ScatterPath::bed_offsets_along(int p_count) const {
+	std::vector<float> out = depth_offsets_along(p_count);
+	const int m = (int)step_pools.size();
+	if (!uses_bed_steps() || m < 2 || p_count < 1) return out;
+	for (int k = 0; k < p_count; k++) { // the pools were made on the 1 m centre line: the same length, other spacing
+		const float f = p_count > 1 ? (float)k / (float)(p_count - 1) * (float)(m - 1) : 0.f;
+		const int a = std::min(m - 2, (int)f);
+		const float u = f - (float)a;
+		out[k] += step_pools[a] + (step_pools[a + 1] - step_pools[a]) * u;
+	}
+	return out;
+}
+
+int ScatterPath::get_point_step(int p_index) const {
+	return p_index >= 0 && p_index < point_steps.size() ? std::min(2, std::max(0, (int)point_steps[p_index])) : STEP_MODE_AUTO;
+}
+
+void ScatterPath::set_point_step(int p_index, int p_mode) {
+	if (p_index < 0) return;
+	if (point_steps.size() <= p_index) {
+		const int old = point_steps.size();
+		point_steps.resize(p_index + 1);
+		for (int i = old; i <= p_index; i++) point_steps.set(i, 0);
+	}
+	point_steps.set(p_index, std::min(2, std::max(0, p_mode)));
+	notify_changed();
+	update_gizmos();
+}
+
+void ScatterPath::set_point_steps(const PackedInt32Array &v) {
+	point_steps = v;
+	notify_changed();
+	update_gizmos();
+}
+
+PackedFloat32Array &ScatterPath::step_values(int p_which) {
+	return p_which == STEP_VALUE_POOL_DEPTH ? point_pool_depths : (p_which == STEP_VALUE_POOL_LENGTH ? point_pool_lengths : point_fall_heights);
+}
+
+float ScatterPath::get_point_step_value(int p_index, int p_which) const {
+	const PackedFloat32Array &v = const_cast<ScatterPath *>(this)->step_values(p_which);
+	return p_index >= 0 && p_index < v.size() ? (float)v[p_index] : -1.f;
+}
+
+void ScatterPath::set_point_step_value(int p_index, int p_which, float p_value) {
+	if (p_index < 0 || !std::isfinite(p_value)) return;
+	PackedFloat32Array &v = step_values(p_which);
+	if (v.size() <= p_index) {
+		const int old = v.size();
+		v.resize(p_index + 1);
+		for (int i = old; i <= p_index; i++) v.set(i, -1.f);
+	}
+	v.set(p_index, p_value < 0.f ? -1.f : p_value);
+	notify_changed();
+	update_gizmos();
+}
+
+float ScatterPath::get_point_step_value_used(int p_index, int p_which) const {
+	const float v = get_point_step_value(p_index, p_which);
+	if (v >= 0.f) return v;
+	if (p_which == STEP_VALUE_HEIGHT) return std::max(0.05f, step_max_height);
+	if (p_which == STEP_VALUE_POOL_DEPTH) return std::max(0.f, step_pool_depth) * get_point_step_value_used(p_index, STEP_VALUE_HEIGHT);
+	return std::max(2.f, 0.75f * std::max(1.f, width + get_point_width_offset(p_index))); // the pool: about the river's width
+}
+
+#define SP_STEP_ARRAY(N)                                       \
+	void ScatterPath::set_##N(const PackedFloat32Array &v) { \
+		N = v;                                               \
+		notify_changed();                                    \
+		update_gizmos();                                     \
+	}
+SP_STEP_ARRAY(point_fall_heights)
+SP_STEP_ARRAY(point_pool_depths)
+SP_STEP_ARRAY(point_pool_lengths)
+#undef SP_STEP_ARRAY
+
+// The centre-line sample nearest each curve point (p_count samples, as get_centerline).
+std::vector<int> ScatterPath::point_samples(int p_count) const {
+	Ref<Curve3D> c = get_curve();
+	if (p_count < 2 || c.is_null() || c->get_point_count() < 2) return {};
+	const int pc = (int)c->get_point_count();
+	const float len = (float)c->get_baked_length();
+	std::vector<int> at(pc, 0);
+	for (int i = 0; i < pc; i++) {
+		const float o = i == 0 ? 0.f : (i == pc - 1 ? len : (float)c->get_closest_offset(c->get_point_position(i)));
+		at[i] = std::min(p_count - 1, std::max(0, (int)std::lround(len > 1e-4f ? o / len * (float)(p_count - 1) : 0.f)));
+		if (i > 0) at[i] = std::max(at[i], at[i - 1]);
+	}
+	return at;
+}
+
+std::vector<uint8_t> ScatterPath::step_flags_along(int p_count) const {
+	std::vector<uint8_t> f(std::max(0, p_count), sc::STEP_AUTO);
+	const std::vector<int> at = point_samples(p_count);
+	const int pc = (int)at.size();
+	for (int i = 0; i < pc; i++) { // No fall: half way to each neighbour
+		if (get_point_step(i) != STEP_MODE_NONE) continue;
+		const int a = i > 0 ? (at[i - 1] + at[i]) / 2 : 0, b = i + 1 < pc ? (at[i] + at[i + 1]) / 2 : p_count - 1;
+		for (int k = a; k <= b; k++) f[k] = sc::STEP_NONE;
+	}
+	return f;
+}
+
+std::vector<sc::StepMark> ScatterPath::step_marks_along(int p_count) const {
+	std::vector<sc::StepMark> marks;
+	const std::vector<int> at = point_samples(p_count);
+	for (int i = 0; i + 1 < (int)at.size(); i++) { // the last point is the mouth: nothing below it to fall to
+		if (get_point_step(i) != STEP_MODE_FALL) continue;
+		sc::StepMark m;
+		m.i = std::min(p_count - 2, at[i]);
+		m.height = get_point_step_value_used(i, STEP_VALUE_HEIGHT);
+		m.pool_depth = get_point_step_value_used(i, STEP_VALUE_POOL_DEPTH);
+		m.pool_length = get_point_step_value_used(i, STEP_VALUE_POOL_LENGTH);
+		marks.push_back(m);
+	}
+	return marks;
+}
+
+void ScatterPath::step_params(float p_mean_width, float &r_slope, float &r_max, float &r_min, float &r_spacing, float &r_pool, float &r_pool_len) const {
+	r_slope = std::max(0.f, step_reach_slope) * 0.01f;
+	r_max = std::max(0.05f, step_max_height);
+	r_min = std::min(r_max, std::max(0.f, step_min_height));
+	r_spacing = step_spacing > 0.f ? step_spacing : 3.f * std::max(1.f, p_mean_width); // step-pool streams: 2-4 widths
+	r_pool = std::max(0.f, step_pool_depth);
+	r_pool_len = std::max(2.f, 0.75f * std::max(1.f, p_mean_width));
+}
+
+void ScatterPath::store_step_result(const std::vector<float> &p_pools, const PackedVector3Array &p_marks, const PackedFloat32Array &p_heights) const {
+	step_pools = p_pools;
+	if (p_marks != step_fall_marks) {
+		step_fall_marks = p_marks;
+		step_fall_heights = p_heights;
+		const_cast<ScatterPath *>(this)->update_gizmos();
+	} else {
+		step_fall_heights = p_heights;
+	}
 }
 
 int ScatterPath::get_point_handle_mode(int p_index) const {
@@ -262,7 +402,10 @@ void ScatterPath::set_curve_data(const Array &p_data) {
 	if (p_data.size() > 3) point_width_offsets = p_data[3]; // set first: the base re-scatters once at its end
 	if (p_data.size() > 4) point_handle_modes = p_data[4];
 	if (p_data.size() > 5) point_depth_offsets = p_data[5]; // P8
-	if (p_data.size() > 6) point_pins = p_data[6];
+	if (p_data.size() > 6) point_steps = p_data[6];
+	if (p_data.size() > 7) point_fall_heights = p_data[7];
+	if (p_data.size() > 8) point_pool_depths = p_data[8];
+	if (p_data.size() > 9) point_pool_lengths = p_data[9];
 	Array d = p_data;
 	if (p_data.size() >= 3) {
 		// P2: Auto points follow their neighbours, so dragging one point bends the curve smoothly around it
@@ -663,10 +806,6 @@ Ref<Material> ScatterPath::surface_material() {
 void ScatterPath::rebuild_surface_mesh() {
 	if (!is_inside_tree()) return;
 	ensure_mesh_node();
-	if (shape_waiting_carve && !sim_job && !preview_build) { // P7: the new channel is in the terrain now: simulate it
-		shape_waiting_carve = false;
-		call_deferred("start_simulation");
-	}
 	if (sim_active && mesh_type == 2 && get_enabled() && surface_mesh.is_valid()) {
 		// P4: the simulated water stays; if what it was made for changed, it is flagged (and re-run if asked)
 		const bool was = sim_stale;
@@ -738,7 +877,7 @@ void ScatterPath::rebuild_surface_mesh() {
 	}
 	// extent to each side (left, right) and, for water, the level
 	std::vector<float> el(n), er(n), lvl(n, 0.f);
-	const std::vector<float> dd_mesh = depth_offsets_along(n); // P8
+	const std::vector<float> dd_mesh = bed_offsets_along(n); // P8 + plunge pools
 	// a branch's water stops at its main river's edge (the main river's water carries on), so they don't overlap
 	std::vector<uint8_t> keep_row(n, 1);
 	if (water && is_branch()) {
@@ -917,11 +1056,23 @@ ScatterPath::~ScatterPath() {
 
 String ScatterPath::compute_sim_signature() const {
 	// the path, its settings and the ground along it: if any of these change, the result no longer fits
-	String s = UtilityFunctions::var_to_str(get_curve_data());
+	Array cd = get_curve_data();
+	bool steps_set = false; // all-Auto step modes: their entries (and a Fall's settings) don't count
+	if (cd.size() > 6) {
+		const PackedInt32Array stp = cd[6];
+		for (int i = 0; i < stp.size(); i++) steps_set = steps_set || stp[i] != 0;
+		if (!steps_set || !uses_bed_steps()) cd.resize(6);
+	}
+	String s = UtilityFunctions::var_to_str(cd);
 	s += UtilityFunctions::var_to_str(is_inside_tree() ? get_global_transform() : get_transform());
 	const float vals[] = { width, shoulder_width, depth, water_level, sim_discharge, sim_resolution, sim_corridor, max_cut, bank_angle, smoothing_length,
-		(float)height_mode, (float)downhill, (float)carve, steep_narrowing, width_random_min, width_random_max };
+		(float)height_mode, (float)downhill, (float)carve, steep_narrowing, width_random_min, width_random_max, sim_roughness };
 	for (float v : vals) s += String::num(v, 4) + ",";
+	if (uses_bed_steps()) {
+		const float sv[] = { step_reach_slope, step_max_height, step_min_height, step_spacing, step_pool_depth };
+		s += "steps:";
+		for (float v : sv) s += String::num(v, 4) + ",";
+	}
 	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
 	const PackedVector3Array cl = get_centerline(5.f);
 	if (ts) {
@@ -1050,14 +1201,9 @@ ScatterPath *ScatterPath::add_branch(const Vector3 &p_world) {
 		for (int i = 0; i < 3; i++) modes.push_back(HANDLE_AUTO);
 		PackedFloat32Array dep;
 		dep.resize(3);
-		PackedInt32Array pins;
-		pins.push_back(0);
-		pins.push_back(0);
-		pins.push_back(1); // the mouth stays on the main river
 		data.push_back(w);
 		data.push_back(modes);
 		data.push_back(dep);
-		data.push_back(pins);
 		b->set_curve_data(data);
 	}
 	(void)hw;
@@ -1150,7 +1296,7 @@ bool ScatterPath::start_simulation() {
 	for (Member &m : mem) {
 		const int n = m.cl.size();
 		m.ws = m.p->widths_along(n);
-		m.dd = m.p->depth_offsets_along(n);
+		m.dd = m.p->bed_offsets_along(n);
 		m.xs.resize(n);
 		m.zs.resize(n);
 		m.rad.resize(n);
@@ -1210,6 +1356,7 @@ bool ScatterPath::start_simulation() {
 	S.resize(nx, nz);
 	S.ox = x0;
 	S.oz = z0;
+	S.manning = std::min(0.5f, std::max(0.01f, sim_roughness)); // a network flows over the main river's bed
 	for (Member &m : mem) sc::mark_corridor(S, m.xs, m.zs, m.rad, m.nearest, m.dist);
 	// each cell belongs to the nearest river (its starting water, spring, mouth and, later, its mesh)
 	job->owner.assign((size_t)nx * nz, -1);
@@ -1344,31 +1491,23 @@ float ScatterPath::get_sim_progress() const {
 String ScatterPath::get_work_label() const {
 	if (sim_job) {
 		const String pct = String::num_int64((int64_t)std::lround(100.f * sim_job->progress.load())) + " %";
-		if (shape_fit_left > 0) return String("round ") + String::num_int64(shape_fit_iterations - shape_fit_left + 1) + "/" + String::num_int64(shape_fit_iterations) + String::utf8(" · ") + pct;
 		return String("simulating ") + pct;
 	}
-	if (shape_waiting_carve) return "carving the channel";
 	return String();
 }
 
 float ScatterPath::get_work_progress() const {
 	if (sim_job) return std::min(1.f, std::max(0.f, sim_job->progress.load()));
-	return shape_waiting_carve ? -1.f : 0.f;
+	return 0.f;
 }
 
 String ScatterPath::get_sim_status() const {
-	if (is_shaping() && !sim_job) return shape_message;
 	if (sim_job) {
-		if (shape_fit_left > 0) {
-			return String("Fitting round ") + String::num_int64(shape_fit_iterations - shape_fit_left + 1) + ": simulating " +
-					String::num_int64((int64_t)std::lround(100.f * sim_job->progress.load())) + " %";
-		}
 		return String("Simulating river ") + String::num_int64((int64_t)std::lround(100.f * sim_job->progress.load())) + " %  (" +
 				String::num_int64((int64_t)std::lround(sim_job->time.load())) + " s simulated)";
 	}
 	if (sim_active && sim_stale) return "Simulation out of date";
-	if (!shape_message.is_empty() && !sim_message.is_empty()) return shape_message + String::utf8("  ·  ") + sim_message;
-	return shape_message.is_empty() ? sim_message : shape_message;
+	return sim_message;
 }
 
 void ScatterPath::finish_simulation() {
@@ -1386,13 +1525,7 @@ void ScatterPath::finish_simulation() {
 	sim_job.reset();
 	if (job->cancel.load()) {
 		for (ScatterPath *p : members) {
-			if (!p) continue;
-			if (p->is_shaping()) { // P7: cancelling the simulation stops the fit rounds too
-				p->shape_fit_left = 0;
-				p->shape_waiting_carve = false;
-				p->shape_message = "Shaping stopped";
-			}
-			p->sim_message = "Simulation cancelled";
+			if (p) p->sim_message = "Simulation cancelled";
 		}
 		UtilityFunctions::print("ScatterPath '", get_name(), "': simulation cancelled; the water is unchanged.");
 		return;
@@ -1421,8 +1554,6 @@ void ScatterPath::finish_simulation() {
 		}
 		ur->commit_action(false); // already applied
 	}
-	for (ScatterPath *p : members)
-		if (p && p->is_inside_tree()) p->shape_after_simulation();
 }
 
 // This river's part of a (possibly shared) simulation: its mesh (the cells nearest to it), spill, levels, status.
@@ -1486,34 +1617,7 @@ void ScatterPath::apply_sim_result(const SimJob &p_job, int p_index) {
 	update_gizmos();
 }
 
-// ------------------------------------------------------------------ P7: Shape river
-int ScatterPath::widen_spilling_points(const String &p_action) {
-	if (!uses_simulated_levels() || bank.empty()) return 0;
-	const Array before = get_curve_data();
-	if (before.size() < 4) return 0;
-	PackedFloat32Array w = before[3];
-	int changed = 0;
-	for (int i = 0; i < w.size(); i++) {
-		const float add = suggest_widen(i);
-		if (add <= 0.f) continue;
-		w.set(i, w[i] + add);
-		changed++;
-	}
-	if (changed == 0) return 0;
-	Array after = before.duplicate();
-	after[3] = w;
-	set_curve_data(after);
-	ScatterEditorPlugin *pl = ScatterEditorPlugin::get_singleton();
-	EditorUndoRedoManager *ur = pl ? pl->get_undo_redo_manager() : nullptr;
-	if (ur) {
-		ur->create_action(p_action, UndoRedo::MERGE_DISABLE, this);
-		ur->add_do_method(this, "set_curve_data", get_curve_data());
-		ur->add_undo_method(this, "set_curve_data", before);
-		ur->commit_action(false);
-	}
-	return changed;
-}
-
+// ------------------------------------------------------------------ P6: reverse
 void ScatterPath::reverse_path() {
 	const Array before = get_curve_data();
 	if (before.size() < 3) return;
@@ -1556,183 +1660,6 @@ void ScatterPath::reverse_path() {
 	}
 }
 
-void ScatterPath::cancel_shaping() {
-	if (!is_shaping()) return;
-	shape_fit_left = 0;
-	shape_waiting_carve = false;
-	cancel_simulation();
-	shape_message = "Shaping stopped";
-}
-
-void ScatterPath::shape_after_simulation() {
-	if (shape_fit_left <= 0) return;
-	if (!sim_active) { // cancelled or failed: stop
-		shape_fit_left = 0;
-		return;
-	}
-	float worst = 1e30f;
-	const Ref<Curve3D> c = get_curve();
-	for (int i = 0; c.is_valid() && i < c->get_point_count(); i++) {
-		float f;
-		int side;
-		if (get_point_freeboard(i, f, side)) worst = std::min(worst, f);
-	}
-	shape_fit_left--;
-	if (worst >= 0.f && sim_spill <= 0.02f) {
-		shape_fit_left = 0;
-		shape_message = "Shaped and fitted: the water stays in the channel";
-		UtilityFunctions::print("ScatterPath '", get_name(), "': ", shape_message, ".");
-		return;
-	}
-	const int n = shape_fit_left > 0 ? widen_spilling_points("Fit river width") : 0;
-	if (n == 0) {
-		shape_fit_left = 0;
-		shape_message = String("Shaped; it still spills (") + String::num_int64((int64_t)std::lround(100.f * sim_spill)) +
-				" %). Lower sim_discharge, raise shape_freeboard, or widen the red points";
-		UtilityFunctions::print("ScatterPath '", get_name(), "': ", shape_message, ".");
-		return;
-	}
-	shape_message = String("Fitting: widened ") + String::num_int64(n) + " points, waiting for the new channel";
-	shape_waiting_carve = true; // simulate again once the terrain has the wider channel (rebuild_surface_mesh)
-}
-
-bool ScatterPath::shape_river() {
-	if (!is_inside_tree()) return false;
-	if (is_shaping() || sim_job) {
-		UtilityFunctions::push_warning("ScatterPath '", get_name(), "': already shaping or simulating.");
-		return false;
-	}
-	TerrainScatter *ts = get_scatter();
-	if (!ts || !ts->get_terrain_object()) {
-		UtilityFunctions::push_warning("ScatterPath '", get_name(), "': no Terrain3D to shape the river on.");
-		return false;
-	}
-	const PackedVector3Array guide = get_centerline(1.f);
-	if (guide.size() < 2) {
-		UtilityFunctions::push_warning("ScatterPath '", get_name(), "': the path needs at least 2 points.");
-		return false;
-	}
-	const Ref<Curve3D> c = get_curve();
-	const Transform3D xf = get_global_transform(), inv = xf.affine_inverse();
-	std::vector<float> gx, gz, px, pz;
-	for (int i = 0; i < guide.size(); i++) {
-		gx.push_back(guide[i].x);
-		gz.push_back(guide[i].z);
-	}
-	// drawn from the mouth? water flows from the high end: shape it from there
-	bool reversed = false;
-	{
-		const float h0 = ts->get_base_height(guide[0]), h1 = ts->get_base_height(guide[guide.size() - 1]);
-		if (std::isfinite(h0) && std::isfinite(h1) && h1 > h0 + 0.5f) {
-			std::reverse(gx.begin(), gx.end());
-			std::reverse(gz.begin(), gz.end());
-			reversed = true;
-		}
-	}
-	for (int i = 0; i < c->get_point_count(); i++) {
-		if (!is_point_pinned(i)) continue;
-		const Vector3 w = xf.xform(c->get_point_position(i));
-		px.push_back(w.x);
-		pz.push_back(w.z);
-	}
-	sc::ShapeParams sp;
-	sp.discharge = sim_discharge > 0.f ? sim_discharge : std::max(0.05f, width * std::max(0.1f, water_level) * 0.8f);
-	sp.follow_valley = shape_follow_valley;
-	sp.meander = shape_meander;
-	sp.freeboard = shape_freeboard;
-	sp.seed = (uint64_t)(int64_t)shape_seed * 0x9E3779B97F4A7C15ull + (uint64_t)String(get_name()).hash();
-	sp.max_slope = std::max(0.f, shape_max_slope) * 0.01f;
-	sp.max_fall = std::max(0.2f, shape_max_fall);
-	// a gentle river may have to swing well away from a line drawn straight down a slope
-	sp.search = shape_search_width > 0.f ? shape_search_width : (sp.max_slope > 0.f ? std::max(60.f, 6.f * sc::regime_width(sp.discharge)) : 3.f * sc::regime_width(sp.discharge));
-	// the ground as it is without this river's own trench (or the old channel would pull it back)
-	sc::GroundFn ground = [ts](float x, float z) { return ts->get_base_height(Vector3(x, 0.f, z)); };
-	const sc::ShapeResult r = sc::shape_river(gx, gz, px, pz, ground, sp);
-	if (!r.ok) {
-		UtilityFunctions::push_warning("ScatterPath '", get_name(), "': could not shape the river (is it over the terrain?).");
-		return false;
-	}
-	// the new points: Auto handles, no width offsets, the pools and riffles as depth offsets, pins kept
-	const int np = (int)r.points.size();
-	PackedVector3Array pos, tin, tout;
-	PackedFloat32Array widths, depths;
-	PackedInt32Array modes, pins;
-	const bool profile = !r.bed.empty(); // gentle river: the points carry the pool-and-drop bed (Follow curve)
-	const float shaped_depth = std::round((r.water_depth + std::max(0.f, shape_freeboard)) * 100.f) / 100.f;
-	for (int k = 0; k < np; k++) {
-		const int i = r.points[k];
-		const float h = ts->get_terrain_height(Vector3(r.x[i], 0.f, r.z[i]));
-		float y = (std::isfinite(h) ? h : xf.origin.y) + get_surface_offset();
-		if (profile) y = r.bed[i] + shaped_depth + get_surface_offset(); // the bank level over the bed (the carve takes depth off it)
-		const Vector3 w(r.x[i], y, r.z[i]);
-		pos.push_back(inv.xform(w));
-		tin.push_back(Vector3());
-		tout.push_back(Vector3());
-		widths.push_back(0.f);
-		depths.push_back(std::round(r.dd[i] * 100.f) / 100.f);
-		modes.push_back(k < (int)r.sharp.size() && r.sharp[k] ? HANDLE_SHARP : HANDLE_AUTO); // a fall's lip and foot: corners
-		pins.push_back(r.pinned[k]);
-	}
-	const Array before = get_curve_data();
-	Array after;
-	after.push_back(pos);
-	after.push_back(tin);
-	after.push_back(tout);
-	after.push_back(widths);
-	after.push_back(modes);
-	after.push_back(depths);
-	after.push_back(pins);
-	const float new_width = std::round(r.width * 10.f) / 10.f;
-	const float new_level = std::round(r.water_depth * 100.f) / 100.f;
-	const float new_depth = std::round((r.water_depth + std::max(0.f, shape_freeboard)) * 100.f) / 100.f;
-	const float new_q = std::round(sp.discharge * 100.f) / 100.f;
-	// where the course has to climb, a bed that keeps going down needs a gorge: allow that cut (bank_angle lays its
-	// walls back); beyond 25 m it's better to move the pins
-	float new_max_cut = max_cut;
-	if (!profile && height_mode == 0 && r.cut_needed > max_cut) new_max_cut = std::min(25.f, std::ceil((r.cut_needed + 0.5f) * 2.f) / 2.f);
-	const int new_height_mode = profile ? 1 : height_mode; // the profile is in the points' heights
-	struct Prop {
-		const char *name;
-		Variant now, then;
-	};
-	const Prop props[] = { { "width", width, new_width }, { "depth", depth, new_depth }, { "water_level", water_level, new_level },
-		{ "sim_discharge", sim_discharge, new_q }, { "mesh_type", mesh_type, 2 }, { "point_width_offsets", point_width_offsets, PackedFloat32Array() },
-		{ "max_cut", max_cut, new_max_cut }, { "height_mode", height_mode, new_height_mode }, { "bed_shape", bed_shape, 1 } };
-	ScatterEditorPlugin *pl = ScatterEditorPlugin::get_singleton();
-	EditorUndoRedoManager *ur = pl ? pl->get_undo_redo_manager() : nullptr;
-	if (ur) {
-		ur->create_action("Shape river", UndoRedo::MERGE_DISABLE, this);
-		for (const Prop &p : props) ur->add_do_property(this, p.name, p.then);
-		ur->add_do_method(this, "set_curve_data", after);
-		ur->add_undo_method(this, "set_curve_data", before);
-		for (const Prop &p : props) ur->add_undo_property(this, p.name, p.now);
-		ur->commit_action();
-	} else {
-		for (const Prop &p : props) set(p.name, p.then);
-		set_curve_data(after);
-	}
-	shape_message = String("Shaped: ") + String::num_int64(np) + " points, " + String::num(new_width, 1) + " m wide, water " + String::num(new_level, 2) + " m deep";
-	if (reversed) shape_message += String::utf8(" · it was drawn from the low end, so it now starts at the high end (the spring)");
-	if (profile) {
-		shape_message += String::utf8(" · steepest ") + String::num(100.f * r.steepest_before, 1) + " % along your line, reaches now at most " +
-				String::num(100.f * r.steepest_after, 1) + " %" + (r.falls > 0 ? String(", ") + String::num_int64(r.falls) + (r.falls == 1 ? " fall" : " falls") : String());
-	}
-	if (!profile && (new_max_cut > max_cut + 0.01f || r.cut_needed > 25.f)) {
-		shape_message += String::utf8(" · cuts a gorge up to ") + String::num(std::min(r.cut_needed, 25.f), 1) + " m deep through rises";
-	}
-	if (!profile && r.cut_needed > 25.f) {
-		UtilityFunctions::push_warning("ScatterPath '", get_name(), "': the course climbs ", String::num(r.cut_needed, 1),
-				" m somewhere: water can't flow there without a gorge deeper than 25 m, so it will pond and spill. Move the pins around the rise, or toward lower ground.");
-	}
-	UtilityFunctions::print("ScatterPath '", get_name(), "': ", shape_message, " (", String::num(sp.discharge, 2), " m3/s).");
-	if (shape_fit_iterations > 0) { // simulate and widen what spills, once the new channel is carved
-		shape_fit_left = shape_fit_iterations;
-		shape_waiting_carve = true;
-		shape_message += ". Fitting...";
-	}
-	return true;
-}
-
 // ------------------------------------------------------------------ P6: bank check
 void ScatterPath::compute_bank_report() {
 	bank.clear();
@@ -1747,7 +1674,7 @@ void ScatterPath::compute_bank_report() {
 	const bool simulated = uses_simulated_levels() && sim_levels.size() == n;
 	auto H = [&](float x, float z) { return ts->get_terrain_height(Vector3(x, 0.f, z)); };
 	const float reach_extra = shoulder_width + std::min(10.f, get_slope_reach()) + 2.f;
-	const std::vector<float> dd_bank = depth_offsets_along(n); // P8
+	const std::vector<float> dd_bank = bed_offsets_along(n); // P8 + plunge pools
 	bank.resize(n);
 	for (int i = 0; i < n; i++) {
 		BankSample &b = bank[i];
@@ -1910,6 +1837,26 @@ void ScatterPath::build_sim_mesh(const sc::RiverSim &S, const std::vector<int> *
 			fv[i] = S.v[i];
 			inset[i] = 1;
 		}
+	{ // the flow once over the wet 3x3: the shader moves its waves and foam along it, so cell-to-cell jitter would show
+		std::vector<float> su(n, 0.f), sv(n, 0.f);
+		for (int i : S.cells) {
+			if (!wet[i]) continue;
+			const int x = i % nx, z = i / nx;
+			float a = 0.f, b = 0.f;
+			int c = 0;
+			for (int dz = -1; dz <= 1; dz++)
+				for (int dx = -1; dx <= 1; dx++) {
+					if (!in(x + dx, z + dz) || !wet[S.idx(x + dx, z + dz)]) continue;
+					a += S.u[S.idx(x + dx, z + dz)];
+					b += S.v[S.idx(x + dx, z + dz)];
+					c++;
+				}
+			su[i] = a / (float)c;
+			sv[i] = b / (float)c;
+		}
+		fu.swap(su);
+		fv.swap(sv);
+	}
 	for (int pass = 0; pass < 2; pass++) {
 		for (int z = 0; z < nz; z++)
 			for (int x = 0; x < nx; x++) {
@@ -1943,8 +1890,8 @@ void ScatterPath::build_sim_mesh(const sc::RiverSim &S, const std::vector<int> *
 					const int j = S.idx(x + dx, z + dz);
 					if (!wet[j]) continue;
 					s += surf[j];
-					su += S.u[j];
-					sv += S.v[j];
+					su += fu[j];
+					sv += fv[j];
 					c++;
 				}
 			if (c == 0) continue;
@@ -1994,7 +1941,14 @@ void ScatterPath::build_sim_mesh(const sc::RiverSim &S, const std::vector<int> *
 				return inset[j] ? (p_u ? fu[j] : fv[j]) : (p_u ? fu[i] : fv[i]);
 			};
 			const float curl = (vel(x + 1, z, false) - vel(x - 1, z, false)) / (2.f * S.cell) - (vel(x, z + 1, true) - vel(x, z - 1, true)) / (2.f * S.cell);
-			const float foam = std::min(1.f, std::max(0.f, (sp - 1.2f) / 2.5f) + std::min(0.6f, std::fabs(curl) * 0.25f));
+			// whitewater where the flow nears critical (Froude number about 1: over lips, down chutes and falls), not
+			// wherever it's fast: a deep river runs fast and smooth. Eddies add a little where the water moves.
+			float foam = 0.f;
+			if (wet[i]) {
+				const float fr = sp / std::sqrt(9.81f * std::max(0.02f, S.d[i]));
+				const float moving = std::min(1.f, std::max(0.f, sp - 0.3f));
+				foam = std::min(1.f, std::max(0.f, (fr - 0.8f) / 0.5f) + std::min(0.35f, std::fabs(curl) * 0.15f) * moving);
+			}
 			st->set_uv(Vector2(wx, wz) / uvs);
 			st->set_uv2(Vector2(wx, wz)); // metres, world X / Z: the flow below is in the same frame
 			st->set_color(Color(1.f, 1.f, 1.f, 1.f)); // the simulation already slows the banks
@@ -2051,6 +2005,8 @@ void ScatterPath::_validate_property(PropertyInfo &p_property) const {
 		if (height_mode != 0) p_property.usage = PROPERTY_USAGE_STORAGE;
 	}
 	if (n == StringName("surface_offset") && height_mode == 1) p_property.usage = PROPERTY_USAGE_STORAGE;
+	if (String(n).begins_with("step_") && !uses_bed_steps()) p_property.usage = PROPERTY_USAGE_STORAGE; // stepped bed: its settings when on
+	if (n == StringName("bed_steps") && path_mode != 1) p_property.usage = PROPERTY_USAGE_STORAGE;
 	// E1: the mesh settings that apply to the chosen mesh type only
 	if (n == StringName("surface_mesh")) p_property.usage = PROPERTY_USAGE_STORAGE;
 	const bool none = mesh_type == 0;
@@ -2061,11 +2017,6 @@ void ScatterPath::_validate_property(PropertyInfo &p_property) const {
 	if (n == StringName("rebuild_mesh_now") && none) p_property.usage = PROPERTY_USAGE_NONE;
 	if (n == StringName("mesh_offset") && mesh_type != 1) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if (n == StringName("water_level") && mesh_type != 2) p_property.usage = PROPERTY_USAGE_STORAGE;
-	if (String(n).begins_with("shape_") && path_mode != 1) { // P7: rivers only
-		// the button is a Callable: never STORAGE (it would be written into the scene), just gone
-		p_property.usage = n == StringName("shape_river_now") ? PROPERTY_USAGE_NONE : PROPERTY_USAGE_STORAGE;
-		return;
-	}
 	// P4: the stored result is not edited by hand; the Simulation group only for water
 	if (n == StringName("sim_active") || n == StringName("sim_signature") || n == StringName("sim_spill") || n == StringName("sim_overflow_points") ||
 			n == StringName("sim_levels") || n == StringName("sim_in_master")) {
@@ -2121,6 +2072,13 @@ void ScatterPath::_bind_methods() {
 	SP_BIND_RANGE(max_cut, Variant::FLOAT, "0,50,0.1,or_greater,suffix:m")
 	SP_BIND_RANGE(bank_angle, Variant::FLOAT, "0,89,0.5,degrees")
 	SP_BIND_RANGE(steep_narrowing, Variant::FLOAT, "0,2,0.01")
+	ADD_GROUP("Stepped bed", "");
+	SP_BIND(bed_steps, Variant::BOOL)
+	SP_BIND_RANGE(step_reach_slope, Variant::FLOAT, "0,10,0.05,or_greater,suffix:%")
+	SP_BIND_RANGE(step_max_height, Variant::FLOAT, "0.05,20,0.05,or_greater,suffix:m")
+	SP_BIND_RANGE(step_min_height, Variant::FLOAT, "0,5,0.01,or_greater,suffix:m")
+	SP_BIND_RANGE(step_spacing, Variant::FLOAT, "0,200,0.5,or_greater,suffix:m")
+	SP_BIND_RANGE(step_pool_depth, Variant::FLOAT, "0,2,0.01,or_greater")
 	ADD_GROUP("Paint", "");
 	SP_BIND(center_textures, Variant::PACKED_INT32_ARRAY)
 	SP_BIND(shoulder_textures, Variant::PACKED_INT32_ARRAY)
@@ -2144,12 +2102,30 @@ void ScatterPath::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_point_depth_offsets", "value"), &ScatterPath::set_point_depth_offsets);
 	ClassDB::bind_method(D_METHOD("get_point_depth_offsets"), &ScatterPath::get_point_depth_offsets);
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "point_depth_offsets"), "set_point_depth_offsets", "get_point_depth_offsets");
-	ClassDB::bind_method(D_METHOD("set_point_pins", "value"), &ScatterPath::set_point_pins);
-	ClassDB::bind_method(D_METHOD("get_point_pins"), &ScatterPath::get_point_pins);
-	ADD_PROPERTY(PropertyInfo(Variant::PACKED_INT32_ARRAY, "point_pins", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_point_pins", "get_point_pins");
 	ClassDB::bind_method(D_METHOD("get_point_depth_offset", "index"), &ScatterPath::get_point_depth_offset);
 	ClassDB::bind_method(D_METHOD("set_point_depth_offset", "index", "offset"), &ScatterPath::set_point_depth_offset);
-	ClassDB::bind_method(D_METHOD("is_point_pinned", "index"), &ScatterPath::is_point_pinned);
+	ClassDB::bind_method(D_METHOD("set_point_steps", "value"), &ScatterPath::set_point_steps);
+	ClassDB::bind_method(D_METHOD("get_point_steps"), &ScatterPath::get_point_steps);
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_INT32_ARRAY, "point_steps", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_point_steps", "get_point_steps");
+	ClassDB::bind_method(D_METHOD("get_point_step", "index"), &ScatterPath::get_point_step);
+	ClassDB::bind_method(D_METHOD("set_point_step", "index", "mode"), &ScatterPath::set_point_step);
+	ClassDB::bind_method(D_METHOD("set_point_fall_heights", "value"), &ScatterPath::set_point_fall_heights);
+	ClassDB::bind_method(D_METHOD("get_point_fall_heights"), &ScatterPath::get_point_fall_heights);
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "point_fall_heights", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_point_fall_heights", "get_point_fall_heights");
+	ClassDB::bind_method(D_METHOD("set_point_pool_depths", "value"), &ScatterPath::set_point_pool_depths);
+	ClassDB::bind_method(D_METHOD("get_point_pool_depths"), &ScatterPath::get_point_pool_depths);
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "point_pool_depths", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_point_pool_depths", "get_point_pool_depths");
+	ClassDB::bind_method(D_METHOD("set_point_pool_lengths", "value"), &ScatterPath::set_point_pool_lengths);
+	ClassDB::bind_method(D_METHOD("get_point_pool_lengths"), &ScatterPath::get_point_pool_lengths);
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "point_pool_lengths", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_point_pool_lengths", "get_point_pool_lengths");
+	ClassDB::bind_method(D_METHOD("get_point_step_value", "index", "which"), &ScatterPath::get_point_step_value);
+	ClassDB::bind_method(D_METHOD("set_point_step_value", "index", "which", "value"), &ScatterPath::set_point_step_value);
+	ClassDB::bind_method(D_METHOD("get_point_step_value_used", "index", "which"), &ScatterPath::get_point_step_value_used);
+	BIND_CONSTANT(STEP_VALUE_HEIGHT);
+	BIND_CONSTANT(STEP_VALUE_POOL_DEPTH);
+	BIND_CONSTANT(STEP_VALUE_POOL_LENGTH);
+	ClassDB::bind_method(D_METHOD("get_step_fall_marks"), &ScatterPath::get_step_fall_marks);
+	ClassDB::bind_method(D_METHOD("get_step_fall_heights"), &ScatterPath::get_step_fall_heights);
 	ClassDB::bind_method(D_METHOD("set_point_handle_modes", "value"), &ScatterPath::set_point_handle_modes);
 	ClassDB::bind_method(D_METHOD("get_point_handle_modes"), &ScatterPath::get_point_handle_modes);
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_INT32_ARRAY, "point_handle_modes", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_point_handle_modes", "get_point_handle_modes");
@@ -2190,26 +2166,13 @@ void ScatterPath::_bind_methods() {
 	SP_BIND_RANGE(water_reflectivity, Variant::FLOAT, "0,3,0.01,or_greater")
 	SP_BIND_RANGE(water_caustics, Variant::FLOAT, "0,3,0.01,or_greater")
 	SP_BIND_RANGE(water_shore_softness, Variant::FLOAT, "0,5,0.01,or_greater")
-	ADD_GROUP("Shape river", "shape_");
-	SP_BIND_RANGE(shape_follow_valley, Variant::FLOAT, "0,1,0.01")
-	SP_BIND_RANGE(shape_search_width, Variant::FLOAT, "0,200,0.5,or_greater,suffix:m")
-	SP_BIND_RANGE(shape_meander, Variant::FLOAT, "0,1,0.01")
-	SP_BIND_RANGE(shape_freeboard, Variant::FLOAT, "0,3,0.01,or_greater,suffix:m")
-	SP_BIND_RANGE(shape_fit_iterations, Variant::INT, "0,10,1")
-	SP_BIND(shape_seed, Variant::INT)
-	SP_BIND(shape_pin_edited_points, Variant::BOOL)
-	SP_BIND_RANGE(shape_max_slope, Variant::FLOAT, "0,20,0.1,or_greater,suffix:%")
-	SP_BIND_RANGE(shape_max_fall, Variant::FLOAT, "0.2,20,0.1,or_greater,suffix:m")
 	ClassDB::bind_method(D_METHOD("reverse_path"), &ScatterPath::reverse_path);
-	ClassDB::bind_method(D_METHOD("get_btn_shape"), &ScatterPath::get_btn_shape);
-	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "shape_river_now", PROPERTY_HINT_TOOL_BUTTON, "Shape river,CurveEdit", PROPERTY_USAGE_EDITOR), "", "get_btn_shape");
-	ClassDB::bind_method(D_METHOD("shape_river"), &ScatterPath::shape_river);
-	ClassDB::bind_method(D_METHOD("cancel_shaping"), &ScatterPath::cancel_shaping);
 	ADD_GROUP("Simulation", "sim_");
 	SP_BIND_RANGE(sim_discharge, Variant::FLOAT, "0,500,0.01,or_greater,suffix:m³/s")
 	SP_BIND_RANGE(sim_resolution, Variant::FLOAT, "0,8,0.05,or_greater,suffix:m")
 	SP_BIND_RANGE(sim_corridor, Variant::FLOAT, "0,50,0.5,or_greater,suffix:m")
 	SP_BIND_RANGE(sim_max_time, Variant::FLOAT, "10,7200,10,or_greater,suffix:s")
+	SP_BIND_RANGE(sim_roughness, Variant::FLOAT, "0.02,0.2,0.005,or_greater")
 	SP_BIND_RANGE(sim_fall_thickness, Variant::FLOAT, "0,2,0.01,or_greater,suffix:m")
 	SP_BIND(sim_resimulate_on_change, Variant::BOOL)
 	ClassDB::bind_method(D_METHOD("get_btn_simulate"), &ScatterPath::get_btn_simulate);

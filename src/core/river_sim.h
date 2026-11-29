@@ -1,17 +1,25 @@
 // P4: river simulation. Engine-free, unit-tested in tests/core_test.cpp.
 //
-// A 2D shallow-water simulation on a grid around a river's centre line, using the "virtual pipes" scheme (O'Brien &
-// Hodgins 1995; Mei, Decaudin & Hu 2007): each cell holds a water depth over its ground, and water flows to its four
-// neighbours through pipes, driven by the difference in water surface height. It is stable with large time steps and
-// cheap per cell, which is why fast terrain-erosion simulators use it.
+// A 2D shallow-water simulation on a grid around a river's centre line. Each cell holds a water depth over its ground;
+// water moves through the faces between cells. The face flux follows the "local inertial" form of the shallow-water
+// equations (Bates, Horritt & Fewtrell 2010, the scheme of LISFLOOD-FP), with:
+//   - Manning bed friction, applied semi-implicitly: q' = (q - g h dt dEta/dx) / (1 + g dt n^2 |q| / h^(7/3)). Its
+//     steady state on a slope is Manning's normal flow, q = h^(5/3) sqrt(S) / n (n: ScatterPath.sim_roughness), at
+//     any cell size;
+//   - the flow depth at a face is max(surface) - max(ground), so water pours over a step's lip with the depth it has
+//     there, not with the height of the drop;
+//   - a Froude limit (|q| <= Fr h sqrt(g h), Fr = 1): at a fall's lip the flow is critical, as at a real free overfall,
+//     and on steep reaches the water can't race into a mm-thin sheet (the local inertial form is unstable there);
+//   - a little diffusion of the old flux with its neighbours (theta, de Almeida et al. 2012) against checkerboarding;
+//   - a volume limit: a cell never sends more water than it holds, so depths stay >= 0 and water is conserved.
+// The time step follows the wave speed (alpha 0.7 of the CFL limit).
 //
 // Only the cells near the river ("active") are simulated, so cost follows the river, not its bounding box.
 //   - source cells (around the first point) get the discharge;
 //   - outlet cells (around the last point) let everything above their outlet level drain away (a free outfall);
 //   - water that flows from an active cell into an inactive one leaves the simulation: that is spill, water that
 //     overflows the corridor, reported to you as "the river overflows its channel here".
-// Bed friction damps the pipe flow, more in shallow water, so the river settles into a steady state. Run step() until
-// steady() says so (outflow matches inflow and the depths stop changing), or until a time limit.
+// Run step() until steady() says so (outflow matches inflow and the depths stop changing), or until a time limit.
 #pragma once
 
 #include <algorithm>
@@ -29,7 +37,7 @@ struct RiverSim {
 	float ox = 0.f, oz = 0.f; // world position of the centre of cell (0, 0)
 	std::vector<float> b; // ground height per cell (all cells, inactive included)
 	std::vector<float> d; // water depth
-	std::vector<float> fl, fr, ft, fb; // outflow through the pipe to x-1, x+1, z-1, z+1 (m3/s)
+	std::vector<float> qx, qz; // flux per metre of face (m2/s) from cell i to i + 1 (qx) and to i + nx (qz)
 	std::vector<float> u, v; // velocity (m/s) along x and z
 	std::vector<uint8_t> kind;
 	std::vector<float> outlet_level; // per cell: water above this drains away (outlet cells only)
@@ -38,7 +46,9 @@ struct RiverSim {
 
 	float inflow = 1.f; // m3/s over all source cells (when source_rate is empty)
 	std::vector<float> source_rate; // optional, per cell: m3/s added there (several rivers, each with its own discharge)
-	float friction = 0.35f; // m/s: damping of the pipe flow is friction / depth per second
+	float manning = 0.035f; // bed roughness (s/m^(1/3)): 0.03 clean channel, 0.035 natural, 0.05 rocky / weedy
+	float froude_max = 1.f; // the fastest flow, as a Froude number (1 = critical, as over a fall's lip)
+	float theta = 0.9f; // 1 = no flux diffusion
 	float gravity = 9.81f;
 
 	double time = 0.0; // simulated seconds
@@ -46,6 +56,7 @@ struct RiverSim {
 	float outflow_rate = 0.f; // m3/s leaving (outlets + spill), smoothed
 	float change_rate = 1.f; // largest |depth change| per second in the last step, smoothed
 	float max_depth = 0.f;
+	float max_speed = 0.f; // m/s, from the last step
 
 	int idx(int x, int z) const { return z * nx + x; }
 	void resize(int p_nx, int p_nz) {
@@ -54,10 +65,8 @@ struct RiverSim {
 		const size_t n = (size_t)nx * nz;
 		b.assign(n, 0.f);
 		d.assign(n, 0.f);
-		fl.assign(n, 0.f);
-		fr.assign(n, 0.f);
-		ft.assign(n, 0.f);
-		fb.assign(n, 0.f);
+		qx.assign(n, 0.f);
+		qz.assign(n, 0.f);
 		u.assign(n, 0.f);
 		v.assign(n, 0.f);
 		kind.assign(n, INACTIVE);
@@ -67,8 +76,10 @@ struct RiverSim {
 	}
 	void finish_setup() {
 		cells.clear();
-		for (int i = 0; i < nx * nz; i++)
+		for (int i = 0; i < nx * nz; i++) {
 			if (kind[i] != INACTIVE) cells.push_back(i);
+			else d[i] = 0.f; // inactive cells are dry ground: water poured there is spill
+		}
 		max_depth = 0.f;
 		for (int i : cells) max_depth = std::max(max_depth, d[i]);
 	}
@@ -83,69 +94,89 @@ struct RiverSim {
 		return (float)(s * cell * cell);
 	}
 
-	// A stable time step for the current depths (a quarter of the shallow-water wave crossing a cell), at most p_max.
+	// A stable time step for the current depths and speeds (alpha 0.7 of the wave crossing a cell), at most p_max.
 	float stable_dt(float p_max = 0.25f) const {
-		const float c = std::sqrt(gravity * std::max(0.01f, max_depth));
-		return std::min(p_max, 0.25f * cell / c);
+		const float c = std::sqrt(gravity * std::max(0.01f, max_depth)) + max_speed;
+		return std::min(p_max, 0.7f * cell / std::max(1e-3f, c));
 	}
 
 	// One step of p_dt seconds.
 	void step(float p_dt) {
 		const float area = cell * cell;
-		const float k = p_dt * gravity * cell; // flux gain per metre of surface difference (pipe area = cell^2, length = cell)
-		auto surf = [&](int i) { return b[i] + d[i]; };
-		// 1. pipe fluxes, scaled so a cell never sends more water than it holds
+		const float g = gravity, n2 = manning * manning;
+		auto active = [&](int i) { return kind[i] != INACTIVE; };
+		// 1. face fluxes (local inertial, Manning friction, Froude limit)
+		auto face = [&](int a, int c, float q_old) {
+			const bool aa = active(a), ac = active(c);
+			if (!aa && !ac) return 0.f;
+			const float ea = b[a] + (aa ? d[a] : 0.f), ec = b[c] + (ac ? d[c] : 0.f);
+			const float hf = std::max(ea, ec) - std::max(b[a], b[c]);
+			if (hf < 1e-4f) return 0.f;
+			const float slope = (ec - ea) / cell;
+			float q = (q_old - g * hf * p_dt * slope) / (1.f + g * p_dt * n2 * std::fabs(q_old) / std::pow(hf, 7.f / 3.f));
+			const float qmax = froude_max * hf * std::sqrt(g * hf);
+			q = std::min(qmax, std::max(-qmax, q));
+			if (!aa) q = std::min(q, 0.f); // dry ground outside the corridor sends nothing back
+			if (!ac) q = std::max(q, 0.f);
+			return q;
+		};
+		auto smoothed = [&](const std::vector<float> &f, int i, int step_, bool has_prev, bool has_next) {
+			if (theta >= 1.f || !has_prev || !has_next) return f[i];
+			return theta * f[i] + 0.5f * (1.f - theta) * (f[i - step_] + f[i + step_]);
+		};
+		nqx.assign(qx.size(), 0.f);
+		nqz.assign(qz.size(), 0.f);
 		for (int i : cells) {
 			const int x = i % nx, z = i / nx;
-			const float h = surf(i);
-			const float damp = 1.f / (1.f + p_dt * friction / std::max(0.03f, d[i]));
-			auto pipe = [&](float f, int nx_, int nz_) {
-				if (nx_ < 0 || nz_ < 0 || nx_ >= nx || nz_ >= nz) return 0.f; // the grid's edge: a wall
-				const int j = idx(nx_, nz_);
-				const float hj = kind[j] == INACTIVE ? b[j] : surf(j); // inactive: dry ground, water poured there is spill
-				return std::max(0.f, f * damp + k * (h - hj));
-			};
-			float l = pipe(fl[i], x - 1, z), r = pipe(fr[i], x + 1, z), t = pipe(ft[i], x, z - 1), bo = pipe(fb[i], x, z + 1);
-			const float out = (l + r + t + bo) * p_dt;
-			if (out > 1e-12f) {
-				const float s = std::min(1.f, d[i] * area / out);
-				l *= s;
-				r *= s;
-				t *= s;
-				bo *= s;
-			}
-			fl[i] = l;
-			fr[i] = r;
-			ft[i] = t;
-			fb[i] = bo;
+			if (x + 1 < nx) nqx[i] = face(i, i + 1, smoothed(qx, i, 1, x > 0, x + 2 < nx));
+			if (z + 1 < nz) nqz[i] = face(i, i + nx, smoothed(qz, i, nx, z > 0, z + 2 < nz));
+			if (x > 0 && !active(i - 1)) nqx[i - 1] = face(i - 1, i, 0.f); // the face to an inactive neighbour isn't visited from it
+			if (z > 0 && !active(i - nx)) nqz[i - nx] = face(i - nx, i, 0.f);
 		}
-		// 2. depths and velocities from what flows in and out
+		qx.swap(nqx);
+		qz.swap(nqz);
+		// 2. a cell never sends more than it holds: scale its outgoing faces
+		scale.assign(d.size(), 1.f);
+		for (int i : cells) {
+			const int x = i % nx, z = i / nx;
+			float out = 0.f;
+			if (x + 1 < nx) out += std::max(0.f, qx[i]);
+			if (x > 0) out += std::max(0.f, -qx[i - 1]);
+			if (z + 1 < nz) out += std::max(0.f, qz[i]);
+			if (z > 0) out += std::max(0.f, -qz[i - nx]);
+			out *= cell * p_dt;
+			if (out > d[i] * area && out > 1e-12f) scale[i] = d[i] * area / out;
+		}
+		for (int i : cells) {
+			const int x = i % nx, z = i / nx;
+			auto lim = [&](std::vector<float> &f, int k, int donor_pos, int donor_neg) { f[k] *= f[k] > 0.f ? scale[donor_pos] : scale[donor_neg]; };
+			if (x + 1 < nx) lim(qx, i, i, i + 1);
+			if (z + 1 < nz) lim(qz, i, i, i + nx);
+			if (x > 0 && !active(i - 1)) lim(qx, i - 1, i - 1, i);
+			if (z > 0 && !active(i - nx)) lim(qz, i - nx, i - nx, i);
+		}
+		// 3. depths and velocities from what flows in and out
 		const int nsrc = std::max(1, source_count());
 		const bool per_cell = !source_rate.empty();
 		const float src_add = inflow * p_dt / (nsrc * area);
-		float worst = 0.f, deepest = 0.f;
+		float worst = 0.f, deepest = 0.f, fastest = 0.f;
 		double drained_now = 0.0, spilled_now = 0.0;
 		for (int i : cells) {
 			const int x = i % nx, z = i / nx;
-			auto in_from = [&](int nx_, int nz_, const std::vector<float> &f) {
-				if (nx_ < 0 || nz_ < 0 || nx_ >= nx || nz_ >= nz) return 0.f;
-				const int j = idx(nx_, nz_);
-				return kind[j] == INACTIVE ? 0.f : f[j];
-			};
-			const float in_l = in_from(x - 1, z, fr), in_r = in_from(x + 1, z, fl), in_t = in_from(x, z - 1, fb), in_b = in_from(x, z + 1, ft);
-			const float out = fl[i] + fr[i] + ft[i] + fb[i];
+			const float w = x > 0 ? qx[i - 1] : 0.f, e = x + 1 < nx ? qx[i] : 0.f; // + = flowing toward +x
+			const float nn = z > 0 ? qz[i - nx] : 0.f, s = z + 1 < nz ? qz[i] : 0.f;
 			// what goes into inactive neighbours leaves the simulation (overflow out of the corridor)
 			float lost = 0.f;
-			if (x > 0 && kind[idx(x - 1, z)] == INACTIVE) lost += fl[i];
-			if (x < nx - 1 && kind[idx(x + 1, z)] == INACTIVE) lost += fr[i];
-			if (z > 0 && kind[idx(x, z - 1)] == INACTIVE) lost += ft[i];
-			if (z < nz - 1 && kind[idx(x, z + 1)] == INACTIVE) lost += fb[i];
+			if (x + 1 < nx && !active(i + 1)) lost += std::max(0.f, e);
+			if (x > 0 && !active(i - 1)) lost += std::max(0.f, -w);
+			if (z + 1 < nz && !active(i + nx)) lost += std::max(0.f, s);
+			if (z > 0 && !active(i - nx)) lost += std::max(0.f, -nn);
 			if (lost > 0.f) {
-				spill_at[i] += lost * p_dt;
-				spilled_now += lost * p_dt;
+				spill_at[i] += lost * cell * p_dt;
+				spilled_now += lost * cell * p_dt;
 			}
 			const float d0 = d[i];
-			float d1 = std::max(0.f, d0 + p_dt * (in_l + in_r + in_t + in_b - out) / area);
+			float d1 = std::max(0.f, d0 + p_dt * (w - e + nn - s) / cell);
 			if (kind[i] == SOURCE) d1 += per_cell ? source_rate[i] * p_dt / area : src_add;
 			if (kind[i] == OUTLET) { // a free outfall: everything above the outlet level drains away
 				const float keep = std::max(0.f, outlet_level[i] - b[i]);
@@ -155,11 +186,17 @@ struct RiverSim {
 				}
 			}
 			d[i] = d1;
-			// velocity: mean flow through the cell in each direction over the mean depth
-			const float dbar = 0.5f * (d0 + d1);
-			if (dbar > 1e-3f) {
-				u[i] = 0.5f * (in_l - fl[i] + fr[i] - in_r) / (cell * dbar);
-				v[i] = 0.5f * (in_t - ft[i] + fb[i] - in_b) / (cell * dbar);
+			// velocity at the cell centre: the mean of its two faces' flux in each direction over the depth
+			if (d1 > 1e-3f) {
+				u[i] = 0.5f * (w + e) / d1;
+				v[i] = 0.5f * (nn + s) / d1;
+				const float lim_u = 4.f * std::sqrt(g * d1) + 1.f; // a nearly dry cell fed by a full face: not a real speed
+				const float sp = std::sqrt(u[i] * u[i] + v[i] * v[i]);
+				if (sp > lim_u) {
+					u[i] *= lim_u / sp;
+					v[i] *= lim_u / sp;
+				}
+				fastest = std::max(fastest, std::min(sp, lim_u));
 			} else {
 				u[i] = v[i] = 0.f;
 			}
@@ -167,6 +204,7 @@ struct RiverSim {
 			deepest = std::max(deepest, d1);
 		}
 		max_depth = deepest;
+		max_speed = fastest;
 		time += p_dt;
 		added += (double)total_inflow() * p_dt;
 		drained += drained_now;
@@ -190,6 +228,9 @@ struct RiverSim {
 	}
 	// Spill as a share of the inflow, from the totals so far.
 	float spill_share() const { return added > 0.0 ? (float)(spilled / added) : 0.f; }
+
+private:
+	std::vector<float> nqx, nqz, scale; // scratch, kept between steps
 };
 
 // Marks the cells within p_radius[i] of the polyline (p_x, p_z per sample) as WATER and stores, per cell, the nearest
