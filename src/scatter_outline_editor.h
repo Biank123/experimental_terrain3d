@@ -119,6 +119,9 @@ private:
 	void centre_and_radius(Vector2 &r_centre, float &r_radius) const;
 	Vector3 centre_world() const;
 	Vector3 radius_world() const;
+	// The resize diamond on screen: outside the shape, a fixed gap beyond its widest extent, between the points of the
+	// default circle, so it never sits on a point (points are picked first and would hide it).
+	bool radius_knob_screen(Camera3D *p_camera, Vector2 &r_screen) const;
 	HitKind pick(Camera3D *p_camera, const Vector2 &p_mouse, int &r_index) const;
 	bool mouse_inside_shape(Camera3D *p_camera, const Vector2 &p_mouse) const;
 	bool point_is_smooth(int p_index) const;

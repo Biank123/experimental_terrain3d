@@ -248,7 +248,21 @@ Vector3 ScatterOutlineEditor::radius_world() const {
 	centre_and_radius(c, r);
 	ScatterVolume *v = get_volume();
 	const float fallback = v ? v->get_global_position().y : 0.f;
-	return Vector3(c.x + r, draped_y(c.x + r, c.y, fallback), c.y);
+	// half-way between two points of the default 8-point circle (they sit at multiples of 45 degrees), toward +X/+Z
+	static const float dx = 0.92387953f, dz = 0.38268343f; // cos, sin 22.5 degrees
+	// r is the farthest point from the centre, so this lies on or outside the outline in any direction
+	const float x = c.x + dx * r, z = c.y + dz * r;
+	return Vector3(x, draped_y(x, z, fallback), z);
+}
+
+bool ScatterOutlineEditor::radius_knob_screen(Camera3D *p_camera, Vector2 &r_screen) const {
+	static constexpr float GAP_PX = 28.f; // beyond the shape's edge, so it stays clear of points at any zoom
+	Vector2 cs, es;
+	if (!to_screen(p_camera, centre_world(), cs) || !to_screen(p_camera, radius_world(), es)) return false;
+	Vector2 d = es - cs;
+	d = d.length() > 1.f ? d.normalized() : Vector2(1.f, 0.f);
+	r_screen = es + d * GAP_PX;
+	return true;
 }
 
 ScatterOutlineEditor::HitKind ScatterOutlineEditor::pick(Camera3D *p_camera, const Vector2 &p_mouse, int &r_index) const {
@@ -293,7 +307,7 @@ ScatterOutlineEditor::HitKind ScatterOutlineEditor::pick(Camera3D *p_camera, con
 	if (c->get_point_count() < (v->is_path() ? 2 : 3)) return HIT_NONE;
 	Vector2 s;
 	if (to_screen(p_camera, centre_world(), s) && s.distance_to(p_mouse) < PICK_PX) return HIT_CENTER;
-	if (to_screen(p_camera, radius_world(), s) && s.distance_to(p_mouse) < PICK_PX) return HIT_RADIUS;
+	if (radius_knob_screen(p_camera, s) && s.distance_to(p_mouse) < PICK_PX) return HIT_RADIUS;
 	return HIT_NONE;
 }
 
@@ -1532,8 +1546,11 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 			text(s + Vector2(-200.f, 30.f), label, HORIZONTAL_ALIGNMENT_CENTER, 400.f, Color(1, 1, 1));
 		}
 		const bool radius_hot = hover_kind == HIT_RADIUS || (dragging && drag_kind == HIT_RADIUS);
-		if (to_screen(p_camera, radius_world(), s)) {
+		Vector2 edge;
+		if (radius_knob_screen(p_camera, s)) {
 			const float r = radius_hot ? 10.f : 8.f;
+			// a thin dashed lead from the shape's edge to the diamond, so it reads as part of this volume
+			if (to_screen(p_camera, radius_world(), edge)) p_overlay->draw_dashed_line(edge, s, Color(base, 0.6f), 1.5f, 4.f, true, true);
 			PackedVector2Array diamond;
 			diamond.push_back(s + Vector2(0, -r));
 			diamond.push_back(s + Vector2(r, 0));
