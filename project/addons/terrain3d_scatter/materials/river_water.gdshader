@@ -214,10 +214,13 @@ void fragment() {
 	float foam = smoothstep(1.0 - famount, 1.0, fn * (0.35 + shallow)) * shallow;
 	// whitewater on rapids: steep or fast water breaks up
 	float rapid = clamp(steep * 2.0 + max(0.0, speed - 2.0) * 0.15, 0.0, 1.0) * clamp(rapids_foam * rapids_mult, 0.0, 2.0);
-	foam = max(foam, smoothstep(0.5, 1.0, fn + rapid * 0.45) * rapid * 0.85); // patches that break and re-form
-	if (simulated) { // P4: foam where the simulation found fast or swirling water
+	// a slow, much larger pattern varies how much breaks where, so long rapids don't repeat the same tile of foam
+	float macro = texture(foam_noise, UV2 / (foam_scale * 9.0) + vec2(0.31, 0.77) + vec2(TIME * 0.004, -TIME * 0.003)).r;
+	float vary = mix(0.55, 1.25, macro);
+	foam = max(foam, smoothstep(0.5, 1.0, fn + rapid * 0.45 * vary) * rapid * 0.85); // patches that break and re-form
+	if (simulated) { // P4: foam where the simulation found whitewater (near-critical flow, falls)
 		float sf = clamp(sim_data.x * rapids_mult, 0.0, 1.0);
-		foam = max(foam, smoothstep(0.45, 1.0, fn + sf * 0.5) * sf);
+		foam = max(foam, smoothstep(0.45, 1.0, fn + sf * 0.5 * vary) * sf);
 	}
 	// waterfalls: soft streaks along the river (UV2.y), at most 3x longer than wide, moved like the foam
 	// (path meshes only: their UV2.y runs along the river; a simulated mesh's UV2 is world X / Z)

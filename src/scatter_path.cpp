@@ -68,7 +68,7 @@ void ScatterPath::set_path_mode(int v) {
 		downhill = true;
 		height_mode = 0;
 		if (steep_narrowing <= 0.f) steep_narrowing = 0.5f; // P5: rapids on steep stretches
-		bed_steps = true; // almost flat reaches, the drop in falls (pool and drop)
+		// bed_steps stays as it is (off by default): a stepped bed is opt-in
 	}
 	notify_property_list_changed();
 	notify_changed();
@@ -1803,31 +1803,48 @@ void ScatterPath::build_sim_mesh(const sc::RiverSim &S, const std::vector<int> *
 	ensure_mesh_node();
 	const int nx = S.nx, nz = S.nz, n = nx * nz;
 	std::vector<uint8_t> wet(n, 0), inset(n, 0);
-	for (int i : S.cells)
-		if (S.d[i] > 0.004f) wet[i] = 1; // on a fall the water is a few mm thick: keep it (it's shown at least MIN_SHOWN deep)
 	auto in = [&](int x, int z) { return x >= 0 && z >= 0 && x < nx && z < nz; };
+	// How steeply the bed drops in the direction the water flows (rise over run, >= 0): a fall's lip and face, a chute.
+	// Along the flow, not to any neighbour: the bank walls beside the water are steep too, and counting them raised a
+	// rim of "fall" water all along the banks (a toothed edge on every diagonal stretch).
+	auto bed_at = [&](float fx, float fz, float fallback) { // bilinear, cell units
+		const int x0 = (int)std::floor(fx), z0 = (int)std::floor(fz);
+		const float tx = fx - (float)x0, tz = fz - (float)z0;
+		float s = 0.f, w = 0.f;
+		for (int k = 0; k < 4; k++) {
+			const int xx = x0 + (k & 1), zz = z0 + (k >> 1);
+			if (!in(xx, zz)) continue;
+			const float b = S.b[S.idx(xx, zz)];
+			if (b < -1.0e3f) continue;
+			const float wk = ((k & 1) ? tx : 1.f - tx) * ((k >> 1) ? tz : 1.f - tz);
+			s += b * wk;
+			w += wk;
+		}
+		return w > 1e-4f ? s / w : fallback;
+	};
+	std::vector<float> drop(n, 0.f);
+	for (int i : S.cells) {
+		const float sp = std::sqrt(S.u[i] * S.u[i] + S.v[i] * S.v[i]);
+		if (S.d[i] <= 0.004f || sp < 0.05f || S.b[i] < -1.0e3f) continue;
+		const int x = i % nx, z = i / nx;
+		const float down = bed_at((float)x + S.u[i] / sp, (float)z + S.v[i] / sp, S.b[i]);
+		drop[i] = std::max(0.f, (S.b[i] - down) / S.cell);
+	}
+	// on a fall the water is a few mm thick: keep it (it's shown at least MIN_SHOWN deep); a film that thin anywhere
+	// else is water creeping up a bank, which would draw the bank's stair-stepped grid outline
+	for (int i : S.cells)
+		if (S.d[i] > 0.025f || (S.d[i] > 0.004f && drop[i] > 0.25f)) wet[i] = 1;
 	// surface: thin sheets (rapids) lifted to at least MIN_SHOWN above the ground, so the water and the terrain don't
 	// flicker through each other; then smoothed twice over the wet 3x3 (the grid's steps would show), never below that
 	const float MIN_SHOWN = 0.06f;
 	// Falls: on a steep bed the simulated sheet is mm thin, and the flat triangles between grid vertices cut through
 	// the rock that bulges between them (the lip, ledges), so the rock shows through the water. Show it thicker there:
-	// sim_fall_thickness at a bed grade of 1 (45 deg) or more, less on gentler beds, nothing on flat water (pools stay
-	// exactly as simulated). The grade is the steepest drop to any of the 8 neighbours, so the lip of a fall counts too.
+	// sim_fall_thickness where the bed drops along the flow at a grade of 1 (45 deg) or more, less on gentler drops,
+	// nothing on flat water (pools stay exactly as simulated) and nothing beside a bank.
 	std::vector<float> extra(n, 0.f);
 	if (sim_fall_thickness > 0.f) {
-		for (int i : S.cells) {
-			if (!wet[i] || S.b[i] < -1.0e3f) continue;
-			const int x = i % nx, z = i / nx;
-			float g = 0.f;
-			for (int dz = -1; dz <= 1; dz++)
-				for (int dx = -1; dx <= 1; dx++) {
-					if ((dx == 0 && dz == 0) || !in(x + dx, z + dz)) continue;
-					const float bj = S.b[S.idx(x + dx, z + dz)];
-					if (bj < -1.0e3f) continue;
-					g = std::max(g, std::fabs(bj - S.b[i]) / (S.cell * ((dx != 0 && dz != 0) ? 1.41421356f : 1.f)));
-				}
-			extra[i] = sim_fall_thickness * std::min(1.f, g);
-		}
+		for (int i : S.cells)
+			if (wet[i]) extra[i] = sim_fall_thickness * std::min(1.f, std::max(0.f, (drop[i] - 0.15f) / 0.85f));
 	}
 	std::vector<float> surf(n, 0.f), fu(n, 0.f), fv(n, 0.f), tmp(n, 0.f);
 	for (int i : S.cells)
@@ -1917,6 +1934,42 @@ void ScatterPath::build_sim_mesh(const sc::RiverSim &S, const std::vector<int> *
 			quads.push_back(c4[0]);
 			for (int k = 0; k < 4; k++) used[c4[k]] = 1;
 		}
+	// foam per cell: whitewater where the flow nears critical (Froude number about 1: over lips, down chutes and falls),
+	// not wherever it's fast (a deep river runs fast and smooth); eddies add a little where the water moves. Faded out
+	// in water only a few cm deep (the edges: there the shader's shoreline foam takes over), then smoothed over the
+	// 3x3, so it comes in patches rather than cell by cell.
+	std::vector<float> foam_c(n, 0.f);
+	{
+		auto vel = [&](int i, int xx, int zz, bool p_u) {
+			if (!in(xx, zz)) return p_u ? fu[i] : fv[i];
+			const int j = S.idx(xx, zz);
+			return inset[j] ? (p_u ? fu[j] : fv[j]) : (p_u ? fu[i] : fv[i]);
+		};
+		std::vector<float> raw(n, 0.f);
+		for (int i : S.cells) {
+			if (!wet[i]) continue;
+			const int x = i % nx, z = i / nx;
+			const float sp = std::sqrt(fu[i] * fu[i] + fv[i] * fv[i]);
+			const float curl = (vel(i, x + 1, z, false) - vel(i, x - 1, z, false)) / (2.f * S.cell) - (vel(i, x, z + 1, true) - vel(i, x, z - 1, true)) / (2.f * S.cell);
+			const float fr = sp / std::sqrt(9.81f * std::max(0.02f, S.d[i]));
+			const float moving = std::min(1.f, std::max(0.f, sp - 0.3f));
+			const float deep = std::min(1.f, std::max(0.f, (S.d[i] - 0.03f) / 0.12f)) + std::min(1.f, drop[i]); // a fall's sheet is thin but white
+			raw[i] = std::min(1.f, deep) * std::min(1.f, std::max(0.f, (fr - 0.8f) / 0.5f) + std::min(0.35f, std::fabs(curl) * 0.15f) * moving);
+		}
+		for (int i = 0; i < n; i++) {
+			if (!inset[i]) continue;
+			const int x = i % nx, z = i / nx;
+			float s = 0.f;
+			int c = 0;
+			for (int dz = -1; dz <= 1; dz++)
+				for (int dx = -1; dx <= 1; dx++) {
+					if (!in(x + dx, z + dz) || !wet[S.idx(x + dx, z + dz)]) continue;
+					s += raw[S.idx(x + dx, z + dz)];
+					c++;
+				}
+			foam_c[i] = c > 0 ? s / (float)c : 0.f;
+		}
+	}
 	std::vector<int> vi(n, -1);
 	Ref<SurfaceTool> st;
 	st.instantiate();
@@ -1930,25 +1983,17 @@ void ScatterPath::build_sim_mesh(const sc::RiverSim &S, const std::vector<int> *
 			const int i = S.idx(x, z);
 			if (!used[i]) continue;
 			const float wx = S.ox + x * S.cell, wz = S.oz + z * S.cell;
-			auto sat = [&](int xx, int zz, float fb) { return in(xx, zz) && inset[S.idx(xx, zz)] ? surf[S.idx(xx, zz)] : fb; };
-			const float gx = (sat(x + 1, z, surf[i]) - sat(x - 1, z, surf[i])) / (2.f * S.cell);
-			const float gz = (sat(x, z + 1, surf[i]) - sat(x, z - 1, surf[i])) / (2.f * S.cell);
+			// the surface's slope from the wet vertices only: the ring dips under the bank, and counting it made every
+			// edge vertex look steep (rapids foam and tilted normals all along the shore); the ring itself lies flat
+			auto sat = [&](int xx, int zz, float fb) { return in(xx, zz) && wet[S.idx(xx, zz)] ? surf[S.idx(xx, zz)] : fb; };
+			float gx = 0.f, gz = 0.f;
+			if (wet[i]) {
+				gx = (sat(x + 1, z, surf[i]) - sat(x - 1, z, surf[i])) / (2.f * S.cell);
+				gz = (sat(x, z + 1, surf[i]) - sat(x, z - 1, surf[i])) / (2.f * S.cell);
+			}
 			const float steep = std::min(1.f, std::sqrt(gx * gx + gz * gz));
 			const float sp = std::sqrt(fu[i] * fu[i] + fv[i] * fv[i]);
-			auto vel = [&](int xx, int zz, bool p_u) {
-				if (!in(xx, zz)) return p_u ? fu[i] : fv[i];
-				const int j = S.idx(xx, zz);
-				return inset[j] ? (p_u ? fu[j] : fv[j]) : (p_u ? fu[i] : fv[i]);
-			};
-			const float curl = (vel(x + 1, z, false) - vel(x - 1, z, false)) / (2.f * S.cell) - (vel(x, z + 1, true) - vel(x, z - 1, true)) / (2.f * S.cell);
-			// whitewater where the flow nears critical (Froude number about 1: over lips, down chutes and falls), not
-			// wherever it's fast: a deep river runs fast and smooth. Eddies add a little where the water moves.
-			float foam = 0.f;
-			if (wet[i]) {
-				const float fr = sp / std::sqrt(9.81f * std::max(0.02f, S.d[i]));
-				const float moving = std::min(1.f, std::max(0.f, sp - 0.3f));
-				foam = std::min(1.f, std::max(0.f, (fr - 0.8f) / 0.5f) + std::min(0.35f, std::fabs(curl) * 0.15f) * moving);
-			}
+			const float foam = foam_c[i];
 			st->set_uv(Vector2(wx, wz) / uvs);
 			st->set_uv2(Vector2(wx, wz)); // metres, world X / Z: the flow below is in the same frame
 			st->set_color(Color(1.f, 1.f, 1.f, 1.f)); // the simulation already slows the banks

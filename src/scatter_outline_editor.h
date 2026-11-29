@@ -37,7 +37,7 @@ class ScatterVolume;
 // Every edit is one undo step (EditorUndoRedoManager).
 class ScatterOutlineEditor {
 public:
-	enum HitKind { HIT_NONE, HIT_POINT, HIT_CENTER, HIT_RADIUS, HIT_TANGENT_IN, HIT_TANGENT_OUT, HIT_HEIGHT, HIT_WIDTH };
+	enum HitKind { HIT_NONE, HIT_POINT, HIT_CENTER, HIT_RADIUS, HIT_TANGENT_IN, HIT_TANGENT_OUT, HIT_HEIGHT, HIT_WIDTH, HIT_AXIS };
 
 	explicit ScatterOutlineEditor(ScatterEditorPlugin *p_plugin) : plugin(p_plugin) {}
 
@@ -96,6 +96,8 @@ private:
 
 	HitKind hover_kind = HIT_NONE;
 	int hover_index = -1;
+	int hover_axis = -1; // HIT_AXIS: which arrow (see axis_arrow)
+	mutable int picked_axis = -1; // set by pick() when it returns HIT_AXIS
 	int selected = -1;
 
 	bool dragging = false;
@@ -113,6 +115,12 @@ private:
 	Vector3 drag_knob; // P2: where a path's tangent knob is being dragged to (world)
 	bool drag_snap_ground = false; // P2: Ctrl while dragging a path point (Follow curve): onto the ground
 	int drag_old_height_mode = -1; // D3: the path's height_mode before a height drag (-1 = not a path)
+	// axis drag (an X / Y / Z arrow): which arrow (-1 = none), its screen direction and scale, metres moved so far
+	int drag_axis = -1;
+	Vector2 drag_axis_dir;
+	float drag_axis_px_per_m = 1.f;
+	float drag_axis_metres = 0.f;
+	Vector3 drag_axis_origin; // the point or handle where the drag started (world)
 
 	String message; // shown in the viewport hint for a few seconds (e.g. "needs at least 3 points")
 	float message_timer = 0.f;
@@ -137,6 +145,11 @@ private:
 	bool height_knob_screen(Camera3D *p_camera, Vector2 &r_screen) const;
 	// D3: world position of the width knob (on the right edge at the selected path point)
 	bool width_knob_world(Vector3 &r_world) const;
+	// Axis arrows of the selected path point and its handles. p_code = target x 3 + axis: target 0 the point, 1 its in
+	// handle, 2 its out handle; axis 0 X, 1 Y, 2 Z (the point's Y is the height knob). r_base / r_tip on screen,
+	// r_origin the point or handle (world), r_px_per_m: screen pixels per metre along the axis there. False when that
+	// arrow isn't shown (no such handle, or the axis points at the camera).
+	bool axis_arrow(Camera3D *p_camera, int p_code, Vector2 &r_base, Vector2 &r_tip, Vector3 *r_origin = nullptr, float *r_px_per_m = nullptr) const;
 
 	// editing
 	void begin_drag(HitKind p_kind, int p_index, const Vector3 &p_hit);
@@ -144,6 +157,8 @@ private:
 	void end_drag(bool p_commit);
 	void update_height_drag(const Vector2 &p_mouse, bool p_fine);
 	void update_path_tangent_drag(Camera3D *p_camera, const Vector2 &p_mouse, bool p_vertical, bool p_ground);
+	void apply_tangent_knob(); // the dragged handle to drag_knob (the other side follows its handle mode)
+	void update_axis_drag(const Vector2 &p_mouse, bool p_fine);
 	void set_point_handle_mode(int p_index, int p_mode);
 	bool ray_plane_y(Camera3D *p_camera, const Vector2 &p_mouse, float p_y, Vector3 &r_hit) const;
 	float metres_per_px(Camera3D *p_camera, const Vector3 &p_world) const;

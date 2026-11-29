@@ -256,7 +256,8 @@ Set `width`, `shoulder_width`, and optionally `bank_curve` (cross-section) and `
 | Add a point | Shift+click near the line; Shift+click past an end extends the path |
 | Delete a point | Alt+click |
 | Bend | Drag a yellow handle; Shift+drag tilts it, Ctrl+drag puts it on the ground |
-| Point height | Drag the arrow knob above the point, or Alt+wheel (Shift: 1 m steps) |
+| Point height | Drag the green arrow knob above the point, or Alt+wheel (Shift: 1 m steps) |
+| Move along one axis (paths) | Drag an axis arrow: X (red) and Z (blue) on the selected point, X / Y (green) / Z on each of its handles. Shift: fine |
 | Point width | Drag the round knob on the edge, or Ctrl+wheel (Shift: 1 m steps) |
 
 The **Path tools** panel at the bottom left of the 3D view is grouped as follows:
@@ -280,7 +281,7 @@ slopes back to a natural angle, and `steep_narrowing` narrows the path on steep 
 
 **Stepped bed (rivers):** real rivers are almost flat along their reaches. Where the land falls faster they don't
 run down it as one steep ramp: they collect the drop into steps and waterfalls with calm pools between them ("pool and
-drop"; step-pool streams have steps 2–4 channel widths apart). With `bed_steps` on (choosing River turns it on), the
+drop"; step-pool streams have steps 2–4 channel widths apart). With `bed_steps` on (off by default), the
 carve keeps every reach at most `step_reach_slope` steep (1 %) and puts the remaining drop into falls up to
 `step_max_height` (1.5 m), with a plunge pool below each (`step_pool_depth`). `step_min_height` and `step_spacing`
 give medium slopes many small steps rather than a few tall ones. Follow terrain steps the smoothed ground, Follow
@@ -450,7 +451,8 @@ default); undo restores it. Nodes freed from a script are not cleaned up: call `
   with `negative = true` load as `mode` Hole.
 - Paths created before handle support start with sharp points; use **Smooth all**.
 - Bank limits (`max_cut`, `bank_angle`) are on by default and apply to existing paths on their next update.
-- **Stepped bed:** existing rivers keep their old bed until you turn on `bed_steps`. New rivers turn it on.
+- **Stepped bed:** off by default, for new and existing rivers. Turn on `bed_steps` where you want it. A river saved
+  with it on keeps it.
 - **Fall points** now make a fall of exactly their own height, instead of collecting the drop down to the next
   point. Existing Fall points start at `step_max_height`; set **Fall** in the Path tools panel for a taller or
   smaller one.
