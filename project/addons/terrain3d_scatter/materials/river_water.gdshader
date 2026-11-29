@@ -1,4 +1,4 @@
-// Terrain3D Scatter (E1): default river water for ScatterPath meshes with mesh_type "Water surface".
+// Terrain3D Scatter (E1, P3): default river water for ScatterPath meshes with mesh_type "Water surface".
 //
 // What makes it look like water:
 //   - light is absorbed with the distance it travels through the water (Beer-Lambert, per colour: red goes first),
@@ -6,13 +6,19 @@
 //   - the bed is seen refracted through the waves (screen texture), never objects above the surface;
 //   - Fresnel: reflections of the sky and surroundings (Godot's own: sky, reflection probes, SSR) take over at
 //     grazing angles, the water is see-through when you look down into it;
-//   - two layers of wave normals flow downstream (UV2 runs along the path in metres, so draw rivers from the spring
-//     to the mouth), faster in the middle than at the banks, without the stretching of a plain scroll;
-//   - foam where the water is shallow (banks, stones) drifting with the current, soft edges where it meets the ground;
+//   - two layers of wave normals flow with the current, faster in the middle than at the banks, without the stretching
+//     of a plain scroll;
+//   - foam where the water is shallow, whitewater on rapids, streaks on waterfalls, soft edges at the ground;
 //   - caustics flickering on the bed in shallow water.
 //
-// Needs the Forward+ or Mobile renderer (depth and screen textures). Every value is a uniform: duplicate the material
-// (river_water.tres) to make a muddy river, a glacier stream or a dark forest creek.
+// Two levels of settings:
+//   - the uniforms below are the defaults, shared by every river using this material (river_water.tres);
+//   - each ScatterPath adjusts its own river through instance uniforms (its "Water" group): a colour preset and
+//     multipliers (1 = this material's value), so rivers can differ without copies of the material.
+// The mesh tells the shader where the water goes (CUSTOM0: flow direction in UV2 space, speed factor, steepness), so
+// the flow follows the path either way and, after a simulation, the simulated current.
+//
+// Needs the Forward+ or Mobile renderer (depth and screen textures).
 shader_type spatial;
 render_mode blend_mix, depth_draw_always, cull_disabled, diffuse_burley, specular_schlick_ggx;
 
@@ -38,6 +44,8 @@ uniform float flow_speed = 0.9;
 uniform float edge_speed : hint_range(0.0, 1.0) = 0.3;
 /** Seconds per flow cycle (shorter = less distortion, longer = less visible pulsing). */
 uniform float flow_cycle = 1.6;
+/** How much faster (and rougher) the water gets on steep stretches. */
+uniform float steep_speedup : hint_range(0.0, 4.0) = 1.5;
 
 group_uniforms surface;
 uniform float roughness : hint_range(0.0, 1.0) = 0.025;
@@ -54,6 +62,10 @@ uniform float foam_depth = 0.3;
 uniform float foam_amount : hint_range(0.0, 1.0) = 0.55;
 /** Metres per tile of the foam pattern. */
 uniform float foam_scale = 2.5;
+/** Whitewater on rapids (steep or fast water). */
+uniform float rapids_foam : hint_range(0.0, 1.0) = 0.6;
+/** Steepness (0..1, 1 = 45 degrees) where the surface turns into a waterfall: soft white streaks along the flow. */
+uniform float waterfall_steepness : hint_range(0.0, 1.0) = 0.8;
 
 group_uniforms caustics;
 uniform float caustics : hint_range(0.0, 3.0) = 0.7;
@@ -61,14 +73,49 @@ uniform float caustics : hint_range(0.0, 3.0) = 0.7;
 uniform float caustics_scale = 2.2;
 group_uniforms;
 
+// --- per river (ScatterPath "Water" group). Multipliers: 1 = the material's value. Colours: x < 0 = the material's.
+instance uniform float flow_speed_mult = 1.0;
+/** Degrees: turns the current against the river's direction (cross-currents in bends). */
+instance uniform float flow_turn = 0.0;
+instance uniform float wave_strength_mult = 1.0;
+instance uniform float wave_size_mult = 1.0;
+instance uniform float foam_mult = 1.0;
+instance uniform float rapids_mult = 1.0;
+instance uniform float refraction_mult = 1.0;
+instance uniform float reflectivity_mult = 1.0;
+instance uniform float caustics_mult = 1.0;
+instance uniform float shore_mult = 1.0;
+instance uniform vec3 river_absorption = vec3(-1.0);
+instance uniform vec3 river_scatter = vec3(-1.0); // linear colour
+instance uniform float river_turbidity = -1.0;
+
 uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap, repeat_disable;
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest, repeat_disable;
+
+varying vec4 flow_data; // xy flow direction (UV2 space), z speed factor, w steepness 0..1
+
+void vertex() {
+	flow_data = CUSTOM0;
+}
 
 // View-space position of the opaque scene behind the water at screen position p_uv.
 vec3 scene_view(vec2 p_uv, mat4 p_inv_proj) {
 	float d = texture(depth_tex, p_uv).r;
 	vec4 v = p_inv_proj * vec4(p_uv * 2.0 - 1.0, d, 1.0); // Forward+ / Mobile NDC
 	return v.xyz / v.w;
+}
+
+// The foam noise moved along p_flow the same way (two phases, crossfaded). A plain scroll (uv - flow * TIME) shears
+// into thin sharp lines wherever the speed changes across the river, worse every second. The contrast is restored
+// after the crossfade, so the foam doesn't pulse.
+float flow_noise(vec2 p_uv, vec2 p_flow, float p_t) {
+	float p0 = fract(p_t);
+	float p1 = fract(p_t + 0.5);
+	float w0 = 1.0 - abs(1.0 - 2.0 * p0);
+	float a = texture(foam_noise, p_uv - p_flow * p0).r;
+	float b = texture(foam_noise, p_uv - p_flow * p1 + vec2(0.37, 0.61)).r;
+	float v = mix(b, a, w0) - 0.5;
+	return clamp(v / max(0.5, sqrt(w0 * w0 + (1.0 - w0) * (1.0 - w0))) + 0.5, 0.0, 1.0);
 }
 
 // A normal map moved along p_flow (uv units per cycle) in two phases half a cycle apart, crossfaded, so the speed
@@ -83,13 +130,27 @@ vec3 flow_normal(sampler2D p_tex, vec2 p_uv, vec2 p_flow, float p_t, float p_sca
 }
 
 void fragment() {
-	// --- waves, flowing downstream (UV2: x across, y along the path, in metres; COLOR.a: 1 centre, 0 banks)
-	float speed = flow_speed * mix(edge_speed, 1.0, COLOR.a);
-	vec2 flow = vec2(0.0, speed * flow_cycle);
+	// --- the current: from the mesh (along the path, reversed, or simulated); older meshes without it flow along UV2.y
+	vec2 fdir = flow_data.xy;
+	float fspeed = flow_data.z;
+	float steep = clamp(flow_data.w, 0.0, 1.0);
+	if (dot(fdir, fdir) < 1e-4) {
+		fdir = vec2(0.0, 1.0);
+		fspeed = 1.0;
+		steep = 0.0;
+	}
+	fdir = normalize(fdir);
+	float turn = radians(flow_turn);
+	fdir = vec2(fdir.x * cos(turn) - fdir.y * sin(turn), fdir.x * sin(turn) + fdir.y * cos(turn));
+	float speed = flow_speed * flow_speed_mult * fspeed * mix(edge_speed, 1.0, COLOR.a) * (1.0 + steep * steep_speedup);
+	vec2 flow = fdir * speed * flow_cycle;
 	float t = TIME / flow_cycle;
-	vec3 na = flow_normal(normal_a, UV2, flow, t, wave_scale_a);
-	vec3 nb = flow_normal(normal_b, UV2, flow * 1.25, t + 0.25, wave_scale_b);
-	vec3 n = normalize(vec3(na.xy + nb.xy * 0.6, na.z * nb.z)); // whiteout blend
+
+	// --- waves
+	float wsize = max(0.05, wave_size_mult);
+	vec3 na = flow_normal(normal_a, UV2, flow, t, wave_scale_a * wsize);
+	vec3 nb = flow_normal(normal_b, UV2, flow * 1.25, t + 0.25, wave_scale_b * wsize);
+	vec3 n = normalize(vec3(na.xy + nb.xy * (0.6 + steep * 0.8), na.z * nb.z)); // whiteout blend; choppier on rapids
 	float dist = length(VERTEX);
 	float far = clamp(dist / 250.0, 0.0, 1.0);
 	n = normalize(mix(n, vec3(0.0, 0.0, 1.0), far * 0.75)); // calmer far away: no shimmering
@@ -97,8 +158,7 @@ void fragment() {
 
 	// --- depth of the water under this pixel, measured at right angles to the water surface (not straight down): on a
 	// river running down a slope, seen from below, the ground behind a pixel is higher than the pixel itself, so a
-	// height difference reads 0 there and the water faded out. The distance to the surface's plane is right from any
-	// side. The geometric normal (before the waves), turned to face up (back faces are drawn too).
+	// height difference reads 0 there. The geometric normal (before the waves), turned to face up (back faces too).
 	vec3 surf_n = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
 	if (surf_n.y < 0.0) surf_n = -surf_n;
 	vec3 surf_v = VERTEX;
@@ -108,7 +168,7 @@ void fragment() {
 	float depth_here = max(0.0, dot(surf_w - bed_w, surf_n));
 
 	// --- refraction: the bed shifted by the waves, less in very shallow water and far away
-	vec2 ruv = SCREEN_UV + n.xy * refraction * clamp(depth_here * 1.5, 0.0, 1.0) / (1.0 + dist * 0.04);
+	vec2 ruv = SCREEN_UV + n.xy * refraction * refraction_mult * clamp(depth_here * 1.5, 0.0, 1.0) / (1.0 + dist * 0.04);
 	vec3 rbed_v = scene_view(ruv, INV_PROJECTION_MATRIX);
 	if (rbed_v.z > surf_v.z - 0.01) { // that pixel is in front of the water (a rock above it): don't refract it in
 		ruv = SCREEN_UV;
@@ -125,30 +185,46 @@ void fragment() {
 	float c1 = texture(foam_noise, cuv + vec2(TIME * 0.045, TIME * 0.03)).r;
 	float c2 = texture(foam_noise, cuv * 1.37 - vec2(TIME * 0.035, -TIME * 0.05)).r;
 	float caus = pow(1.0 - abs(c1 - c2), 10.0);
-	bed *= 1.0 + caustics * caus * exp(-rdepth * 0.9) * clamp(rdepth * 4.0, 0.0, 1.0);
+	bed *= 1.0 + caustics * caustics_mult * caus * exp(-rdepth * 0.9) * clamp(rdepth * 4.0, 0.0, 1.0);
 
-	// --- absorption and scattering (per colour)
-	vec3 sigma = absorption * (1.0 + turbidity);
+	// --- absorption and scattering (per colour): the river's preset, or this material's colour
+	vec3 absorb = river_absorption.x >= 0.0 ? river_absorption : absorption;
+	vec3 scat = river_scatter.x >= 0.0 ? river_scatter : scatter_color;
+	float turb = river_turbidity >= 0.0 ? river_turbidity : turbidity;
+	vec3 sigma = absorb * (1.0 + turb);
 	vec3 trans = exp(-sigma * path);
-	vec3 inscatter = scatter_color * (1.0 + turbidity * 0.6) * (1.0 - trans);
+	vec3 inscatter = scat * (1.0 + turb * 0.6) * (1.0 - trans);
 
 	// --- foam: shallow spots and the banks, drifting with the current
 	float shallow = 1.0 - smoothstep(0.0, foam_depth, depth_here);
-	vec2 fuv = (UV2 - vec2(0.0, TIME * speed)) / foam_scale;
-	float fn = texture(foam_noise, fuv).r * 0.65 + texture(foam_noise, fuv * 2.3 + 0.5).r * 0.35;
-	float foam = smoothstep(1.0 - foam_amount, 1.0, fn * (0.35 + shallow)) * shallow;
-	foam = clamp(foam, 0.0, 1.0);
+	vec2 fuv = UV2 / foam_scale;
+	vec2 fflow = flow / foam_scale; // per cycle, in foam tiles
+	float fn = flow_noise(fuv, fflow, t + 0.1) * 0.65 + flow_noise(fuv * 2.3 + 0.5, fflow * 2.3, t + 0.6) * 0.35;
+	float famount = clamp(foam_amount * foam_mult, 0.0, 1.0);
+	float foam = smoothstep(1.0 - famount, 1.0, fn * (0.35 + shallow)) * shallow;
+	// whitewater on rapids: steep or fast water breaks up
+	float rapid = clamp(steep * 2.0 + max(0.0, speed - 2.0) * 0.15, 0.0, 1.0) * clamp(rapids_foam * rapids_mult, 0.0, 2.0);
+	foam = max(foam, smoothstep(0.5, 1.0, fn + rapid * 0.45) * rapid * 0.85); // patches that break and re-form
+	// waterfalls: soft streaks along the river (UV2.y), at most 3x longer than wide, moved like the foam
+	float fall = smoothstep(waterfall_steepness, min(1.0, waterfall_steepness + 0.15), steep);
+	if (fall > 0.0) {
+		vec2 suv = vec2(UV2.x / (foam_scale * 0.6), UV2.y / (foam_scale * 1.8));
+		vec2 sflow = vec2(flow.x / (foam_scale * 0.6), flow.y / (foam_scale * 1.8));
+		float streak = flow_noise(suv, sflow, t + 0.3) * 0.6 + flow_noise(suv * 2.1 + 0.3, sflow * 2.1, t + 0.8) * 0.4;
+		foam = max(foam, smoothstep(0.25, 0.85, streak) * 0.75 * fall);
+	}
+	foam = clamp(foam, 0.0, 1.0) * (1.0 - far * 0.5); // less far away (it would only shimmer)
 
 	// --- Fresnel (F0 of water = 0.02): what isn't reflected is the light coming out of the water
 	float ndv = clamp(dot(nv, VIEW), 0.0, 1.0);
-	float fres = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+	float fres = clamp((0.02 + 0.98 * pow(1.0 - ndv, 5.0)) * reflectivity_mult, 0.0, 1.0);
 
 	EMISSION = bed * trans * (1.0 - fres) * (1.0 - foam); // already lit: the scene behind, seen through the water
 	ALBEDO = mix(inscatter, foam_color, foam); // lit by the sun and sky like any surface
 	METALLIC = 0.0;
-	SPECULAR = 0.25; // F0 0.02
-	ROUGHNESS = mix(roughness + far * 0.04, 0.75, foam);
+	SPECULAR = clamp(0.25 * reflectivity_mult, 0.0, 1.0); // F0 0.02 at 1
+	ROUGHNESS = mix(roughness + far * 0.04 + steep * 0.08, 0.75, foam);
 	NORMAL_MAP = n * 0.5 + 0.5;
-	NORMAL_MAP_DEPTH = normal_strength * (1.0 - foam * 0.6);
-	ALPHA = clamp(depth_here / max(0.001, shore_fade), 0.0, 1.0); // soft where it meets the ground
+	NORMAL_MAP_DEPTH = normal_strength * wave_strength_mult * (1.0 - foam * 0.6) * (1.0 + steep * 0.5);
+	ALPHA = clamp(depth_here / max(0.001, shore_fade * shore_mult), 0.0, 1.0); // soft where it meets the ground
 }

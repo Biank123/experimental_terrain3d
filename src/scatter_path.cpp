@@ -5,6 +5,8 @@
 
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/resource_loader.hpp>
+#include <godot_cpp/classes/shader.hpp>
+#include <godot_cpp/classes/shader_material.hpp>
 #include <godot_cpp/classes/standard_material3d.hpp>
 #include <godot_cpp/classes/surface_tool.hpp>
 #include <godot_cpp/core/class_db.hpp>
@@ -384,6 +386,70 @@ void ScatterPath::show_mesh() {
 	mesh_node->set_mesh(on ? Ref<Mesh>(surface_mesh) : Ref<Mesh>());
 	mesh_node->set_cast_shadows_setting(mesh_cast_shadows ? GeometryInstance3D::SHADOW_CASTING_SETTING_ON : GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
 	mesh_node->set_visible(on);
+	push_water_params();
+}
+
+// P3: colour presets for the water shader: absorption per metre (r, g, b), scattered colour (sRGB), turbidity
+namespace {
+struct WaterPreset {
+	Vector3 absorption;
+	Color scatter;
+	float turbidity;
+};
+const WaterPreset WATER_PRESETS[] = {
+	{ Vector3(0.42f, 0.11f, 0.075f), Color(0.035f, 0.11f, 0.095f), 0.8f }, // 0 (material: not used)
+	{ Vector3(0.45f, 0.06f, 0.035f), Color(0.02f, 0.08f, 0.075f), 0.15f }, // 1 Clear stream: only red goes, you see far
+	{ Vector3(0.6f, 0.12f, 0.08f), Color(0.07f, 0.28f, 0.3f), 1.3f }, // 2 Turquoise: glacial rock flour scatters blue-green
+	{ Vector3(0.45f, 0.14f, 0.2f), Color(0.04f, 0.13f, 0.06f), 0.9f }, // 3 Green river: algae take some blue
+	{ Vector3(0.35f, 0.65f, 1.3f), Color(0.06f, 0.035f, 0.012f), 0.5f }, // 4 Dark forest creek: tannins take the blue (tea-brown)
+	{ Vector3(0.5f, 0.7f, 1.0f), Color(0.3f, 0.22f, 0.12f), 3.f }, // 5 Muddy: silt scatters brown, you see little
+};
+} // namespace
+
+void ScatterPath::push_water_params() {
+	if (!mesh_node || mesh_type != 2) return;
+	// only for a material that uses this addon's water shader (its instance uniforms); other materials are left alone
+	Ref<Material> mat = surface_mesh.is_valid() && surface_mesh->get_surface_count() > 0 ? surface_mesh->surface_get_material(0) : Ref<Material>();
+	Ref<ShaderMaterial> sm = mat;
+	if (sm.is_null() || sm->get_shader().is_null() || !sm->get_shader()->get_code().contains("flow_speed_mult")) return;
+	auto set = [&](const char *p_name, const Variant &p_value) { mesh_node->set_instance_shader_parameter(p_name, p_value); };
+	set("flow_speed_mult", water_flow_speed);
+	set("flow_turn", water_flow_turn);
+	set("wave_strength_mult", water_wave_strength);
+	set("wave_size_mult", water_wave_size);
+	set("foam_mult", water_foam);
+	set("rapids_mult", water_rapids);
+	set("refraction_mult", water_refraction);
+	set("reflectivity_mult", water_reflectivity);
+	set("caustics_mult", water_caustics);
+	set("shore_mult", water_shore_softness);
+	if (water_preset == 0) { // the material's colour
+		set("river_absorption", Vector3(-1.f, -1.f, -1.f));
+		set("river_scatter", Vector3(-1.f, -1.f, -1.f));
+		set("river_turbidity", -1.f);
+	} else {
+		const Color lin = water_scatter_color.srgb_to_linear(); // the shader's instance value is linear
+		set("river_absorption", Vector3(std::max(0.f, water_absorption.x), std::max(0.f, water_absorption.y), std::max(0.f, water_absorption.z)));
+		set("river_scatter", Vector3(lin.r, lin.g, lin.b));
+		set("river_turbidity", std::max(0.f, water_turbidity));
+	}
+}
+
+void ScatterPath::set_water_preset(int v) {
+	v = std::min(6, std::max(0, v));
+	water_preset = v;
+	if (v >= 1 && v <= 5) { // fill the custom values from the preset, so switching to Custom starts from it
+		water_absorption = WATER_PRESETS[v].absorption;
+		water_scatter_color = WATER_PRESETS[v].scatter;
+		water_turbidity = WATER_PRESETS[v].turbidity;
+	}
+	notify_property_list_changed();
+	push_water_params();
+}
+
+void ScatterPath::set_water_flow_direction(int v) {
+	water_flow_direction = std::min(1, std::max(0, v));
+	on_mesh_setting_changed(); // the direction is in the mesh
 }
 
 void ScatterPath::on_mesh_setting_changed() {
@@ -489,9 +555,28 @@ void ScatterPath::rebuild_surface_mesh() {
 		smooth(el);
 		smooth(er);
 	}
+	// P3: how steep the water is along the path (rapids, waterfalls): grade of the level, 1 at 45 degrees
+	std::vector<float> steep(n, 0.f);
+	if (water) {
+		std::vector<float> g(n, 0.f);
+		for (int i = 0; i < n; i++) {
+			const int a = std::max(0, i - 1), b = std::min(n - 1, i + 1);
+			const float run = along[b] - along[a];
+			g[i] = run > 1e-4f ? std::fabs(lvl[b] - lvl[a]) / run : 0.f;
+		}
+		const int win = std::max(1, (int)std::lround(2.f / std::max(0.25f, mesh_spacing))); // about +-2 m
+		for (int i = 0; i < n; i++) {
+			float s = 0.f;
+			int c = 0;
+			for (int k = std::max(0, i - win); k <= std::min(n - 1, i + win); k++, c++) s += g[k];
+			steep[i] = std::min(1.f, s / (float)c); // a 100 % grade (45 degrees) = 1
+		}
+	}
+	const float flow_sign = water_flow_direction == 1 ? -1.f : 1.f; // UV2.y runs downstream (the drawing direction)
 	Ref<SurfaceTool> st;
 	st.instantiate();
 	st->begin(Mesh::PRIMITIVE_TRIANGLES);
+	if (water) st->set_custom_format(0, SurfaceTool::CUSTOM_RGBA_FLOAT); // flow x, flow y (UV2 space), speed, steepness
 	const float uvs = std::max(0.01f, uv_scale);
 	for (int i = 0; i < n; i++) {
 		for (int j = 0; j <= segs; j++) {
@@ -502,6 +587,7 @@ void ScatterPath::rebuild_surface_mesh() {
 			st->set_uv(Vector2(q, along[i] / uvs));
 			st->set_uv2(Vector2(-lat, along[i])); // metres: across (+ right, the same way as UV.x) and along, for flow shaders
 			st->set_color(Color(1.f, 1.f, 1.f, 1.f - std::fabs(2.f * q - 1.f))); // alpha 1 at the centre, 0 at the edges
+			if (water) st->set_custom(0, Color(0.f, flow_sign, 1.f, steep[i]));
 			st->add_vertex(Vector3(x, y, z));
 		}
 	}
@@ -572,6 +658,12 @@ void ScatterPath::_validate_property(PropertyInfo &p_property) const {
 	if (n == StringName("rebuild_mesh_now") && none) p_property.usage = PROPERTY_USAGE_NONE;
 	if (n == StringName("mesh_offset") && mesh_type != 1) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if (n == StringName("water_level") && mesh_type != 2) p_property.usage = PROPERTY_USAGE_STORAGE;
+	// P3: the Water group only for water; its colour values only with the Custom preset (the presets fill them)
+	const String ns = String(n);
+	if (ns.begins_with("water_") && ns != "water_level" && mesh_type != 2) p_property.usage = PROPERTY_USAGE_STORAGE;
+	if ((n == StringName("water_absorption") || n == StringName("water_scatter_color") || n == StringName("water_turbidity")) && water_preset != 6) {
+		p_property.usage = PROPERTY_USAGE_STORAGE;
+	}
 }
 
 #define SP_BIND(NAME, VT) \
@@ -646,6 +738,29 @@ void ScatterPath::_bind_methods() {
 	SP_BIND_RANGE(mesh_cross_segments, Variant::INT, "1,64,1")
 	SP_BIND_RANGE(uv_scale, Variant::FLOAT, "0.05,100,0.05,or_greater,suffix:m")
 	SP_BIND(mesh_cast_shadows, Variant::BOOL)
+	ADD_GROUP("Water", "water_");
+	ClassDB::bind_method(D_METHOD("set_water_preset", "value"), &ScatterPath::set_water_preset);
+	ClassDB::bind_method(D_METHOD("get_water_preset"), &ScatterPath::get_water_preset);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "water_preset", PROPERTY_HINT_ENUM, "Material,Clear stream,Turquoise (glacial),Green river,Dark forest creek,Muddy,Custom"), "set_water_preset", "get_water_preset");
+	SP_BIND(water_absorption, Variant::VECTOR3)
+	ClassDB::bind_method(D_METHOD("set_water_scatter_color", "value"), &ScatterPath::set_water_scatter_color);
+	ClassDB::bind_method(D_METHOD("get_water_scatter_color"), &ScatterPath::get_water_scatter_color);
+	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "water_scatter_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_water_scatter_color", "get_water_scatter_color");
+	SP_BIND_RANGE(water_turbidity, Variant::FLOAT, "0,4,0.01")
+	ClassDB::bind_method(D_METHOD("set_water_flow_direction", "value"), &ScatterPath::set_water_flow_direction);
+	ClassDB::bind_method(D_METHOD("get_water_flow_direction"), &ScatterPath::get_water_flow_direction);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "water_flow_direction", PROPERTY_HINT_ENUM, "Downstream (drawing direction),Upstream"), "set_water_flow_direction", "get_water_flow_direction");
+	SP_BIND_RANGE(water_flow_speed, Variant::FLOAT, "0,5,0.01,or_greater")
+	SP_BIND_RANGE(water_flow_turn, Variant::FLOAT, "-90,90,0.5,degrees")
+	SP_BIND_RANGE(water_wave_strength, Variant::FLOAT, "0,3,0.01,or_greater")
+	SP_BIND_RANGE(water_wave_size, Variant::FLOAT, "0.1,5,0.01,or_greater")
+	SP_BIND_RANGE(water_foam, Variant::FLOAT, "0,3,0.01,or_greater")
+	SP_BIND_RANGE(water_rapids, Variant::FLOAT, "0,3,0.01,or_greater")
+	SP_BIND_RANGE(water_refraction, Variant::FLOAT, "0,3,0.01,or_greater")
+	SP_BIND_RANGE(water_reflectivity, Variant::FLOAT, "0,3,0.01,or_greater")
+	SP_BIND_RANGE(water_caustics, Variant::FLOAT, "0,3,0.01,or_greater")
+	SP_BIND_RANGE(water_shore_softness, Variant::FLOAT, "0,5,0.01,or_greater")
+	ADD_GROUP("Mesh", "");
 	ClassDB::bind_method(D_METHOD("set_btn_rebuild_mesh", "v"), &ScatterPath::set_btn_rebuild_mesh);
 	ClassDB::bind_method(D_METHOD("get_btn_rebuild_mesh"), &ScatterPath::get_btn_rebuild_mesh);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "rebuild_mesh_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_rebuild_mesh", "get_btn_rebuild_mesh");

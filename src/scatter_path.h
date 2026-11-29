@@ -63,6 +63,23 @@ private:
 	int mesh_cross_segments = 6;
 	float uv_scale = 4.f; // metres along the path per texture repeat
 	bool mesh_cast_shadows = true;
+	// P3: this river's look, passed to the water shader as instance uniforms (multipliers: 1 = the material's value)
+	int water_preset = 0; // 0 Material, 1 Clear stream, 2 Turquoise, 3 Green river, 4 Dark forest creek, 5 Muddy, 6 Custom
+	Vector3 water_absorption = Vector3(0.42f, 0.11f, 0.075f);
+	Color water_scatter_color = Color(0.035f, 0.11f, 0.095f);
+	float water_turbidity = 0.8f;
+	int water_flow_direction = 0; // 0 Downstream (drawing direction), 1 Upstream
+	float water_flow_speed = 1.f;
+	float water_flow_turn = 0.f;
+	float water_wave_strength = 1.f;
+	float water_wave_size = 1.f;
+	float water_foam = 1.f;
+	float water_rapids = 1.f;
+	float water_refraction = 1.f;
+	float water_reflectivity = 1.f;
+	float water_caustics = 1.f;
+	float water_shore_softness = 1.f;
+	void push_water_params();
 	Ref<ArrayMesh> surface_mesh; // saved with the scene, so a game needs no rebuild
 	MeshInstance3D *mesh_node = nullptr; // internal child, not in the scene file
 	Ref<Material> default_material[3];
@@ -154,6 +171,28 @@ public:
 	SP_MESH_PROP(float, uv_scale)
 	SP_MESH_PROP(bool, mesh_cast_shadows)
 #undef SP_MESH_PROP
+	// P3 water look
+	void set_water_preset(int v);
+	int get_water_preset() const { return water_preset; }
+	void set_water_flow_direction(int v);
+	int get_water_flow_direction() const { return water_flow_direction; }
+#define SP_WATER_PROP(T, N) \
+	void set_##N(T v) { N = v; push_water_params(); } \
+	T get_##N() const { return N; }
+	SP_WATER_PROP(Vector3, water_absorption)
+	SP_WATER_PROP(Color, water_scatter_color)
+	SP_WATER_PROP(float, water_turbidity)
+	SP_WATER_PROP(float, water_flow_speed)
+	SP_WATER_PROP(float, water_flow_turn)
+	SP_WATER_PROP(float, water_wave_strength)
+	SP_WATER_PROP(float, water_wave_size)
+	SP_WATER_PROP(float, water_foam)
+	SP_WATER_PROP(float, water_rapids)
+	SP_WATER_PROP(float, water_refraction)
+	SP_WATER_PROP(float, water_reflectivity)
+	SP_WATER_PROP(float, water_caustics)
+	SP_WATER_PROP(float, water_shore_softness)
+#undef SP_WATER_PROP
 	void set_surface_mesh(const Ref<ArrayMesh> &v);
 	Ref<ArrayMesh> get_surface_mesh() const { return surface_mesh; }
 	// Builds the surface mesh from the terrain as it is now (call after the carve is written). Clears it for mesh_type

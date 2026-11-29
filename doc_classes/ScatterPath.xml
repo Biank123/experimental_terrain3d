@@ -166,5 +166,50 @@
 		<member name="steep_narrowing" type="float" setter="set_steep_narrowing" getter="get_steep_narrowing" default="0.0">
 			Narrower on steep stretches: width x 1 / (1 + steep_narrowing x 2 x grade). At 1, a 25 % grade gives two thirds of the width. Choosing River sets 0.5.
 		</member>
+		<member name="water_preset" type="int" setter="set_water_preset" getter="get_water_preset" default="0">
+			Colour of this river (Water surface with the addon's river shader). [b]Material[/b]: the material's own colour. [b]Clear stream[/b], [b]Turquoise (glacial)[/b], [b]Green river[/b], [b]Dark forest creek[/b] (tea-brown), [b]Muddy[/b]: presets of absorption, scatter colour and turbidity. [b]Custom[/b]: [member water_absorption], [member water_scatter_color] and [member water_turbidity] (choosing a preset first fills them in).
+		</member>
+		<member name="water_absorption" type="Vector3" setter="set_water_absorption" getter="get_water_absorption" default="Vector3(0.42, 0.11, 0.075)">
+			Custom preset: how fast red, green and blue are absorbed per metre of water.
+		</member>
+		<member name="water_scatter_color" type="Color" setter="set_water_scatter_color" getter="get_water_scatter_color" default="Color(0.035, 0.11, 0.095, 1)">
+			Custom preset: the colour deep water turns to (light scattered by particles).
+		</member>
+		<member name="water_turbidity" type="float" setter="set_water_turbidity" getter="get_water_turbidity" default="0.8">
+			Custom preset: sediment, 0 clear to 3 muddy.
+		</member>
+		<member name="water_flow_direction" type="int" setter="set_water_flow_direction" getter="get_water_flow_direction" default="0">
+			[b]Downstream[/b]: the water flows the way the path was drawn (first point = spring). [b]Upstream[/b]: the other way. Stored in the mesh.
+		</member>
+		<member name="water_flow_speed" type="float" setter="set_water_flow_speed" getter="get_water_flow_speed" default="1.0">
+			Multiplier on the material's flow speed (1 = as the material).
+		</member>
+		<member name="water_flow_turn" type="float" setter="set_water_flow_turn" getter="get_water_flow_turn" default="0.0">
+			Degrees: turns the current against the river's direction, for a cross-current.
+		</member>
+		<member name="water_wave_strength" type="float" setter="set_water_wave_strength" getter="get_water_wave_strength" default="1.0">
+			Multiplier on the wave bumpiness.
+		</member>
+		<member name="water_wave_size" type="float" setter="set_water_wave_size" getter="get_water_wave_size" default="1.0">
+			Multiplier on the size of waves and ripples.
+		</member>
+		<member name="water_foam" type="float" setter="set_water_foam" getter="get_water_foam" default="1.0">
+			Multiplier on the foam in shallow water.
+		</member>
+		<member name="water_rapids" type="float" setter="set_water_rapids" getter="get_water_rapids" default="1.0">
+			Multiplier on the whitewater on steep or fast stretches.
+		</member>
+		<member name="water_refraction" type="float" setter="set_water_refraction" getter="get_water_refraction" default="1.0">
+			Multiplier on how much the waves bend the view of the bed.
+		</member>
+		<member name="water_reflectivity" type="float" setter="set_water_reflectivity" getter="get_water_reflectivity" default="1.0">
+			Multiplier on the reflections (Fresnel).
+		</member>
+		<member name="water_caustics" type="float" setter="set_water_caustics" getter="get_water_caustics" default="1.0">
+			Multiplier on the light patterns on the bed.
+		</member>
+		<member name="water_shore_softness" type="float" setter="set_water_shore_softness" getter="get_water_shore_softness" default="1.0">
+			Multiplier on how softly the water fades in where it meets the ground.
+		</member>
 	</members>
 </class>
