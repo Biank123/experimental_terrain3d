@@ -14,13 +14,10 @@ if env["target"] in ["editor", "template_debug"]:
 
 lib_name = "libterrain3d_scatter"
 out_dir = "project/addons/terrain3d_scatter/bin/"
-if env["platform"] == "macos":
-    library = env.SharedLibrary(
-        "{}{}.{}.{}.framework/{}{}.{}.{}".format(out_dir, lib_name, env["platform"], env["target"], lib_name, "", env["platform"], env["target"]),
-        source=sources)
-else:
-    library = env.SharedLibrary(
-        "{}{}{}{}".format(out_dir, lib_name, env["suffix"], env["SHLIBSUFFIX"]),
-        source=sources)
+# one file per platform/target/arch, named as terrain3d_scatter.gdextension expects
+# (macOS: arch=universal gives libterrain3d_scatter.macos.template_debug.universal.dylib)
+library = env.SharedLibrary(
+    "{}{}{}{}".format(out_dir, lib_name, env["suffix"], env["SHLIBSUFFIX"]),
+    source=sources)
 
 Default(library)

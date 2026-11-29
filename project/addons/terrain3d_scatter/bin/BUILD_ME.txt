@@ -1,6 +1,8 @@
-The prebuilt binary was removed on purpose: the C++ sources changed (A1 live updates, B3 pause/preview and others) and the old .so does not contain them.
-Rebuild from the project root (next to the godot-cpp checkout):
+This folder is empty in the source repository: the compiled libraries are not committed.
+
+To use the addon, download the prebuilt zip from the Releases page (or the Actions tab) instead; it has
+every platform's library in this folder.
+
+To build them yourself, see "Building from source" in README.md, e.g. from the repository root:
   scons platform=linux target=template_debug api_version=4.7
 (the output lands in this folder, with the file name the .gdextension file expects)
-
-Note: this build adds an editor-only class. If the build says editor_plugin_registration.hpp is missing, your godot-cpp checkout is older than 4.2; update it.
