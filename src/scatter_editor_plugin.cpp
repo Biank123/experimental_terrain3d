@@ -3,6 +3,7 @@
 #include <godot_cpp/classes/camera3d.hpp>
 #include <godot_cpp/classes/editor_interface.hpp>
 #include <godot_cpp/classes/sub_viewport.hpp>
+#include <godot_cpp/classes/scene_tree.hpp>
 #include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/classes/line_edit.hpp>
 #include <cmath>
@@ -304,6 +305,7 @@ void ScatterEditorPlugin::_enter_tree() {
 	toolbar->hide(); // shown by _make_visible when a TerrainScatter or ScatterVolume is selected
 	add_control_to_container(CONTAINER_SPATIAL_EDITOR_BOTTOM, toolbar);
 	set_process(true);
+	set_force_draw_over_forwarding_enabled(); // P6: the paths' progress rings show in every 3D view
 }
 
 void ScatterEditorPlugin::_exit_tree() {
@@ -422,6 +424,56 @@ Camera3D *ScatterEditorPlugin::camera_for_overlay(Control *p_overlay) const {
 		if (owner_view && owner_view->is_ancestor_of(p_overlay)) return cam;
 	}
 	return first;
+}
+
+bool ScatterEditorPlugin::any_path_working() const {
+	EditorInterface *ei = EditorInterface::get_singleton();
+	Node *root = ei ? ei->get_edited_scene_root() : nullptr;
+	if (!root || !root->get_tree()) return false;
+	TypedArray<Node> nodes = root->get_tree()->get_nodes_in_group(sc_groups::volumes);
+	for (int i = 0; i < nodes.size(); i++) {
+		const ScatterPath *p = Object::cast_to<ScatterPath>((Object *)nodes[i]);
+		if (p && (p->is_simulating() || p->is_shaping())) return true;
+	}
+	return false;
+}
+
+// P6: like ProtonScatter's busy icon: a ring at the path's origin fills while it simulates (spins while it waits for the
+// carve), with a few words under it. The details are in the Path tools panel.
+void ScatterEditorPlugin::_forward_3d_force_draw_over_viewport(Control *p_overlay) {
+	if (!paths_working || !p_overlay) return;
+	Camera3D *cam = camera_for_overlay(p_overlay);
+	EditorInterface *ei = EditorInterface::get_singleton();
+	Node *root = ei ? ei->get_edited_scene_root() : nullptr;
+	if (!cam || !root || !root->get_tree()) return;
+	Ref<Font> font = p_overlay->get_theme_default_font();
+	const int fsize = p_overlay->get_theme_default_font_size();
+	const double t = (double)Time::get_singleton()->get_ticks_msec() / 1000.0;
+	TypedArray<Node> nodes = root->get_tree()->get_nodes_in_group(sc_groups::volumes);
+	for (int i = 0; i < nodes.size(); i++) {
+		ScatterPath *p = Object::cast_to<ScatterPath>((Object *)nodes[i]);
+		if (!p || !p->is_inside_tree() || !(p->is_simulating() || p->is_shaping())) continue;
+		const Vector3 w = p->get_global_position();
+		if (cam->is_position_behind(w)) continue;
+		const Vector2 s = cam->unproject_position(w);
+		const float r = 16.f;
+		const float prog = p->get_work_progress();
+		const Color accent(0.3f, 0.8f, 0.95f);
+		p_overlay->draw_circle(s, r + 6.f, Color(0.05f, 0.06f, 0.08f, 0.8f), true, -1.f, true);
+		p_overlay->draw_arc(s, r, 0.f, 6.2831853f, 48, Color(1, 1, 1, 0.18f), 4.f, true);
+		if (prog >= 0.f) {
+			if (prog > 0.001f) p_overlay->draw_arc(s, r, -1.5707963f, -1.5707963f + 6.2831853f * prog, 48, accent, 4.f, true);
+		} else { // waiting: a spinning quarter
+			const float a0 = (float)std::fmod(t * 4.0, 6.2831853);
+			p_overlay->draw_arc(s, r, a0, a0 + 1.6f, 16, accent, 4.f, true);
+		}
+		const String label = p->get_work_label();
+		if (font.is_valid() && !label.is_empty()) {
+			const Vector2 pos = s + Vector2(-150.f, r + 8.f + (float)fsize);
+			p_overlay->draw_string_outline(font, pos, label, HORIZONTAL_ALIGNMENT_CENTER, 300.f, fsize, 4, Color(0, 0, 0, 0.85f));
+			p_overlay->draw_string(font, pos, label, HORIZONTAL_ALIGNMENT_CENTER, 300.f, fsize, Color(1, 1, 1));
+		}
+	}
 }
 
 void ScatterEditorPlugin::_forward_3d_draw_over_viewport(Control *p_viewport_control) {
@@ -863,6 +915,11 @@ void ScatterEditorPlugin::refresh_toolbar(bool p_force) {
 }
 
 void ScatterEditorPlugin::_process(double p_delta) {
+	{ // P6: the progress ring of paths that simulate or shape, whatever is selected (removed once when they stop)
+		const bool working = any_path_working();
+		if (working || working != paths_working) update_overlays();
+		paths_working = working;
+	}
 	if (!toolbar || !toolbar->is_visible()) return;
 	if (outline && edited_volume_id != 0) {
 		outline->tick(p_delta);

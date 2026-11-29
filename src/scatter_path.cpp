@@ -1036,6 +1036,21 @@ float ScatterPath::get_sim_progress() const {
 	return sim_job ? sim_job->progress.load() : 0.f;
 }
 
+String ScatterPath::get_work_label() const {
+	if (sim_job) {
+		const String pct = String::num_int64((int64_t)std::lround(100.f * sim_job->progress.load())) + " %";
+		if (shape_fit_left > 0) return String("round ") + String::num_int64(shape_fit_iterations - shape_fit_left + 1) + "/" + String::num_int64(shape_fit_iterations) + String::utf8(" · ") + pct;
+		return String("simulating ") + pct;
+	}
+	if (shape_waiting_carve) return "carving the channel";
+	return String();
+}
+
+float ScatterPath::get_work_progress() const {
+	if (sim_job) return std::min(1.f, std::max(0.f, sim_job->progress.load()));
+	return shape_waiting_carve ? -1.f : 0.f;
+}
+
 String ScatterPath::get_sim_status() const {
 	if (is_shaping() && !sim_job) return shape_message;
 	if (sim_job) {

@@ -155,6 +155,10 @@ public:
 	bool _handles(Object *p_object) const override;
 	int32_t _forward_3d_gui_input(Camera3D *p_viewport_camera, const Ref<InputEvent> &p_event) override;
 	void _forward_3d_draw_over_viewport(Control *p_viewport_control) override;
+	// P6: drawn in every 3D view whatever is selected: a progress ring at each path that is simulating or shaping
+	void _forward_3d_force_draw_over_viewport(Control *p_viewport_control) override;
+	bool paths_working = false;
+	bool any_path_working() const;
 	void _edit(Object *p_object) override;
 	void _make_visible(bool p_visible) override;
 

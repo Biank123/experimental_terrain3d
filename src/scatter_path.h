@@ -269,6 +269,10 @@ public:
 	void clear_simulation();
 	bool is_simulating() const { return sim_job != nullptr; }
 	float get_sim_progress() const;
+	// A few words for the viewport's progress ring ("simulating 45 %", "round 2/3 · 45 %", "carving"); empty when idle.
+	String get_work_label() const;
+	// 0..1 while simulating, -1 while waiting (spins).
+	float get_work_progress() const;
 	// One line for the toolbar: progress while running, the last result after.
 	String get_sim_status() const;
 	bool has_simulation() const { return sim_active; }
