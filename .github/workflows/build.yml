@@ -90,12 +90,13 @@ jobs:
           done
 
       - name: Name the zip
-        run: echo "ZIP=terrain3d_scatter-${GITHUB_REF_NAME//\//-}.zip" >> "$GITHUB_ENV"
+        # not "ZIP": the zip tool reads an environment variable of that name as extra arguments
+        run: echo "ADDON_ZIP=terrain3d_scatter-${GITHUB_REF_NAME//\//-}.zip" >> "$GITHUB_ENV"
 
       - name: Zip
         run: |
-          (cd dist && zip -r "$RUNNER_TEMP/$ZIP" addons)
-          test -s "$RUNNER_TEMP/$ZIP"
+          (cd dist && zip -r "$RUNNER_TEMP/$ADDON_ZIP" addons)
+          test -s "$RUNNER_TEMP/$ADDON_ZIP"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -106,7 +107,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ runner.temp }}/${{ env.ZIP }}
+          files: ${{ runner.temp }}/${{ env.ADDON_ZIP }}
           fail_on_unmatched_files: true # never a release without the zip
           draft: true # not public until you've written the notes and pressed Publish
           generate_release_notes: true
