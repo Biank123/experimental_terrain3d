@@ -103,6 +103,8 @@ Terrain changes are made in the editor only; a running game uses the terrain as 
    One discharge for the whole river (no tributaries), one channel (no braids), and it never digs a valley that isn't there: if the ground rises along the course it warns and cuts through (`max_cut` still applies).
    **Per point (P8):** **Depth ±** in the panel deepens (a pool) or shallows (a riffle) the channel at the selected point, blended to its neighbours; the water level stays the same. **Pin** keeps a point where it is when shaping (purple ring).
 
+10. **Direction and feedback (P6):** white chevrons along the centre line show which way the path runs (for rivers: which way the water flows, `water_flow_direction` included); rivers also show **spring** and **mouth** at their ends. **Reverse** in the Path tools panel flips a path. While you drag points, handles, the height or the width knob, the road or water mesh follows right away (a quick preview, about 8 times a second; the exact mesh replaces it once the channel is carved). Simulated water stays as simulated until you simulate again. **Simulate river** and **sim_clear_now** are undo steps: Ctrl+Z brings back the previous water.
+
 It all goes through the terrain changes: moving or deleting the path heals the trench and restores the textures, sculpting beside it stays, objects stand on the carved ground, and Scatter all / Clear all include it in their undo step. Paths apply in Scene dock order; where two overlap, the later one wins (road over river = ford). A path of a TerrainScatter higher in the Scene dock is avoided by the nodes below it. Road and water meshes are built in (step 7); `get_cross_section_at(offset)` is there for tools that add more (kerbs, bridges).
 
 ## Variants from one scene (D8)

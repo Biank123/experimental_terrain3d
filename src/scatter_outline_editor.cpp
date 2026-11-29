@@ -12,6 +12,7 @@
 #include <godot_cpp/classes/input_event_mouse_button.hpp>
 #include <godot_cpp/classes/input_event_mouse_motion.hpp>
 #include <godot_cpp/classes/viewport.hpp>
+#include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/variant/packed_vector2_array.hpp>
 #include <godot_cpp/variant/packed_vector3_array.hpp>
 #include <godot_cpp/variant/transform3d.hpp>
@@ -140,6 +141,15 @@ float ScatterOutlineEditor::metres_per_px(Camera3D *p_camera, const Vector3 &p_w
 	if (p_camera->get_projection() == Camera3D::PROJECTION_ORTHOGONAL) return (float)p_camera->get_size() / h;
 	const float dist = std::max(0.1f, p_camera->get_global_position().distance_to(p_world));
 	return dist * 2.f * std::tan(0.5f * (float)Math::deg_to_rad(p_camera->get_fov())) / h;
+}
+
+void ScatterOutlineEditor::preview_path_mesh() {
+	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	if (!p || p->get_mesh_type() == 0) return;
+	const uint64_t now = Time::get_singleton()->get_ticks_usec();
+	if (now - last_preview_usec < 120000) return; // about 8 times a second at most
+	last_preview_usec = now;
+	p->preview_surface_mesh();
 }
 
 bool ScatterOutlineEditor::is_path() const {
@@ -390,6 +400,7 @@ void ScatterOutlineEditor::update_drag(const Vector3 &p_hit) {
 		const float half = std::max(0.05f, -((p_hit.x - w.x) * nrm.x + (p_hit.z - w.z) * nrm.y));
 		const float base = width - p->get_point_width_offset(drag_index); // everything but this point's own offset
 		p->set_point_width_offset(drag_index, std::round((2.f * half - base) * 100.f) / 100.f);
+		preview_path_mesh();
 		redraw();
 		return;
 	}
@@ -437,6 +448,7 @@ void ScatterOutlineEditor::update_drag(const Vector3 &p_hit) {
 	data.push_back(in);
 	data.push_back(out);
 	v->set_curve_data(data);
+	preview_path_mesh();
 	redraw();
 }
 
@@ -454,6 +466,7 @@ void ScatterOutlineEditor::update_height_drag(const Vector2 &p_mouse, bool p_fin
 	pos.set(drag_index, v->get_global_transform().affine_inverse().xform(w));
 	data[0] = pos;
 	v->set_curve_data(data);
+	preview_path_mesh();
 	redraw();
 }
 
@@ -558,6 +571,7 @@ void ScatterOutlineEditor::update_path_tangent_drag(Camera3D *p_camera, const Ve
 	data[2] = out;
 	data[4] = modes;
 	p->set_curve_data(data);
+	preview_path_mesh();
 	redraw();
 }
 
@@ -1229,6 +1243,26 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 		const PackedVector3Array cl = v->get_draped_outline(1.f, 1500);
 		std::vector<Vector3> centre(cl.ptr(), cl.ptr() + cl.size());
 		pen.open_line(centre, pc, 3.f, true);
+		// P6: which way it flows: chevrons along the centre line, spring and mouth at the ends (rivers)
+		if (centre.size() >= 3) {
+			const bool upstream = pth->get_path_mode() == 1 && pth->get_mesh_type() == 2 && pth->get_water_flow_direction() == 1;
+			const int count = std::max(2, std::min(12, (int)centre.size() / 20));
+			for (int k = 1; k <= count; k++) {
+				const int i = std::min((int)centre.size() - 2, std::max(1, (int)((float)k / (count + 1) * (centre.size() - 1))));
+				Vector2 a, b, s;
+				if (!to_screen(p_camera, centre[i - 1], a) || !to_screen(p_camera, centre[i + 1], b) || !to_screen(p_camera, centre[i], s)) continue;
+				Vector2 d = b - a;
+				if (d.length() < 1e-3f) continue;
+				d = d.normalized() * (upstream ? -1.f : 1.f);
+				const Vector2 perp(-d.y, d.x);
+				PackedVector2Array chev;
+				chev.push_back(s - d * 5.f + perp * 6.f);
+				chev.push_back(s + d * 6.f);
+				chev.push_back(s - d * 5.f - perp * 6.f);
+				p_overlay->draw_polyline(chev, Color(0, 0, 0, 0.6f), 4.f, true);
+				p_overlay->draw_polyline(chev, Color(1, 1, 1, 0.9f), 2.f, true);
+			}
+		}
 		PackedVector3Array l, r;
 		pth->get_draped_edges(1.f, l, r);
 		pen.open_line(std::vector<Vector3>(l.ptr(), l.ptr() + l.size()), Color(pc.r, pc.g, pc.b, 0.7f), 1.5f, false);
@@ -1375,6 +1409,17 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 		p_overlay->draw_string_outline(font, p_pos, p_text, p_align, p_width, fsize, 4, Color(0, 0, 0, 0.8f));
 		p_overlay->draw_string(font, p_pos, p_text, p_align, p_width, fsize, p_col);
 	};
+
+	// P6: where a river starts and ends
+	if (ScatterPath *dp = Object::cast_to<ScatterPath>(v)) {
+		if (dp->get_path_mode() == 1 && c->get_point_count() >= 2) {
+			const bool upstream = dp->get_mesh_type() == 2 && dp->get_water_flow_direction() == 1;
+			const int first = 0, last = c->get_point_count() - 1;
+			Vector2 s;
+			if (to_screen(p_camera, xf.xform(c->get_point_position(upstream ? last : first)), s)) text(s + Vector2(-20.f, -14.f), "spring", HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(0.7f, 0.9f, 1.f));
+			if (to_screen(p_camera, xf.xform(c->get_point_position(upstream ? first : last)), s)) text(s + Vector2(-20.f, -14.f), "mouth", HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(0.7f, 0.9f, 1.f));
+		}
+	}
 
 	// P6: at every river point, how far the water stays below its lower bank
 	if (ScatterPath *bp = Object::cast_to<ScatterPath>(v)) {

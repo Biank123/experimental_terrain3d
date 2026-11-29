@@ -651,7 +651,7 @@ Ref<Material> ScatterPath::surface_material() {
 void ScatterPath::rebuild_surface_mesh() {
 	if (!is_inside_tree()) return;
 	ensure_mesh_node();
-	if (shape_waiting_carve && !sim_job) { // P7: the new channel is in the terrain now: simulate it
+	if (shape_waiting_carve && !sim_job && !preview_build) { // P7: the new channel is in the terrain now: simulate it
 		shape_waiting_carve = false;
 		call_deferred("start_simulation");
 	}
@@ -710,6 +710,12 @@ void ScatterPath::rebuild_surface_mesh() {
 		const float hw = 0.5f * ws[i];
 		const float fb = cl[i].y - get_surface_offset();
 		if (!water) {
+			el[i] = er[i] = hw + mesh_extra_width;
+			continue;
+		}
+		if (preview_build) { // P6: dragging: the channel isn't carved here yet; the bed it will get, a fixed width
+			const float base = ts ? ts->get_base_height(Vector3(cl[i].x, 0.f, cl[i].z)) : NAN;
+			lvl[i] = (std::isfinite(base) ? base : fb) - depth + water_level;
 			el[i] = er[i] = hw + mesh_extra_width;
 			continue;
 		}
@@ -796,7 +802,50 @@ void ScatterPath::rebuild_surface_mesh() {
 	m->surface_set_material(0, surface_material());
 	surface_mesh = m;
 	show_mesh();
-	compute_bank_report(); // P6
+	if (!preview_build) compute_bank_report(); // P6
+}
+
+void ScatterPath::preview_surface_mesh() {
+	if (!is_inside_tree() || mesh_type == 0 || sim_active || !get_enabled()) return;
+	preview_build = true;
+	rebuild_surface_mesh();
+	preview_build = false;
+}
+
+Dictionary ScatterPath::sim_snapshot() const {
+	Dictionary d;
+	d["surface_mesh"] = surface_mesh;
+	d["sim_active"] = sim_active;
+	d["sim_signature"] = sim_signature;
+	d["sim_spill"] = sim_spill;
+	d["sim_overflow_points"] = sim_overflow_points;
+	d["sim_levels"] = sim_levels;
+	return d;
+}
+
+void ScatterPath::commit_sim_change(const String &p_action, const Dictionary &p_before) {
+	ScatterEditorPlugin *pl = ScatterEditorPlugin::get_singleton();
+	EditorUndoRedoManager *ur = pl ? pl->get_undo_redo_manager() : nullptr;
+	if (!ur) return;
+	const Dictionary after = sim_snapshot();
+	ur->create_action(p_action, UndoRedo::MERGE_DISABLE, this);
+	const Array keys = after.keys();
+	for (int i = 0; i < keys.size(); i++) {
+		ur->add_do_property(this, keys[i], after[keys[i]]);
+		ur->add_undo_property(this, keys[i], p_before[keys[i]]);
+	}
+	ur->add_do_method(this, "_on_sim_result_changed");
+	ur->add_undo_method(this, "_on_sim_result_changed");
+	ur->commit_action(false); // already applied
+}
+
+void ScatterPath::_on_sim_result_changed() {
+	sim_stale = sim_active && compute_sim_signature() != sim_signature;
+	if (!sim_active && mesh_type != 0 && surface_mesh.is_null()) rebuild_surface_mesh();
+	show_mesh();
+	compute_bank_report();
+	refresh_warnings();
+	update_gizmos();
 }
 
 // ------------------------------------------------------------------ P4: river simulation
@@ -866,6 +915,10 @@ bool ScatterPath::start_simulation() {
 	z0 -= 2.f * cell;
 	x1 += 2.f * cell;
 	z1 += 2.f * cell;
+	// on the terrain's own vertex grid: the water mesh's vertices then sit over the terrain's, so a thin sheet of water
+	// and the ground don't cross each other between vertices (that showed as triangles of ground poking through)
+	x0 = std::floor(x0 / vs) * vs;
+	z0 = std::floor(z0 / vs) * vs;
 	int nx = (int)std::ceil((x1 - x0) / cell) + 1, nz = (int)std::ceil((z1 - z0) / cell) + 1;
 	const double limit = 6.0e6;
 	if ((double)nx * nz > limit) { // a very long or wide river: coarser cells, so memory stays bounded
@@ -1016,6 +1069,7 @@ void ScatterPath::finish_simulation() {
 		return;
 	}
 	const sc::RiverSim &S = job->sim;
+	const Dictionary before = sim_snapshot(); // P6: undoable
 	build_sim_mesh(S);
 	sim_spill = S.spill_share();
 	// where it overflows: the cells that spilled most, at least 3 m apart
@@ -1057,6 +1111,7 @@ void ScatterPath::finish_simulation() {
 	compute_bank_report();
 	refresh_warnings();
 	update_gizmos();
+	commit_sim_change("Simulate river", before);
 	shape_after_simulation();
 }
 
@@ -1420,12 +1475,15 @@ float ScatterPath::suggest_water_level() const {
 void ScatterPath::clear_simulation() {
 	cancel_simulation();
 	if (!sim_active) return;
+	const Dictionary before = sim_snapshot(); // P6: undoable
 	sim_active = false;
 	sim_stale = false;
 	sim_overflow_points.clear();
+	sim_levels.clear();
 	sim_message = String();
 	refresh_warnings();
 	rebuild_surface_mesh(); // back to the fixed-level water
+	commit_sim_change("Clear river simulation", before);
 }
 
 // The water surface from a simulation: a grid over the wet cells and one ring around them (at the neighbours' level,
@@ -1435,30 +1493,41 @@ void ScatterPath::build_sim_mesh(const sc::RiverSim &S) {
 	const int nx = S.nx, nz = S.nz, n = nx * nz;
 	std::vector<uint8_t> wet(n, 0), inset(n, 0);
 	for (int i : S.cells)
-		if (S.d[i] > 0.01f) wet[i] = 1;
+		if (S.d[i] > 0.015f) wet[i] = 1;
 	auto in = [&](int x, int z) { return x >= 0 && z >= 0 && x < nx && z < nz; };
-	// surface, smoothed over the wet 3x3 (the grid's steps would show)
-	std::vector<float> surf(n, 0.f), fu(n, 0.f), fv(n, 0.f);
-	for (int z = 0; z < nz; z++)
-		for (int x = 0; x < nx; x++) {
-			const int i = S.idx(x, z);
-			if (!wet[i]) continue;
-			float s = 0.f;
-			int c = 0;
-			for (int dz = -1; dz <= 1; dz++)
-				for (int dx = -1; dx <= 1; dx++) {
-					if (!in(x + dx, z + dz)) continue;
-					const int j = S.idx(x + dx, z + dz);
-					if (!wet[j]) continue;
-					s += S.b[j] + S.d[j];
-					c++;
-				}
-			surf[i] = s / (float)c;
+	// surface: thin sheets (rapids) lifted to at least MIN_SHOWN above the ground, so the water and the terrain don't
+	// flicker through each other; then smoothed twice over the wet 3x3 (the grid's steps would show), never below that
+	const float MIN_SHOWN = 0.06f;
+	std::vector<float> surf(n, 0.f), fu(n, 0.f), fv(n, 0.f), tmp(n, 0.f);
+	for (int i : S.cells)
+		if (wet[i]) {
+			surf[i] = S.b[i] + std::max(S.d[i], MIN_SHOWN);
 			fu[i] = S.u[i];
 			fv[i] = S.v[i];
 			inset[i] = 1;
 		}
-	for (int z = 0; z < nz; z++) // the ring: dry neighbours take the mean level and flow of their wet neighbours
+	for (int pass = 0; pass < 2; pass++) {
+		for (int z = 0; z < nz; z++)
+			for (int x = 0; x < nx; x++) {
+				const int i = S.idx(x, z);
+				if (!wet[i]) continue;
+				float s = 0.f;
+				int c = 0;
+				for (int dz = -1; dz <= 1; dz++)
+					for (int dx = -1; dx <= 1; dx++) {
+						if (!in(x + dx, z + dz)) continue;
+						const int j = S.idx(x + dx, z + dz);
+						if (!wet[j]) continue;
+						s += surf[j];
+						c++;
+					}
+				tmp[i] = std::max(s / (float)c, S.b[i] + 0.5f * MIN_SHOWN);
+			}
+		for (int i : S.cells)
+			if (wet[i]) surf[i] = tmp[i];
+	}
+	for (int z = 0; z < nz; z++) // the ring: dry neighbours take the mean flow of their wet neighbours, and a level just
+		// under their own ground, so the water surface dips into the bank and the shoreline is where it meets the terrain
 		for (int x = 0; x < nx; x++) {
 			const int i = S.idx(x, z);
 			if (wet[i]) continue;
@@ -1475,7 +1544,8 @@ void ScatterPath::build_sim_mesh(const sc::RiverSim &S) {
 					c++;
 				}
 			if (c == 0) continue;
-			surf[i] = s / (float)c;
+			const float level = s / (float)c;
+			surf[i] = S.b[i] > -1.0e3f ? std::min(level, S.b[i] - 0.15f) : level - 0.3f; // (off the terrain: just below the water)
 			fu[i] = su / (float)c;
 			fv[i] = sv / (float)c;
 			inset[i] = 2;
@@ -1731,6 +1801,8 @@ void ScatterPath::_bind_methods() {
 	SP_BIND(sim_overflow_points, Variant::PACKED_VECTOR3_ARRAY)
 	SP_BIND(sim_levels, Variant::PACKED_FLOAT32_ARRAY)
 	ClassDB::bind_method(D_METHOD("compute_bank_report"), &ScatterPath::compute_bank_report);
+	ClassDB::bind_method(D_METHOD("_on_sim_result_changed"), &ScatterPath::_on_sim_result_changed);
+	ClassDB::bind_method(D_METHOD("preview_surface_mesh"), &ScatterPath::preview_surface_mesh);
 	ClassDB::bind_method(D_METHOD("start_simulation"), &ScatterPath::start_simulation);
 	ClassDB::bind_method(D_METHOD("cancel_simulation"), &ScatterPath::cancel_simulation);
 	ClassDB::bind_method(D_METHOD("clear_simulation"), &ScatterPath::clear_simulation);

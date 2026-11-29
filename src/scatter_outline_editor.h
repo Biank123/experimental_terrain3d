@@ -149,4 +149,6 @@ private:
 	void commit_heights(const String &p_name, const Array &p_before, const Array &p_after, int p_old_mode, UndoRedo::MergeMode p_merge);
 	void set_message(const String &p_text);
 	void redraw() const;
+	uint64_t last_preview_usec = 0;
+	void preview_path_mesh(); // P6: the water / road follows while dragging (throttled)
 };

@@ -138,6 +138,9 @@ private:
 	RID mesh_instance;
 	Ref<Material> default_material[3];
 	void ensure_mesh_node();
+	bool preview_build = false; // P6: a quick mesh while dragging (no carve yet): water from the uncarved ground
+	Dictionary sim_snapshot() const; // P6: the stored simulation result, for undo
+	void commit_sim_change(const String &p_action, const Dictionary &p_before);
 	void free_mesh_instance();
 	void show_mesh();
 	void on_mesh_setting_changed();
@@ -258,6 +261,9 @@ public:
 	// P4 river simulation: runs on a worker thread; the mesh is replaced when it finishes. False (with a warning) when
 	// it can't start. Sets mesh_type to Water surface if it isn't.
 	bool start_simulation();
+	// P6: a quick surface mesh while the path is being dragged (the carve follows later); not for simulated water.
+	void preview_surface_mesh();
+	void _on_sim_result_changed(); // undo / redo of a simulation
 	void cancel_simulation();
 	// Back to the fixed-level water.
 	void clear_simulation();
