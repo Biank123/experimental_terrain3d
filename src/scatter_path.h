@@ -92,6 +92,7 @@ public:
 	// For road / water mesh tools: position (on the terrain under the centre line), tangent, half width and shoulder at
 	// p_offset metres along the path. Heights are the terrain's, which already contains the carve.
 	Dictionary get_cross_section_at(float p_offset) const;
-	// D3 gizmo / editor: the two edges of the flat part (left, right), draped, about every p_spacing metres.
+	// D3 gizmo / editor: the two edges of the flat part (left, right) about every p_spacing metres: draped, or with
+	// height_mode Follow curve at the centre line's height.
 	void get_draped_edges(float p_spacing, PackedVector3Array &r_left, PackedVector3Array &r_right) const;
 };

@@ -69,6 +69,15 @@ PackedVector3Array ScatterVolume::get_draped_outline(float p_spacing, int p_max_
 	pts.reserve(poly.size());
 	for (int i = 0; i < poly.size(); i++) pts.emplace_back(poly[i].x, poly[i].y);
 	const float fallback = is_inside_tree() ? get_global_position().y : get_position().y;
+	if (path_node && !auto_drape()) { // D3: a path with its own heights is drawn at them, not on the ground
+		Ref<Curve3D> c = get_curve();
+		const Transform3D xf = is_inside_tree() ? get_global_transform() : get_transform();
+		const float len = (float)c->get_baked_length();
+		if (len <= 1e-4f) return out;
+		const int n = std::max(2, std::min(std::max(2, p_max_points), (int)std::ceil(len / std::max(0.1f, p_spacing)) + 1));
+		for (int i = 0; i < n; i++) out.push_back(xf.xform(c->sample_baked(len * (float)i / (float)(n - 1), true)));
+		return out;
+	}
 	if (path_node) { // D3: open line, no closing segment
 		const std::vector<sc::P2> rs = sc::resample_open(pts, p_spacing, (size_t)std::max(2, p_max_points));
 		for (const sc::P2 &p : rs) out.push_back(Vector3(p.x, draped_height(p.x, p.z, fallback), p.z));

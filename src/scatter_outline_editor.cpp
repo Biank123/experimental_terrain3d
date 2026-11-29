@@ -11,6 +11,7 @@
 #include <godot_cpp/classes/input_event_key.hpp>
 #include <godot_cpp/classes/input_event_mouse_button.hpp>
 #include <godot_cpp/classes/input_event_mouse_motion.hpp>
+#include <godot_cpp/classes/viewport.hpp>
 #include <godot_cpp/variant/packed_vector2_array.hpp>
 #include <godot_cpp/variant/packed_vector3_array.hpp>
 #include <godot_cpp/variant/transform3d.hpp>
@@ -28,6 +29,7 @@ static constexpr float PICK_PX = 12.f; // handle pick radius in screen pixels
 static constexpr float HANDLE_PX = 7.f; // drawn handle radius (constant on screen, so it "scales with camera distance")
 static constexpr float WHEEL_STEP = 1.08f;
 static constexpr float MIN_RADIUS = 0.5f;
+static constexpr float HEIGHT_KNOB_PX = 46.f; // D3: the height knob sits this far above the selected path point
 static constexpr int STOP = EditorPlugin::AFTER_GUI_INPUT_STOP;
 static constexpr int PASS = EditorPlugin::AFTER_GUI_INPUT_PASS;
 
@@ -116,6 +118,27 @@ bool ScatterOutlineEditor::tangent_world(int p_index, bool p_out, Vector3 &r_wor
 	return true;
 }
 
+bool ScatterOutlineEditor::is_path() const {
+	ScatterVolume *v = get_volume();
+	return v && v->is_path();
+}
+
+bool ScatterOutlineEditor::keeps_heights() const {
+	const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	return p && p->get_height_mode() == 1;
+}
+
+bool ScatterOutlineEditor::height_knob_screen(Camera3D *p_camera, Vector2 &r_screen) const {
+	ScatterVolume *v = get_volume();
+	if (!v || !v->is_path() || !p_camera) return false;
+	Ref<Curve3D> c = v->get_curve();
+	if (c.is_null() || selected < 0 || selected >= c->get_point_count()) return false;
+	Vector2 s;
+	if (!to_screen(p_camera, v->get_global_transform().xform(c->get_point_position(selected)), s)) return false;
+	r_screen = s - Vector2(0.f, HEIGHT_KNOB_PX);
+	return true;
+}
+
 // Where the mouse ray meets the terrain. Off the terrain (or without one) it meets the horizontal plane at the
 // volume's average point height instead, so editing still works over holes and outside regions.
 bool ScatterOutlineEditor::ray_hit(Camera3D *p_camera, const Vector2 &p_mouse, Vector3 &r_hit) const {
@@ -190,6 +213,13 @@ ScatterOutlineEditor::HitKind ScatterOutlineEditor::pick(Camera3D *p_camera, con
 	Ref<Curve3D> c = v->get_curve();
 	if (c.is_null()) return HIT_NONE;
 	const Transform3D xf = v->get_global_transform();
+	{ // D3: the height knob of the selected path point comes first (it is drawn on top)
+		Vector2 ks;
+		if (height_knob_screen(p_camera, ks) && ks.distance_to(p_mouse) < PICK_PX) {
+			r_index = selected;
+			return HIT_HEIGHT;
+		}
+	}
 	float best = PICK_PX;
 	for (int i = 0; i < c->get_point_count(); i++) {
 		Vector2 s;
@@ -259,6 +289,23 @@ void ScatterOutlineEditor::commit(const String &p_name, const Array &p_before, c
 	ur->commit_action(false); // already applied
 }
 
+void ScatterOutlineEditor::commit_heights(const String &p_name, const Array &p_before, const Array &p_after, int p_old_mode, UndoRedo::MergeMode p_merge) {
+	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	if (!p) {
+		commit(p_name, p_before, p_after, p_merge);
+		return;
+	}
+	if (p_before == p_after && p_old_mode == 1) return;
+	EditorUndoRedoManager *ur = plugin ? plugin->get_undo_redo_manager() : nullptr;
+	if (!ur) return;
+	ur->create_action(p_name, p_merge, p);
+	ur->add_do_method(p, "set_height_mode", 1);
+	ur->add_do_method(p, "set_curve_data", p_after);
+	ur->add_undo_method(p, "set_curve_data", p_before);
+	ur->add_undo_method(p, "set_height_mode", p_old_mode); // after the points: Follow terrain drapes them again
+	ur->commit_action(false);
+}
+
 // ------------------------------------------------------------------ edits
 void ScatterOutlineEditor::begin_drag(HitKind p_kind, int p_index, const Vector3 &p_hit) {
 	ScatterVolume *v = get_volume();
@@ -270,6 +317,8 @@ void ScatterOutlineEditor::begin_drag(HitKind p_kind, int p_index, const Vector3
 	drag_index = p_index;
 	drag_before = v->get_curve_data();
 	drag_start_hit = p_hit;
+	drag_height = 0.f;
+	drag_old_height_mode = -1;
 	const Transform3D xf = v->get_global_transform();
 	drag_start_world.clear();
 	drag_start_in.clear();
@@ -321,7 +370,8 @@ void ScatterOutlineEditor::update_drag(const Vector3 &p_hit) {
 			}
 		}
 		const bool moved = (drag_kind == HIT_POINT && i == drag_index) || drag_kind == HIT_CENTER || drag_kind == HIT_RADIUS;
-		if (moved) w.y = draped_y(w.x, w.z, drag_kind == HIT_POINT ? p_hit.y + v->get_surface_offset() : drag_start_world[i].y);
+		// D3: a path with its own heights keeps them while it moves; everything else follows the terrain
+		if (moved) w.y = keeps_heights() ? drag_start_world[i].y : draped_y(w.x, w.z, drag_kind == HIT_POINT ? p_hit.y + v->get_surface_offset() : drag_start_world[i].y);
 		pos.set(i, inv.xform(w));
 		in.set(i, hi);
 		out.set(i, ho);
@@ -334,19 +384,94 @@ void ScatterOutlineEditor::update_drag(const Vector3 &p_hit) {
 	redraw();
 }
 
+// D3: the height knob moves the point straight up or down, by the mouse's vertical movement at the point's distance.
+void ScatterOutlineEditor::update_height_drag(const Vector2 &p_mouse, bool p_fine) {
+	ScatterVolume *v = get_volume();
+	if (!v || !dragging || drag_index < 0 || drag_index >= (int)drag_start_world.size()) return;
+	drag_height += (drag_start_mouse.y - p_mouse.y) * drag_metres_per_px * (p_fine ? 0.1f : 1.f);
+	drag_start_mouse = p_mouse; // accumulated, so pressing or releasing Shift mid-drag does not jump
+	Array data = v->get_curve_data();
+	PackedVector3Array pos = data[0];
+	if (drag_index >= pos.size()) return;
+	Vector3 w = drag_start_world[drag_index];
+	w.y += drag_height;
+	pos.set(drag_index, v->get_global_transform().affine_inverse().xform(w));
+	data[0] = pos;
+	v->set_curve_data(data);
+	redraw();
+}
+
 void ScatterOutlineEditor::end_drag(bool p_commit) {
 	if (!dragging) return;
 	dragging = false;
 	ScatterVolume *v = get_volume();
 	if (!v) return;
-	if (!p_commit) {
+	ScatterPath *pth = Object::cast_to<ScatterPath>(v);
+	const bool height = drag_kind == HIT_HEIGHT && pth && drag_old_height_mode >= 0;
+	if (!p_commit || (height && v->get_curve_data() == drag_before)) {
 		v->set_curve_data(drag_before);
+		if (height && drag_old_height_mode != 1) pth->set_height_mode(drag_old_height_mode); // a click without a move changes nothing
 		redraw();
 		return;
 	}
-	static const char *names[] = { "", "Move scatter volume point", "Move scatter volume", "Resize scatter volume", "Bend scatter volume curve", "Bend scatter volume curve" };
+	if (height) {
+		commit_heights("Change path point height", drag_before, v->get_curve_data(), drag_old_height_mode, UndoRedo::MERGE_DISABLE);
+		redraw();
+		return;
+	}
+	static const char *names[] = { "", "Move scatter volume point", "Move scatter volume", "Resize scatter volume", "Bend scatter volume curve", "Bend scatter volume curve", "Change path point height" };
 	commit(names[drag_kind], drag_before, v->get_curve_data());
 	redraw();
+}
+
+void ScatterOutlineEditor::set_point_height(int p_index, float p_world_y, const String &p_name, UndoRedo::MergeMode p_merge) {
+	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	if (!p || !std::isfinite(p_world_y)) return;
+	const Array before = p->get_curve_data();
+	PackedVector3Array pos = before[0];
+	if (p_index < 0 || p_index >= pos.size()) return;
+	const Transform3D xf = p->get_global_transform();
+	Vector3 w = xf.xform(pos[p_index]);
+	w.y = p_world_y;
+	pos.set(p_index, xf.affine_inverse().xform(w));
+	Array after = before.duplicate();
+	after[0] = pos;
+	const int old = p->get_height_mode();
+	if (old != 1) {
+		p->set_height_mode(1);
+		set_message("height_mode is now Follow curve: the path uses its points' own heights (Ctrl+Z undoes both).");
+	}
+	p->set_curve_data(after);
+	commit_heights(p_name, before, after, old, p_merge);
+	redraw();
+}
+
+bool ScatterOutlineEditor::get_selected_height(float &r_height, float &r_ground) const {
+	ScatterVolume *v = get_volume();
+	if (!v || !v->is_path()) return false;
+	Ref<Curve3D> c = v->get_curve();
+	if (c.is_null() || selected < 0 || selected >= c->get_point_count()) return false;
+	const Vector3 w = v->get_global_transform().xform(c->get_point_position(selected));
+	r_height = w.y - v->get_surface_offset();
+	TerrainScatter *ts = v->get_scatter();
+	r_ground = ts ? ts->get_terrain_height(w) : NAN;
+	return true;
+}
+
+void ScatterOutlineEditor::set_selected_height(float p_height) {
+	ScatterVolume *v = get_volume();
+	if (!v || !v->is_path()) return;
+	set_point_height(selected, p_height + v->get_surface_offset(), "Set path point height", UndoRedo::MERGE_ENDS);
+}
+
+void ScatterOutlineEditor::selected_to_ground() {
+	float h, g;
+	if (!get_selected_height(h, g)) return;
+	if (!std::isfinite(g)) {
+		set_message("No terrain under this point.");
+		return;
+	}
+	set_selected_height(g);
 }
 
 void ScatterOutlineEditor::insert_point(const Vector3 &p_hit) {
@@ -360,9 +485,11 @@ void ScatterOutlineEditor::insert_point(const Vector3 &p_hit) {
 	const Transform3D xf = v->get_global_transform();
 	const Transform3D inv = xf.affine_inverse();
 	int insert_at = n; // fewer than 2 points: just append
+	float curve_y = NAN;
 	if (n >= 2) {
 		const bool open = v->is_path(); // D3: no segment from the last point back to the first
 		std::vector<std::vector<sc::P2>> segs(open ? n - 1 : n);
+		std::vector<std::vector<float>> seg_y(segs.size()); // D3: the curve's own height along each segment
 		for (int i = 0; i < (int)segs.size(); i++) {
 			const int j = (i + 1) % n;
 			const Vector3 p0 = pos0[i], p3 = pos0[j];
@@ -370,18 +497,37 @@ void ScatterOutlineEditor::insert_point(const Vector3 &p_hit) {
 			for (int s = 0; s <= 12; s++) {
 				const Vector3 w = xf.xform(bezier(p0, p1, p2, p3, s / 12.f));
 				segs[i].emplace_back(w.x, w.z);
+				seg_y[i].push_back(w.y);
 			}
 		}
 		insert_at = sc::nearest_segment(segs, sc::P2(p_hit.x, p_hit.z)) + 1;
+		{ // the height where the new point lands on the curve (closest sample of its segment)
+			const std::vector<sc::P2> &sg = segs[insert_at - 1];
+			float best = 1e30f;
+			for (size_t s = 0; s < sg.size(); s++) {
+				const float d = std::hypot(sg[s].x - p_hit.x, sg[s].z - p_hit.z);
+				if (d < best) {
+					best = d;
+					curve_y = seg_y[insert_at - 1][s];
+				}
+			}
+		}
 		if (open) { // a click beyond either end extends the path there
 			const Vector3 first = xf.xform(pos0[0]), last = xf.xform(pos0[n - 1]);
 			const Vector3 second = xf.xform(pos0[1]), before_last = xf.xform(pos0[n - 2]);
 			const Vector2 h(p_hit.x, p_hit.z);
-			if (insert_at == 1 && Vector2(first.x - second.x, first.z - second.z).dot(h - Vector2(first.x, first.z)) > 0.f) insert_at = 0;
-			if (insert_at == n - 1 && Vector2(last.x - before_last.x, last.z - before_last.z).dot(h - Vector2(last.x, last.z)) > 0.f) insert_at = n;
+			if (insert_at == 1 && Vector2(first.x - second.x, first.z - second.z).dot(h - Vector2(first.x, first.z)) > 0.f) {
+				insert_at = 0;
+				curve_y = first.y; // extending: the end's height
+			}
+			if (insert_at == n - 1 && Vector2(last.x - before_last.x, last.z - before_last.z).dot(h - Vector2(last.x, last.z)) > 0.f) {
+				insert_at = n;
+				curve_y = last.y;
+			}
 		}
 	}
-	const Vector3 w(p_hit.x, draped_y(p_hit.x, p_hit.z, p_hit.y + v->get_surface_offset()), p_hit.z);
+	const float y = keeps_heights() && std::isfinite(curve_y) ? curve_y : draped_y(p_hit.x, p_hit.z, p_hit.y + v->get_surface_offset());
+	const Vector3 w(p_hit.x, y, p_hit.z);
 	const Vector3 local = inv.xform(w);
 	Vector3 tin, tout;
 	if (n >= 2) {
@@ -476,7 +622,7 @@ void ScatterOutlineEditor::scale_about_centre(float p_factor) {
 		Vector3 w = xf.xform(pos[i]);
 		w.x = ctr.x + (w.x - ctr.x) * p_factor;
 		w.z = ctr.y + (w.z - ctr.y) * p_factor;
-		w.y = draped_y(w.x, w.z, w.y);
+		if (!keeps_heights()) w.y = draped_y(w.x, w.z, w.y);
 		pos.set(i, inv.xform(w));
 		in.set(i, in[i] * p_factor);
 		out.set(i, out[i] * p_factor);
@@ -540,6 +686,10 @@ int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent
 				end_drag(true);
 				return PASS;
 			}
+			if (drag_kind == HIT_HEIGHT) {
+				update_height_drag(mm->get_position(), mm->is_shift_pressed());
+				return STOP;
+			}
 			Vector3 hit;
 			if (ray_hit(p_camera, mm->get_position(), hit)) update_drag(hit);
 			return STOP;
@@ -568,6 +718,21 @@ int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent
 			end_drag(false);
 			return STOP;
 		}
+		return STOP;
+	}
+
+	// D3: Alt+wheel over a path point (or its height knob): raise / lower it, 0.1 m a step (Shift: 1 m)
+	if ((button == MOUSE_BUTTON_WHEEL_UP || button == MOUSE_BUTTON_WHEEL_DOWN) && mb->is_alt_pressed() && v->is_path()) {
+		int idx = -1;
+		const HitKind k = pick(p_camera, mp, idx);
+		if (k != HIT_POINT && k != HIT_HEIGHT) return PASS;
+		if (!mb->is_pressed()) return STOP;
+		Ref<Curve3D> c = v->get_curve();
+		if (c.is_null() || idx < 0 || idx >= c->get_point_count()) return STOP;
+		selected = idx;
+		const float step = (mb->is_shift_pressed() ? 1.f : 0.1f) * (button == MOUSE_BUTTON_WHEEL_UP ? 1.f : -1.f);
+		const float y = v->get_global_transform().xform(c->get_point_position(idx)).y;
+		set_point_height(idx, y + step, "Change path point height", UndoRedo::MERGE_ENDS); // one undo step per wheel gesture
 		return STOP;
 	}
 
@@ -601,6 +766,27 @@ int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent
 		return STOP;
 	}
 	if (k == HIT_NONE) return PASS; // normal viewport click (selection, ...)
+	if (k == HIT_HEIGHT) { // D3: vertical drag of the selected path point
+		ScatterPath *pth = Object::cast_to<ScatterPath>(v);
+		if (!pth) return PASS;
+		begin_drag(k, idx, Vector3());
+		if (!dragging || idx < 0 || idx >= (int)drag_start_world.size()) return STOP;
+		drag_start_mouse = mp;
+		Viewport *vp = p_camera->get_viewport();
+		const float h = vp ? std::max(1.f, (float)vp->get_visible_rect().size.y) : 600.f;
+		if (p_camera->get_projection() == Camera3D::PROJECTION_ORTHOGONAL) drag_metres_per_px = (float)p_camera->get_size() / h;
+		else {
+			const float dist = std::max(0.1f, p_camera->get_global_position().distance_to(drag_start_world[idx]));
+			drag_metres_per_px = dist * 2.f * std::tan(0.5f * (float)Math::deg_to_rad(p_camera->get_fov())) / h;
+		}
+		drag_old_height_mode = pth->get_height_mode();
+		if (drag_old_height_mode != 1) {
+			pth->set_height_mode(1); // the points' own heights from now on (undone with the drag)
+			set_message("height_mode is now Follow curve: the path uses its points' own heights (Ctrl+Z undoes both).");
+		}
+		redraw();
+		return STOP;
+	}
 	Vector3 hit;
 	if (!ray_hit(p_camera, mp, hit)) return PASS;
 	if (k == HIT_POINT) selected = idx;
@@ -678,6 +864,14 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 		pth->get_draped_edges(1.f, l, r);
 		pen.open_line(std::vector<Vector3>(l.ptr(), l.ptr() + l.size()), Color(pc.r, pc.g, pc.b, 0.7f), 1.5f, false);
 		pen.open_line(std::vector<Vector3>(r.ptr(), r.ptr() + r.size()), Color(pc.r, pc.g, pc.b, 0.7f), 1.5f, false);
+		if (pth->get_height_mode() == 1) { // own heights: a thin line from each point down (or up) to the ground
+			for (int i = 0; i < c->get_point_count(); i++) {
+				const Vector3 w = xf.xform(c->get_point_position(i));
+				const float g = draped_y(w.x, w.z, NAN) - v->get_surface_offset();
+				if (!std::isfinite(g)) continue;
+				pen.open_line({ w, Vector3(w.x, g, w.z) }, Color(1, 1, 1, 0.45f), 1.f, true);
+			}
+		}
 	} else if (pts.size() >= 3) {
 		const std::vector<sc::P2> samples = sc::resample_closed(pts, 1.f, 1500);
 		std::vector<Vector3> world;
@@ -762,6 +956,34 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 		p_overlay->draw_string(font, p_pos, p_text, p_align, p_width, fsize, p_col);
 	};
 
+	// D3: height knob of the selected path point (drag up / down) and its height
+	Vector2 knob;
+	if (height_knob_screen(p_camera, knob)) {
+		const Vector2 ps = knob + Vector2(0.f, HEIGHT_KNOB_PX);
+		const bool hot = hover_kind == HIT_HEIGHT || (dragging && drag_kind == HIT_HEIGHT);
+		const Color kc = hot ? Color(1, 1, 1) : Color(1.f, 0.85f, 0.2f);
+		p_overlay->draw_line(ps - Vector2(0.f, HANDLE_PX), knob, Color(0, 0, 0, 0.6f), 3.5f, true);
+		p_overlay->draw_line(ps - Vector2(0.f, HANDLE_PX), knob, kc, 1.5f, true);
+		const float r = hot ? 8.f : 6.5f;
+		for (int dir = -1; dir <= 1; dir += 2) { // two arrow heads: up and down
+			PackedVector2Array tri;
+			tri.push_back(knob + Vector2(0.f, dir * (r + 2.f)));
+			tri.push_back(knob + Vector2(-r, dir * 1.f));
+			tri.push_back(knob + Vector2(r, dir * 1.f));
+			PackedVector2Array ol = tri;
+			ol.push_back(tri[0]);
+			p_overlay->draw_colored_polygon(tri, kc);
+			p_overlay->draw_polyline(ol, Color(0, 0, 0, 0.7f), 1.f, true);
+		}
+		float h, g;
+		if (get_selected_height(h, g)) {
+			String t = String::num(h, 2) + " m";
+			if (std::isfinite(g)) t += String("  (") + (h - g >= 0.f ? "+" : "") + String::num(h - g, 2) + " m over ground)";
+			if (!keeps_heights()) t += String::utf8("  ·  follows the terrain");
+			text(knob + Vector2(14.f, 5.f), t, HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(1, 1, 1));
+		}
+	}
+
 	if (c->get_point_count() >= 3) {
 		// centre (move) and radius (resize) handles
 		Vector2 s;
@@ -804,7 +1026,9 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 	// help line (and the last refusal message) in the bottom-left corner
 	const Vector2 size = p_overlay->get_size();
 	const float line = (float)fsize + 6.f;
-	text(Vector2(12.f, size.y - 12.f), "Drag: move point / centre / radius knob / tangent knob   Shift+click: add point   Alt+click: delete point   Double-click: smooth/sharp   Ctrl+wheel: resize",
-			HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(1, 1, 1, 0.85f));
+	const String help = v->is_path() ?
+			String("Drag: move point / centre / tangent knob   Drag the arrow knob or Alt+wheel (Shift: 1 m): point height   Shift+click: add point   Alt+click: delete point   Double-click: smooth/sharp") :
+			String("Drag: move point / centre / radius knob / tangent knob   Shift+click: add point   Alt+click: delete point   Double-click: smooth/sharp   Ctrl+wheel: resize");
+	text(Vector2(12.f, size.y - 12.f), help, HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(1, 1, 1, 0.85f));
 	if (!message.is_empty()) text(Vector2(12.f, size.y - 12.f - line), message, HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(1.f, 0.7f, 0.35f));
 }

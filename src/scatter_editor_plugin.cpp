@@ -3,6 +3,8 @@
 #include <godot_cpp/classes/camera3d.hpp>
 #include <godot_cpp/classes/editor_interface.hpp>
 #include <godot_cpp/classes/sub_viewport.hpp>
+#include <godot_cpp/classes/line_edit.hpp>
+#include <cmath>
 #include <godot_cpp/classes/v_separator.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/callable_method_pointer.hpp>
@@ -117,6 +119,26 @@ void ScatterEditorPlugin::_enter_tree() {
 	delete_point_button->set_tooltip_text("Delete the selected point (a volume keeps at least 3). Same as Alt+clicking it.");
 	delete_point_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_delete_point_pressed));
 	outline_box->add_child(delete_point_button);
+	// D3: exact height of the selected path point
+	point_height_label = memnew(Label);
+	point_height_label->set_text("Height");
+	outline_box->add_child(point_height_label);
+	point_height = memnew(SpinBox);
+	point_height->set_min(-10000.0);
+	point_height->set_max(10000.0);
+	point_height->set_step(0.01);
+	point_height->set_allow_greater(true);
+	point_height->set_allow_lesser(true);
+	point_height->set_suffix("m");
+	point_height->set_custom_minimum_size(Vector2(110, 0));
+	point_height->set_tooltip_text("Height of the selected path point (world Y of the path surface). Setting it switches the path's height_mode to Follow curve. In the viewport: drag the arrow knob above the point, or Alt+wheel over it (Shift: 1 m steps).");
+	point_height->connect("value_changed", callable_mp(this, &ScatterEditorPlugin::on_point_height_changed));
+	outline_box->add_child(point_height);
+	ground_button = memnew(Button);
+	ground_button->set_text("To ground");
+	ground_button->set_tooltip_text("Put the selected path point on the terrain under it (switches height_mode to Follow curve).");
+	ground_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_ground_pressed));
+	outline_box->add_child(ground_button);
 	circle_radius = memnew(SpinBox);
 	circle_radius->set_min(0.5);
 	circle_radius->set_max(5000.0);
@@ -335,6 +357,16 @@ void ScatterEditorPlugin::on_circle_pressed() {
 	refresh_outline_toolbar();
 }
 
+void ScatterEditorPlugin::on_point_height_changed(double p_value) {
+	if (outline) outline->set_selected_height((float)p_value);
+	update_overlays();
+}
+
+void ScatterEditorPlugin::on_ground_pressed() {
+	if (outline) outline->selected_to_ground();
+	refresh_outline_toolbar();
+}
+
 void ScatterEditorPlugin::refresh_outline_toolbar() {
 	if (!outline_box) return;
 	const bool has_volume = edited_volume_id != 0 && outline && outline->get_volume();
@@ -345,6 +377,15 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 	smooth_button->set_disabled(!has_point);
 	smooth_button->set_text(has_point && outline->selected_is_smooth() ? "Make sharp" : "Make smooth");
 	delete_point_button->set_disabled(!has_point);
+	const bool path = outline->is_path();
+	point_height_label->set_visible(path);
+	point_height->set_visible(path);
+	ground_button->set_visible(path);
+	float h = 0.f, g = 0.f;
+	const bool has_height = path && has_point && outline->get_selected_height(h, g);
+	point_height->set_editable(has_height);
+	ground_button->set_disabled(!has_height);
+	if (has_height && !point_height->get_line_edit()->has_focus()) point_height->set_value_no_signal(std::round(h * 100.0) / 100.0);
 	circle_button->set_disabled(!on);
 	circle_radius->set_editable(on);
 }

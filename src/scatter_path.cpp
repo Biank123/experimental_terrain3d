@@ -120,8 +120,9 @@ void ScatterPath::get_draped_edges(float p_spacing, PackedVector3Array &r_left, 
 		const Vector2 nrm(-dir.y, dir.x);
 		const float hw = 0.5f * width * width_at((float)i / std::max(1, (int)cl.size() - 1));
 		const Vector2 l(cl[i].x + nrm.x * hw, cl[i].z + nrm.y * hw), r(cl[i].x - nrm.x * hw, cl[i].z - nrm.y * hw);
-		r_left.push_back(Vector3(l.x, draped_height(l.x, l.y, fallback), l.y));
-		r_right.push_back(Vector3(r.x, draped_height(r.x, r.y, fallback), r.y));
+		const bool own = height_mode == 1; // the path's own heights: the edges are level with the centre line
+		r_left.push_back(Vector3(l.x, own ? cl[i].y : draped_height(l.x, l.y, fallback), l.y));
+		r_right.push_back(Vector3(r.x, own ? cl[i].y : draped_height(r.x, r.y, fallback), r.y));
 	}
 }
 

@@ -56,7 +56,7 @@
 			Off: the path only paints and keeps scatter off, the terrain height is not changed.
 		</member>
 		<member name="height_mode" type="int" setter="set_height_mode" getter="get_height_mode" default="0">
-			[b]Follow terrain smoothed[/b] (0): the centre height is your terrain along the line, averaged over [member smoothing_length] so the path doesn't copy every bump; the points are draped on the terrain. [b]Follow curve[/b] (1): the points' own height (minus [member ScatterVolume.surface_offset]) for ramps and embankments; the points are not draped, so set their height in the curve.
+			[b]Follow terrain smoothed[/b] (0): the centre height is your terrain along the line, averaged over [member smoothing_length] so the path doesn't copy every bump; the points are draped on the terrain. [b]Follow curve[/b] (1): the points' own height (minus [member ScatterVolume.surface_offset]) for ramps and embankments; the points are not draped. Set their height in the viewport (the arrow knob above the selected point, or Alt+wheel over a point) or in the toolbar's Height field; doing so switches to Follow curve.
 		</member>
 		<member name="smoothing_length" type="float" setter="set_smoothing_length" getter="get_smoothing_length" default="20.0">
 			Metres over which the terrain height along the path is averaged. Longer = a calmer road. Sculpting near the path updates the whole path.

@@ -27,11 +27,13 @@ class ScatterVolume;
 //   drag a tangent knob   bend the curve at the selected (smooth) point; both sides stay mirrored
 //   drag the centre       move the whole shape
 //   drag the radius knob  resize; Ctrl+wheel over the shape does the same in steps
+//   drag the height knob  (paths) raise / lower the selected point; Shift = fine
+//   Alt+wheel on a point  (paths) raise / lower it 0.1 m, with Shift 1 m
 //   Esc / right-click     cancel the running drag
 // Every edit is one undo step (EditorUndoRedoManager).
 class ScatterOutlineEditor {
 public:
-	enum HitKind { HIT_NONE, HIT_POINT, HIT_CENTER, HIT_RADIUS, HIT_TANGENT_IN, HIT_TANGENT_OUT };
+	enum HitKind { HIT_NONE, HIT_POINT, HIT_CENTER, HIT_RADIUS, HIT_TANGENT_IN, HIT_TANGENT_OUT, HIT_HEIGHT };
 
 	explicit ScatterOutlineEditor(ScatterEditorPlugin *p_plugin) : plugin(p_plugin) {}
 
@@ -51,6 +53,12 @@ public:
 	void toggle_smooth_selected();
 	void delete_selected();
 	void reset_to_circle(float p_radius);
+	// D3 path point heights. The height is the path surface (the point's world Y minus surface_offset), which is what
+	// the path carves to with height_mode Follow curve. Setting one switches a path to Follow curve (same undo step).
+	bool is_path() const;
+	bool get_selected_height(float &r_height, float &r_ground) const;
+	void set_selected_height(float p_height);
+	void selected_to_ground();
 
 private:
 	ScatterEditorPlugin *plugin = nullptr;
@@ -70,6 +78,10 @@ private:
 	std::vector<Vector3> drag_start_in, drag_start_out; // local handles
 	Vector2 drag_centre; // world XZ
 	float drag_start_radius = 1.f;
+	Vector2 drag_start_mouse; // D3 height knob: screen position at the start
+	float drag_metres_per_px = 0.05f;
+	float drag_height = 0.f; // metres raised so far
+	int drag_old_height_mode = -1; // D3: the path's height_mode before a height drag (-1 = not a path)
 
 	String message; // shown in the viewport hint for a few seconds (e.g. "needs at least 3 points")
 	float message_timer = 0.f;
@@ -85,16 +97,24 @@ private:
 	bool point_is_smooth(int p_index) const;
 	// D1: world position of the in / out tangent knob of point p_index, draped like the points. False for a sharp point.
 	bool tangent_world(int p_index, bool p_out, Vector3 &r_world) const;
+	// D3: a path whose points keep their own heights (height_mode Follow curve)
+	bool keeps_heights() const;
+	// D3: screen position of the height knob of the selected path point
+	bool height_knob_screen(Camera3D *p_camera, Vector2 &r_screen) const;
 
 	// editing
 	void begin_drag(HitKind p_kind, int p_index, const Vector3 &p_hit);
 	void update_drag(const Vector3 &p_hit);
 	void end_drag(bool p_commit);
+	void update_height_drag(const Vector2 &p_mouse, bool p_fine);
+	void set_point_height(int p_index, float p_world_y, const String &p_name, UndoRedo::MergeMode p_merge);
 	void insert_point(const Vector3 &p_hit);
 	void delete_point(int p_index);
 	void toggle_smooth(int p_index);
 	void scale_about_centre(float p_factor);
 	void commit(const String &p_name, const Array &p_before, const Array &p_after, UndoRedo::MergeMode p_merge = UndoRedo::MERGE_DISABLE);
+	// D3: the same, and the path ends up in height_mode Follow curve (p_old_mode is put back on undo)
+	void commit_heights(const String &p_name, const Array &p_before, const Array &p_after, int p_old_mode, UndoRedo::MergeMode p_merge);
 	void set_message(const String &p_text);
 	void redraw() const;
 };
