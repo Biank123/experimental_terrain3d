@@ -29,11 +29,13 @@ class ScatterVolume;
 //   drag the radius knob  resize; Ctrl+wheel over the shape does the same in steps
 //   drag the height knob  (paths) raise / lower the selected point; Shift = fine
 //   Alt+wheel on a point  (paths) raise / lower it 0.1 m, with Shift 1 m
+//   drag the width knob   (paths) widen / narrow the path at the selected point
+//   Ctrl+wheel on a point (paths) its width offset 0.1 m, with Shift 1 m
 //   Esc / right-click     cancel the running drag
 // Every edit is one undo step (EditorUndoRedoManager).
 class ScatterOutlineEditor {
 public:
-	enum HitKind { HIT_NONE, HIT_POINT, HIT_CENTER, HIT_RADIUS, HIT_TANGENT_IN, HIT_TANGENT_OUT, HIT_HEIGHT };
+	enum HitKind { HIT_NONE, HIT_POINT, HIT_CENTER, HIT_RADIUS, HIT_TANGENT_IN, HIT_TANGENT_OUT, HIT_HEIGHT, HIT_WIDTH };
 
 	explicit ScatterOutlineEditor(ScatterEditorPlugin *p_plugin) : plugin(p_plugin) {}
 
@@ -59,6 +61,9 @@ public:
 	bool get_selected_height(float &r_height, float &r_ground) const;
 	void set_selected_height(float p_height);
 	void selected_to_ground();
+	// D3 path point width: r_offset is the point's own +/- metres, r_width the full width there (random included)
+	bool get_selected_width(float &r_offset, float &r_width) const;
+	void set_selected_width_offset(float p_offset);
 
 private:
 	ScatterEditorPlugin *plugin = nullptr;
@@ -101,6 +106,8 @@ private:
 	bool keeps_heights() const;
 	// D3: screen position of the height knob of the selected path point
 	bool height_knob_screen(Camera3D *p_camera, Vector2 &r_screen) const;
+	// D3: world position of the width knob (on the right edge at the selected path point)
+	bool width_knob_world(Vector3 &r_world) const;
 
 	// editing
 	void begin_drag(HitKind p_kind, int p_index, const Vector3 &p_hit);
@@ -108,6 +115,7 @@ private:
 	void end_drag(bool p_commit);
 	void update_height_drag(const Vector2 &p_mouse, bool p_fine);
 	void set_point_height(int p_index, float p_world_y, const String &p_name, UndoRedo::MergeMode p_merge);
+	void set_point_width_offset(int p_index, float p_offset, UndoRedo::MergeMode p_merge);
 	void insert_point(const Vector3 &p_hit);
 	void delete_point(int p_index);
 	void toggle_smooth(int p_index);

@@ -2,7 +2,9 @@
 
 #include <godot_cpp/classes/curve.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
+#include <godot_cpp/variant/packed_float32_array.hpp>
 #include <godot_cpp/variant/packed_int32_array.hpp>
+#include <vector>
 #include <godot_cpp/variant/packed_vector3_array.hpp>
 
 #include "scatter_volume.h"
@@ -38,6 +40,12 @@ private:
 	float clearance = 1.f;
 	float edge_density = 0.f;
 	float edge_scale = 0.5f;
+	// width per point and random variation along the path (both add to width x width_curve, in metres)
+	PackedFloat32Array point_width_offsets; // one per curve point; missing = 0
+	float width_random_min = 0.f;
+	float width_random_max = 0.f;
+	float width_random_scale = 20.f; // metres along the path between random changes
+	int width_random_seed = 0;
 
 	void set_curve_slot(Ref<Curve> &r_slot, const Ref<Curve> &p_value);
 	void on_sub_changed() { notify_changed(); }
@@ -77,7 +85,25 @@ public:
 	SP_PROP(float, clearance)
 	SP_PROP(float, edge_density)
 	SP_PROP(float, edge_scale)
+	SP_PROP(float, width_random_min)
+	SP_PROP(float, width_random_max)
+	SP_PROP(int, width_random_seed)
 #undef SP_PROP
+	void set_width_random_scale(float v);
+	float get_width_random_scale() const { return width_random_scale; }
+	void set_point_width_offsets(const PackedFloat32Array &v);
+	PackedFloat32Array get_point_width_offsets() const { return point_width_offsets; }
+	// Width offset of curve point p_index in metres (+ wider, - narrower).
+	float get_point_width_offset(int p_index) const;
+	void set_point_width_offset(int p_index, float p_offset);
+	// Full width of the flat part at n evenly spaced samples along the line, the same samples as get_centerline with
+	// n points: width x width_curve + the points' offsets (blended between points) + the random variation; at least 0.1.
+	std::vector<float> widths_along(int p_count) const;
+	// Full width at curve point p_index, and where it sits: world position, unit normal in XZ (to the right edge side).
+	bool point_frame(int p_index, Vector3 &r_world, Vector2 &r_normal, float &r_width) const;
+
+	Array get_curve_data() const override;
+	void set_curve_data(const Array &p_data) override;
 	void set_bank_curve(const Ref<Curve> &v) { set_curve_slot(bank_curve, v); }
 	Ref<Curve> get_bank_curve() const { return bank_curve; }
 	void set_width_curve(const Ref<Curve> &v) { set_curve_slot(width_curve, v); }

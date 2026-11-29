@@ -32,6 +32,21 @@
 				At [param offset] metres along the path: [code]position[/code] (on the terrain, which already contains the carve), [code]tangent[/code], [code]half_width[/code], [code]shoulder_width[/code] and [code]depth[/code]. Empty when the path has fewer than 2 points.
 			</description>
 		</method>
+		<method name="get_point_width_offset" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Width offset of curve point [param index] in metres (see [member point_width_offsets]).
+			</description>
+		</method>
+		<method name="set_point_width_offset">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="offset" type="float" />
+			<description>
+				Sets the width offset of curve point [param index]: positive widens the path there, negative narrows it.
+			</description>
+		</method>
 	</methods>
 	<members>
 		<member name="path_mode" type="int" setter="set_path_mode" getter="get_path_mode" default="0">
@@ -99,6 +114,21 @@
 		</member>
 		<member name="edge_scale" type="float" setter="set_edge_scale" getter="get_edge_scale" default="0.5">
 			0 to 1: size of avoiding layers right at the edge, growing to full size over the shoulder plus [member clearance].
+		</member>
+		<member name="point_width_offsets" type="PackedFloat32Array" setter="set_point_width_offsets" getter="get_point_width_offsets" default="PackedFloat32Array()">
+			Width offset per curve point in metres (+ wider, - narrower), added to [member width] x [member width_curve] and blended smoothly between points. Edit it in the viewport (the round knob on the edge of the selected point, or Ctrl+wheel over a point) or the toolbar's Width field. Points without an entry use 0. Adding or deleting points in the viewport keeps it in step.
+		</member>
+		<member name="width_random_min" type="float" setter="set_width_random_min" getter="get_width_random_min" default="0.0">
+			Random width variation, smallest value in metres (negative narrows). Along the path the width drifts between [member width_random_min] and [member width_random_max], changing about every [member width_random_scale] metres. Both 0 = off.
+		</member>
+		<member name="width_random_max" type="float" setter="set_width_random_max" getter="get_width_random_max" default="0.0">
+			Random width variation, largest value in metres. See [member width_random_min].
+		</member>
+		<member name="width_random_scale" type="float" setter="set_width_random_scale" getter="get_width_random_scale" default="20.0">
+			Metres along the path between random width changes: small = quick wobble, large = long, slow swells.
+		</member>
+		<member name="width_random_seed" type="int" setter="set_width_random_seed" getter="get_width_random_seed" default="0">
+			Change it for a different random width pattern (the path's name is mixed in, so two paths differ anyway).
 		</member>
 	</members>
 </class>

@@ -139,6 +139,17 @@ bool ScatterOutlineEditor::height_knob_screen(Camera3D *p_camera, Vector2 &r_scr
 	return true;
 }
 
+bool ScatterOutlineEditor::width_knob_world(Vector3 &r_world) const {
+	const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	Vector3 w;
+	Vector2 nrm;
+	float width = 0.f;
+	if (!p || !p->point_frame(selected, w, nrm, width)) return false;
+	r_world = Vector3(w.x - nrm.x * 0.5f * width, 0.f, w.z - nrm.y * 0.5f * width); // the right edge, as drawn
+	r_world.y = keeps_heights() ? w.y : draped_y(r_world.x, r_world.z, w.y);
+	return true;
+}
+
 // Where the mouse ray meets the terrain. Off the terrain (or without one) it meets the horizontal plane at the
 // volume's average point height instead, so editing still works over holes and outside regions.
 bool ScatterOutlineEditor::ray_hit(Camera3D *p_camera, const Vector2 &p_mouse, Vector3 &r_hit) const {
@@ -218,6 +229,11 @@ ScatterOutlineEditor::HitKind ScatterOutlineEditor::pick(Camera3D *p_camera, con
 		if (height_knob_screen(p_camera, ks) && ks.distance_to(p_mouse) < PICK_PX) {
 			r_index = selected;
 			return HIT_HEIGHT;
+		}
+		Vector3 kw;
+		if (width_knob_world(kw) && to_screen(p_camera, kw, ks) && ks.distance_to(p_mouse) < PICK_PX) {
+			r_index = selected;
+			return HIT_WIDTH;
 		}
 	}
 	float best = PICK_PX;
@@ -340,6 +356,18 @@ void ScatterOutlineEditor::update_drag(const Vector3 &p_hit) {
 	pos.resize(n);
 	in.resize(n);
 	out.resize(n);
+	if (drag_kind == HIT_WIDTH) { // D3: the knob's distance from the centre line is the new half width
+		ScatterPath *p = Object::cast_to<ScatterPath>(v);
+		Vector3 w;
+		Vector2 nrm;
+		float width = 0.f;
+		if (!p || !p->point_frame(drag_index, w, nrm, width)) return;
+		const float half = std::max(0.05f, -((p_hit.x - w.x) * nrm.x + (p_hit.z - w.z) * nrm.y));
+		const float base = width - p->get_point_width_offset(drag_index); // everything but this point's own offset
+		p->set_point_width_offset(drag_index, std::round((2.f * half - base) * 100.f) / 100.f);
+		redraw();
+		return;
+	}
 	float f = 1.f;
 	if (drag_kind == HIT_RADIUS) {
 		f = sc::radius_drag_factor(sc::P2(drag_centre.x, drag_centre.y), sc::P2(drag_start_hit.x, drag_start_hit.z), sc::P2(p_hit.x, p_hit.z), drag_start_radius, MIN_RADIUS);
@@ -419,7 +447,7 @@ void ScatterOutlineEditor::end_drag(bool p_commit) {
 		redraw();
 		return;
 	}
-	static const char *names[] = { "", "Move scatter volume point", "Move scatter volume", "Resize scatter volume", "Bend scatter volume curve", "Bend scatter volume curve", "Change path point height" };
+	static const char *names[] = { "", "Move scatter volume point", "Move scatter volume", "Resize scatter volume", "Bend scatter volume curve", "Bend scatter volume curve", "Change path point height", "Change path width" };
 	commit(names[drag_kind], drag_before, v->get_curve_data());
 	redraw();
 }
@@ -444,6 +472,30 @@ void ScatterOutlineEditor::set_point_height(int p_index, float p_world_y, const 
 	p->set_curve_data(after);
 	commit_heights(p_name, before, after, old, p_merge);
 	redraw();
+}
+
+void ScatterOutlineEditor::set_point_width_offset(int p_index, float p_offset, UndoRedo::MergeMode p_merge) {
+	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	if (!p || !std::isfinite(p_offset)) return;
+	Ref<Curve3D> c = p->get_curve();
+	if (c.is_null() || p_index < 0 || p_index >= c->get_point_count()) return;
+	const Array before = p->get_curve_data();
+	p->set_point_width_offset(p_index, p_offset);
+	commit("Change path width", before, p->get_curve_data(), p_merge);
+	redraw();
+}
+
+bool ScatterOutlineEditor::get_selected_width(float &r_offset, float &r_width) const {
+	const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	Vector3 w;
+	Vector2 nrm;
+	if (!p || !p->point_frame(selected, w, nrm, r_width)) return false;
+	r_offset = p->get_point_width_offset(selected);
+	return true;
+}
+
+void ScatterOutlineEditor::set_selected_width_offset(float p_offset) {
+	set_point_width_offset(selected, p_offset, UndoRedo::MERGE_ENDS);
 }
 
 bool ScatterOutlineEditor::get_selected_height(float &r_height, float &r_ground) const {
@@ -549,6 +601,17 @@ void ScatterOutlineEditor::insert_point(const Vector3 &p_hit) {
 	after.push_back(pos);
 	after.push_back(in);
 	after.push_back(out);
+	if (before.size() > 3) { // D3: a new path point gets the width offset of its neighbours (their average)
+		PackedFloat32Array w = before[3];
+		w.resize(n);
+		float o = 0.f;
+		if (n > 0) {
+			const int a = std::max(0, std::min(n - 1, insert_at - 1)), b = std::max(0, std::min(n - 1, insert_at));
+			o = 0.5f * (w[a] + w[b]);
+		}
+		w.insert(insert_at, o);
+		after.push_back(w);
+	}
 	v->set_curve_data(after);
 	selected = insert_at;
 	commit("Add scatter volume point", before, after);
@@ -572,6 +635,11 @@ void ScatterOutlineEditor::delete_point(int p_index) {
 	after.push_back(pos);
 	after.push_back(in);
 	after.push_back(out);
+	if (before.size() > 3) { // D3: the point's width offset goes with it
+		PackedFloat32Array w = before[3];
+		if (p_index < w.size()) w.remove_at(p_index);
+		after.push_back(w);
+	}
 	v->set_curve_data(after);
 	selected = -1;
 	hover_kind = HIT_NONE;
@@ -734,6 +802,20 @@ int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent
 		const float y = v->get_global_transform().xform(c->get_point_position(idx)).y;
 		set_point_height(idx, y + step, "Change path point height", UndoRedo::MERGE_ENDS); // one undo step per wheel gesture
 		return STOP;
+	}
+
+	// D3: Ctrl+wheel over a path point (or its width knob): its width offset, 0.1 m a step (Shift: 1 m)
+	if ((button == MOUSE_BUTTON_WHEEL_UP || button == MOUSE_BUTTON_WHEEL_DOWN) && mb->is_command_or_control_pressed() && v->is_path()) {
+		int idx = -1;
+		const HitKind k = pick(p_camera, mp, idx);
+		if (k == HIT_POINT || k == HIT_WIDTH) {
+			if (!mb->is_pressed()) return STOP;
+			const ScatterPath *pth = Object::cast_to<ScatterPath>(v);
+			selected = idx;
+			const float step = (mb->is_shift_pressed() ? 1.f : 0.1f) * (button == MOUSE_BUTTON_WHEEL_UP ? 1.f : -1.f);
+			set_point_width_offset(idx, std::round((pth->get_point_width_offset(idx) + step) * 100.f) / 100.f, UndoRedo::MERGE_ENDS);
+			return STOP;
+		}
 	}
 
 	// Ctrl+wheel over the shape: resize in steps
@@ -975,6 +1057,23 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 			p_overlay->draw_colored_polygon(tri, kc);
 			p_overlay->draw_polyline(ol, Color(0, 0, 0, 0.7f), 1.f, true);
 		}
+		Vector3 kw;
+		Vector2 ks;
+		if (width_knob_world(kw) && to_screen(p_camera, kw, ks)) { // D3: width knob on the edge
+			const bool whot = hover_kind == HIT_WIDTH || (dragging && drag_kind == HIT_WIDTH);
+			const Color wc = whot ? Color(1, 1, 1) : Color(0.45f, 0.95f, 1.f);
+			p_overlay->draw_line(ps, ks, Color(0, 0, 0, 0.6f), 3.5f, true);
+			p_overlay->draw_line(ps, ks, wc, 1.5f, true);
+			const float wr = whot ? 7.f : 5.5f;
+			p_overlay->draw_circle(ks, wr + 1.5f, Color(0, 0, 0, 0.7f), true, -1.f, true);
+			p_overlay->draw_circle(ks, wr, wc, true, -1.f, true);
+			float off, wid;
+			if (get_selected_width(off, wid)) {
+				String t = String("width ") + String::num(wid, 2) + " m";
+				if (off != 0.f) t += String("  (point ") + (off > 0.f ? "+" : "") + String::num(off, 2) + " m)";
+				text(ks + Vector2(12.f, 18.f), t, HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(0.75f, 0.97f, 1.f));
+			}
+		}
 		float h, g;
 		if (get_selected_height(h, g)) {
 			String t = String::num(h, 2) + " m";
@@ -1027,7 +1126,7 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 	const Vector2 size = p_overlay->get_size();
 	const float line = (float)fsize + 6.f;
 	const String help = v->is_path() ?
-			String("Drag: move point / centre / tangent knob   Drag the arrow knob or Alt+wheel (Shift: 1 m): point height   Shift+click: add point   Alt+click: delete point   Double-click: smooth/sharp") :
+			String("Drag: move point / centre / tangent knob   Arrow knob or Alt+wheel: point height   Round edge knob or Ctrl+wheel: point width (Shift: 1 m steps)   Shift+click: add point   Alt+click: delete point   Double-click: smooth/sharp") :
 			String("Drag: move point / centre / radius knob / tangent knob   Shift+click: add point   Alt+click: delete point   Double-click: smooth/sharp   Ctrl+wheel: resize");
 	text(Vector2(12.f, size.y - 12.f), help, HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(1, 1, 1, 0.85f));
 	if (!message.is_empty()) text(Vector2(12.f, size.y - 12.f - line), message, HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(1.f, 0.7f, 0.35f));

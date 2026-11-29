@@ -139,6 +139,21 @@ void ScatterEditorPlugin::_enter_tree() {
 	ground_button->set_tooltip_text("Put the selected path point on the terrain under it (switches height_mode to Follow curve).");
 	ground_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_ground_pressed));
 	outline_box->add_child(ground_button);
+	point_width_label = memnew(Label);
+	point_width_label->set_text("Width");
+	outline_box->add_child(point_width_label);
+	point_width = memnew(SpinBox);
+	point_width->set_min(-100.0);
+	point_width->set_max(100.0);
+	point_width->set_step(0.01);
+	point_width->set_allow_greater(true);
+	point_width->set_allow_lesser(true);
+	point_width->set_prefix(String::utf8("±"));
+	point_width->set_suffix("m");
+	point_width->set_custom_minimum_size(Vector2(110, 0));
+	point_width->set_tooltip_text("Width offset of the selected path point: + wider, - narrower than the path's width there. It blends smoothly to the next points. In the viewport: drag the round knob on the edge, or Ctrl+wheel over the point (Shift: 1 m steps).");
+	point_width->connect("value_changed", callable_mp(this, &ScatterEditorPlugin::on_point_width_changed));
+	outline_box->add_child(point_width);
 	circle_radius = memnew(SpinBox);
 	circle_radius->set_min(0.5);
 	circle_radius->set_max(5000.0);
@@ -362,6 +377,11 @@ void ScatterEditorPlugin::on_point_height_changed(double p_value) {
 	update_overlays();
 }
 
+void ScatterEditorPlugin::on_point_width_changed(double p_value) {
+	if (outline) outline->set_selected_width_offset((float)p_value);
+	update_overlays();
+}
+
 void ScatterEditorPlugin::on_ground_pressed() {
 	if (outline) outline->selected_to_ground();
 	refresh_outline_toolbar();
@@ -385,6 +405,12 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 	const bool has_height = path && has_point && outline->get_selected_height(h, g);
 	point_height->set_editable(has_height);
 	ground_button->set_disabled(!has_height);
+	point_width_label->set_visible(path);
+	point_width->set_visible(path);
+	float wo = 0.f, wf = 0.f;
+	const bool has_width = path && has_point && outline->get_selected_width(wo, wf);
+	point_width->set_editable(has_width);
+	if (has_width && !point_width->get_line_edit()->has_focus()) point_width->set_value_no_signal(std::round(wo * 100.0) / 100.0);
 	if (has_height && !point_height->get_line_edit()->has_focus()) point_height->set_value_no_signal(std::round(h * 100.0) / 100.0);
 	circle_button->set_disabled(!on);
 	circle_radius->set_editable(on);

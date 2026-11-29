@@ -62,6 +62,8 @@ private:
 	Label *point_height_label = nullptr; // D3: height of the selected path point
 	SpinBox *point_height = nullptr;
 	Button *ground_button = nullptr;
+	Label *point_width_label = nullptr; // D3: width offset of the selected path point
+	SpinBox *point_width = nullptr;
 	SpinBox *circle_radius = nullptr;
 	Button *circle_button = nullptr;
 	Transform3D last_cam_xf[4]; // redraw the overlay when an editor camera moves
@@ -80,6 +82,7 @@ private:
 	void on_delete_point_pressed();
 	void on_point_height_changed(double p_value);
 	void on_ground_pressed();
+	void on_point_width_changed(double p_value);
 	void on_circle_pressed();
 	void refresh_outline_toolbar();
 	Camera3D *camera_for_overlay(Control *p_overlay) const;

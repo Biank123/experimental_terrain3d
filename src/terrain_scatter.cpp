@@ -1235,12 +1235,13 @@ static bool build_path_def(const ScatterPath *p_path, const sc::TerrainView *p_t
 			if (p_path->get_downhill()) sc::make_downhill(ys);
 		}
 	}
+	const std::vector<float> widths = p_path->widths_along(n); // width curve, per-point offsets and random variation
 	for (int i = 0; i < n; i++) {
 		sc::PathSample q;
 		q.x = cl[i].x;
 		q.z = cl[i].z;
 		q.y = ys[i];
-		q.hw = 0.5f * p_path->get_width() * p_path->width_at((float)i / (float)(n - 1));
+		q.hw = 0.5f * widths[i];
 		q.sh = std::max(0.f, p_path->get_shoulder_width());
 		r_def.s.push_back(q);
 	}
