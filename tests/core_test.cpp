@@ -493,6 +493,13 @@ int main() {
 		CHECK(m[2] == std::vector<int>({ 0 }) && m[3] == std::vector<int>({ 2 }) && m[4].empty(), "presets: tree and grass matched, no cactus mesh = empty");
 		const std::vector<std::vector<int>> m2 = match_meshes({ "rock_boulder" }, { { "boulder" }, { "rock" } });
 		CHECK(m2[0] == std::vector<int>({ 0 }) && m2[1].empty(), "presets: a mesh goes to one layer only (the first that matches)");
+		// B1 starter: unmatched layers take the next unused, non-empty mesh slot
+		std::vector<std::vector<int>> f = match_meshes({ "Mesh 0", "", "pine", "Mesh 3" }, { { "tree", "pine" }, { "rock" }, { "grass" } });
+		fill_unmatched(f, { true, false, true, true });
+		CHECK(f[0] == std::vector<int>({ 2 }) && f[1] == std::vector<int>({ 0 }) && f[2] == std::vector<int>({ 3 }), "B1 starter: matched layers keep their mesh, the others get the next free ones (empty slots skipped)");
+		std::vector<std::vector<int>> f1 = match_meshes({ "Mesh 0" }, { { "tree" }, { "rock" }, { "grass" } });
+		fill_unmatched(f1, { true });
+		CHECK(f1[0] == std::vector<int>({ 0 }) && f1[1].empty() && f1[2].empty(), "B1 starter: with one mesh only the first layer gets it");
 	}
 
 	// D7: layers of an earlier TerrainScatter node, rebuilt as obstacle-only layers with their own volume mask

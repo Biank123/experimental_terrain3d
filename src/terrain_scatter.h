@@ -316,6 +316,7 @@ private:
 	void wait_for_batch();
 	Node *find_terrain_node() const;
 	Ref<ScatterProfile> make_starter_profile(Object *p_terrain) const;
+	void select_in_editor(uint64_t p_node_id); // B1
 	void reset_progress() { run_total_cells = 0; run_done_cells = 0; }
 	// A1.5: marks the running batch's unwritten cells that are in p_cells as stale. Returns how many were marked.
 	int64_t drop_stale_batch_cells(const std::set<std::pair<int, int>> &p_cells);

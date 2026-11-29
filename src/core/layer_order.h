@@ -76,4 +76,24 @@ inline std::vector<std::vector<int>> match_meshes(const std::vector<std::string>
 	return out;
 }
 
+// B1: the starter profile wants something visible right away. Layers that no mesh name matched get the next mesh not
+// used by any layer yet, in asset order (one each). Layers that matched keep their meshes; with too few meshes the
+// last layers stay empty. p_available[id] false = an empty asset slot (never given out).
+inline void fill_unmatched(std::vector<std::vector<int>> &r_layers, const std::vector<bool> &p_available) {
+	const int p_mesh_count = (int)p_available.size();
+	std::vector<bool> used(p_available.size(), false);
+	for (int i = 0; i < p_mesh_count; i++) used[(size_t)i] = !p_available[(size_t)i];
+	for (const std::vector<int> &l : r_layers)
+		for (int id : l)
+			if (id >= 0 && id < p_mesh_count) used[(size_t)id] = true;
+	int next = 0;
+	for (std::vector<int> &l : r_layers) {
+		if (!l.empty()) continue;
+		while (next < p_mesh_count && used[(size_t)next]) next++;
+		if (next >= p_mesh_count) break;
+		l.push_back(next);
+		used[(size_t)next] = true;
+	}
+}
+
 } // namespace sc

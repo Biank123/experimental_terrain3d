@@ -36,6 +36,13 @@ struct PresetSpec {
 
 const std::vector<PresetSpec> &presets() {
 	static const std::vector<PresetSpec> p = {
+		// B1: what a new TerrainScatter starts with (not in the preset menu: Reset to defaults gives it back)
+		{ "Starter",
+				{
+						{ "Trees", "tree,pine,oak,birch,fir,spruce,conifer,palm", 0.02f, 4.f, 0.6f, 0.8f, 1.3f, 0.f, 3.f, 0.1f, 0.15f, 0.f, 35.f, false, 0.5f, "" },
+						{ "Rocks", "rock,stone,boulder,pebble", 0.01f, 3.f, 0.6f, 0.6f, 1.6f, 1.f, 15.f, 0.2f, 0.1f, 0.f, 60.f, false, 0.5f, "Trees" },
+						{ "Grass", "grass,flower,fern,plant", 2.f, 0.f, 0.1f, 0.7f, 1.2f, 0.6f, 8.f, 0.f, 0.25f, 0.f, 35.f, false, 0.5f, "Trees,Rocks" },
+				} },
 		{ "Meadow",
 				{
 						{ "Rocks", "rock,stone", 0.004f, 4.f, 0.6f, 0.6f, 1.6f, 1.f, 15.f, 0.2f, 0.1f, 0.f, 50.f, false, 0.5f, "" },
@@ -94,7 +101,8 @@ std::vector<std::string> split(const char *p_csv) {
 
 PackedStringArray ScatterProfile::get_preset_names() {
 	PackedStringArray out;
-	for (const PresetSpec &p : presets()) out.push_back(p.name);
+	for (const PresetSpec &p : presets())
+		if (String(p.name) != "Starter") out.push_back(p.name);
 	return out;
 }
 
@@ -108,6 +116,7 @@ Array ScatterProfile::make_preset_layers(const String &p_name, Object *p_assets)
 
 	// guess meshes from the terrain's mesh names
 	std::vector<std::string> mesh_names;
+	std::vector<bool> available;
 	if (p_assets && p_assets->has_method("get_mesh_count")) {
 		const int n = (int)(int64_t)p_assets->call("get_mesh_count");
 		for (int i = 0; i < n; i++) {
@@ -115,11 +124,13 @@ Array ScatterProfile::make_preset_layers(const String &p_name, Object *p_assets)
 			String nm;
 			if (a.is_valid() && a->has_method("get_name")) nm = a->call("get_name");
 			mesh_names.push_back(std::string(nm.utf8().get_data()));
+			available.push_back(a.is_valid());
 		}
 	}
 	std::vector<std::vector<std::string>> keywords;
 	for (const LayerSpec &l : spec->layers) keywords.push_back(split(l.keywords));
-	const std::vector<std::vector<int>> meshes = sc::match_meshes(mesh_names, keywords);
+	std::vector<std::vector<int>> meshes = sc::match_meshes(mesh_names, keywords);
+	if (String(spec->name) == "Starter") sc::fill_unmatched(meshes, available); // B1: something visible at once
 	const std::vector<int> prio = sc::priorities_for_rows((int)spec->layers.size());
 
 	for (size_t i = 0; i < spec->layers.size(); i++) {

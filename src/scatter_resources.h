@@ -341,7 +341,8 @@ public:
 	// B5b: whether p_layer is scattered right now, taking enabled and (in the editor) Isolate into account.
 	bool layer_is_active(const ScatterLayer *p_layer) const;
 
-	// B5c presets (scatter_presets.cpp): Meadow, Forest, Rocky Slope, Desert, Beach.
+	// B5c presets (scatter_presets.cpp): Meadow, Forest, Rocky Slope, Desert, Beach. B1 adds "Starter" (Trees, Rocks,
+	// Grass), which is not listed by get_preset_names; unmatched Starter layers take the next unused mesh.
 	static PackedStringArray get_preset_names();
 	// New layers for a preset, in placement order with priorities set. p_assets (a Terrain3DAssets, may be null) is used
 	// to guess mesh ids from mesh names; layers without a matching mesh get none. Empty array for an unknown name.

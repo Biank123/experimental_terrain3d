@@ -17,6 +17,10 @@
 #include <godot_cpp/classes/mesh.hpp>
 #include <godot_cpp/classes/rendering_server.hpp>
 #include <godot_cpp/classes/editor_undo_redo_manager.hpp>
+#include <godot_cpp/classes/camera3d.hpp>
+#include <godot_cpp/classes/editor_interface.hpp>
+#include <godot_cpp/classes/editor_selection.hpp>
+#include <godot_cpp/classes/sub_viewport.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
 #include <godot_cpp/classes/undo_redo.hpp>
 #include <godot_cpp/classes/time.hpp>
@@ -193,43 +197,48 @@ Node *TerrainScatter::find_terrain_node() const {
 	return Object::cast_to<Node>(o);
 }
 
-// One layer using the first mesh asset the terrain has, at a moderate density, so something visible appears right away.
+// B1: Trees (min spacing 4 m), Rocks (sparse, sunk 0.2 m, aligned to the ground) and Grass (dense, exclusion raster), in
+// that placement order, smaller layers avoiding bigger ones. Meshes are guessed from the terrain's mesh names; a layer no
+// name matches takes the next unused mesh, so something shows right away whatever the meshes are called.
 Ref<ScatterProfile> TerrainScatter::make_starter_profile(Object *p_terrain) const {
-	int mesh_id = -1;
+	Object *assets = nullptr;
 	if (p_terrain) {
 		Variant av = p_terrain->call("get_assets");
-		Object *assets = av;
-		if (assets) {
-			const int count = assets->has_method("get_mesh_count") ? (int)(int64_t)assets->call("get_mesh_count") : 16;
-			for (int i = 0; i < count; i++) {
-				Ref<Resource> ma = assets->call("get_mesh_asset", i);
-				if (ma.is_valid()) {
-					mesh_id = i;
-					break;
-				}
-			}
-		}
+		assets = av;
 	}
-	Ref<ScatterLayer> layer;
-	layer.instantiate();
-	layer->set_layer_name("starter");
-	if (mesh_id >= 0) {
-		PackedInt32Array ids;
-		ids.push_back(mesh_id);
-		layer->set_mesh_ids(ids);
-	}
-	layer->set_density(0.3f);
-	layer->set_min_spacing(0.5f);
-	layer->set_footprint_radius(0.3f);
-	layer->set_scale_min(0.8f);
-	layer->set_scale_max(1.2f);
-	layer->set_slope_max_degrees(40.f);
-	Array layers;
-	layers.push_back(layer);
 	Ref<ScatterProfile> p;
 	p.instantiate();
-	p->set_layers(layers);
+	p->set_layers(ScatterProfile::make_preset_layers("Starter", assets));
 	return p;
+}
+
+// B1: where the editor camera looks at the terrain (centre of the first 3D viewport). False when it looks past it.
+static bool camera_look_at_terrain(Object *p_terrain, Object *p_data, Vector3 &r_hit) {
+	EditorInterface *ei = EditorInterface::get_singleton();
+	if (!ei || !p_terrain || !p_data || !p_terrain->has_method("get_intersection")) return false;
+	SubViewport *sv = ei->get_editor_viewport_3d(0);
+	Camera3D *cam = sv ? sv->get_camera_3d() : nullptr;
+	if (!cam) return false;
+	const Vector2 centre = Vector2(sv->get_size()) * 0.5f;
+	const Variant hv = p_terrain->call("get_intersection", cam->project_ray_origin(centre), cam->project_ray_normal(centre), false);
+	if (hv.get_type() != Variant::VECTOR3) return false;
+	const Vector3 h = hv;
+	if (!std::isfinite(h.x) || !std::isfinite(h.y) || !std::isfinite(h.z) || std::fabs(h.x) > 1e30f || std::fabs(h.z) > 1e30f) return false;
+	const Variant gh = p_data->call("get_height", h); // must be over a region, not just the ray's far end
+	if (gh.get_type() != Variant::FLOAT || std::isnan((double)gh)) return false;
+	r_hit = Vector3(h.x, (float)(double)gh, h.z);
+	return true;
+}
+
+void TerrainScatter::select_in_editor(uint64_t p_node_id) {
+	EditorInterface *ei = EditorInterface::get_singleton();
+	Node *n = Object::cast_to<Node>(UtilityFunctions::instance_from_id((int64_t)p_node_id));
+	if (!ei || !n || !n->is_inside_tree()) return;
+	EditorSelection *sel = ei->get_selection();
+	if (!sel) return;
+	sel->clear();
+	sel->add_node(n);
+	ei->edit_node(n); // the outline editor opens on it, so its handles show at once
 }
 
 void TerrainScatter::apply_setup(bool p_force) {
@@ -241,6 +250,7 @@ void TerrainScatter::apply_setup(bool p_force) {
 	const String title = p_force ? "Reset TerrainScatter to defaults" : "Set up TerrainScatter";
 	PackedStringArray summary;
 	bool opened = false;
+	ScatterVolume *new_volume = nullptr;
 	auto open_action = [&]() {
 		if (ur && !opened) ur->create_action(title, UndoRedo::MERGE_DISABLE, this);
 		opened = true;
@@ -292,9 +302,14 @@ void TerrainScatter::apply_setup(bool p_force) {
 	if (p_force || profile.is_null()) {
 		Ref<ScatterProfile> sp = make_starter_profile(terrain);
 		Array ls = sp->get_layers();
-		Ref<ScatterLayer> l0 = ls[0];
-		if (l0->get_mesh_ids().is_empty()) {
-			UtilityFunctions::push_warning("TerrainScatter: Terrain3D has no mesh assets yet. Add one in the Terrain3D asset dock, then put its id into the starter layer's mesh_ids.");
+		PackedStringArray empty;
+		for (int i = 0; i < ls.size(); i++) {
+			Ref<ScatterLayer> l = ls[i];
+			if (l.is_valid() && l->get_mesh_ids().is_empty()) empty.push_back(l->get_layer_name());
+		}
+		if (!empty.is_empty()) {
+			UtilityFunctions::push_warning("TerrainScatter: no mesh for the starter layer(s) ", String(", ").join(empty),
+					". Add meshes in the Terrain3D asset dock, then pick them in each layer's mesh_ids (the toolbar warnings list them).");
 		}
 		set_prop("profile", sp, profile);
 		summary.push_back("starter profile");
@@ -305,10 +320,14 @@ void TerrainScatter::apply_setup(bool p_force) {
 		ScatterVolume *vol = memnew(ScatterVolume);
 		vol->set_name("ScatterVolume");
 		vol->set_shape_radius(10.f);
-		// stay at this node's origin when that is over the terrain, otherwise move to the middle of the first terrain region
+		// where the editor camera looks at the terrain; else this node's origin when that is over the terrain; else the
+		// middle of the first terrain region
 		if (terrain) {
 			Object *data = get_data(terrain);
-			if (data) {
+			Vector3 look;
+			if (data && camera_look_at_terrain(terrain, data, look)) {
+				vol->set_position(get_global_transform().affine_inverse().xform(look));
+			} else if (data) {
 				Variant hv = data->call("get_height", get_global_position());
 				const bool over_terrain = hv.get_type() == Variant::FLOAT && !std::isnan((double)hv);
 				if (!over_terrain) {
@@ -333,9 +352,12 @@ void TerrainScatter::apply_setup(bool p_force) {
 			vol->set_owner(root);
 		}
 		summary.push_back("10 m circle volume");
+		new_volume = vol;
 	}
 
 	if (opened && ur) ur->commit_action();
+	// B1: select the new volume so its handles show. Deferred: the editor selects the freshly added node itself first.
+	if (new_volume) callable_mp(this, &TerrainScatter::select_in_editor).call_deferred((uint64_t)new_volume->get_instance_id());
 	if (summary.is_empty()) {
 		if (p_force) UtilityFunctions::print("TerrainScatter: nothing to reset.");
 		return;
