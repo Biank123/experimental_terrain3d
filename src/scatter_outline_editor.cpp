@@ -1106,6 +1106,15 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 		pth->get_draped_edges(1.f, l, r);
 		pen.open_line(std::vector<Vector3>(l.ptr(), l.ptr() + l.size()), Color(pc.r, pc.g, pc.b, 0.7f), 1.5f, false);
 		pen.open_line(std::vector<Vector3>(r.ptr(), r.ptr() + r.size()), Color(pc.r, pc.g, pc.b, 0.7f), 1.5f, false);
+		if (pth->has_simulation()) { // P4: where the simulated river overflows its channel
+			const PackedVector3Array ov = pth->get_sim_overflow_points();
+			for (int i = 0; i < ov.size(); i++) {
+				Vector2 s;
+				if (!to_screen(p_camera, ov[i], s)) continue;
+				p_overlay->draw_circle(s, 7.f, Color(0, 0, 0, 0.6f), true, -1.f, true);
+				p_overlay->draw_circle(s, 5.5f, Color(1.f, 0.22f, 0.18f), true, -1.f, true);
+			}
+		}
 		if (pth->get_height_mode() == 1) { // own heights: a thin line from each point down (or up) to the ground
 			for (int i = 0; i < c->get_point_count(); i++) {
 				const Vector3 w = xf.xform(c->get_point_position(i));
@@ -1307,12 +1316,6 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 		}
 	}
 
-	// help line (and the last refusal message) in the bottom-left corner
-	const Vector2 size = p_overlay->get_size();
-	const float line = (float)fsize + 6.f;
-	const String help = v->is_path() ?
-			String("Drag: point / centre / handle (Shift: up-down, Ctrl: onto ground)   Arrow knob or Alt+wheel: height   Edge knob or Ctrl+wheel: width   Shift+click: add point   Alt+click: delete   Double-click: smooth/sharp") :
-			String("Drag: move point / centre / radius knob / tangent knob   Shift+click: add point   Alt+click: delete point   Double-click: smooth/sharp   Ctrl+wheel: resize");
-	text(Vector2(12.f, size.y - 12.f), help, HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(1, 1, 1, 0.85f));
-	if (!message.is_empty()) text(Vector2(12.f, size.y - 12.f - line), message, HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(1.f, 0.7f, 0.35f));
+	// the last refusal / mode message, near the top (the help line is in the floating outline panel, bottom left)
+	if (!message.is_empty()) text(Vector2(12.f, 64.f + (float)fsize), message, HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(1.f, 0.7f, 0.35f));
 }

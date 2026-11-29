@@ -9,6 +9,8 @@
 #include <godot_cpp/classes/editor_undo_redo_manager.hpp>
 #include <godot_cpp/classes/h_box_container.hpp>
 #include <godot_cpp/classes/h_flow_container.hpp>
+#include <godot_cpp/classes/panel_container.hpp>
+#include <godot_cpp/classes/v_box_container.hpp>
 #include <godot_cpp/classes/label.hpp>
 #include <godot_cpp/classes/option_button.hpp>
 #include <godot_cpp/classes/progress_bar.hpp>
@@ -56,7 +58,15 @@ private:
 	bool overlay_busy = false;
 	void draw_progress_overlay(Control *p_overlay, Camera3D *p_camera);
 	void refresh_warnings_label();
-	HBoxContainer *outline_box = nullptr;
+	// The outline controls float in the 3D viewport (bottom left), collapsible, instead of widening the bottom toolbar
+	PanelContainer *outline_panel = nullptr;
+	Button *outline_collapse = nullptr;
+	VBoxContainer *outline_body = nullptr;
+	Label *outline_help = nullptr;
+	bool outline_collapsed = false;
+	HFlowContainer *outline_box = nullptr;
+	void attach_outline_panel();
+	void on_outline_collapse_pressed();
 	Button *outline_toggle = nullptr;
 	Button *smooth_button = nullptr;
 	Button *delete_point_button = nullptr;
@@ -67,6 +77,8 @@ private:
 	Button *ground_button = nullptr;
 	Label *point_width_label = nullptr; // D3: width offset of the selected path point
 	SpinBox *point_width = nullptr;
+	Button *simulate_button = nullptr; // P4: Simulate river / Cancel
+	Label *sim_label = nullptr;
 	SpinBox *circle_radius = nullptr;
 	Button *circle_button = nullptr;
 	Transform3D last_cam_xf[4]; // redraw the overlay when an editor camera moves
@@ -86,6 +98,7 @@ private:
 	void on_point_height_changed(double p_value);
 	void on_handle_mode_selected(int p_index);
 	void on_smooth_all_pressed();
+	void on_simulate_pressed();
 	void on_ground_pressed();
 	void on_point_width_changed(double p_value);
 	void on_circle_pressed();

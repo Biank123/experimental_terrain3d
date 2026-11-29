@@ -3,6 +3,7 @@
 #include "../src/core/collision_stream.h"
 #include "../src/core/outline_edit.h"
 #include "../src/core/layer_order.h"
+#include "../src/core/river_sim.h"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -1136,6 +1137,71 @@ int main() {
 		for (int i = 0; i < 20; i++) { xs.push_back((float)i); zs.push_back(0.f); yf.push_back(0.f); ys2.push_back(0.25f * i); }
 		const std::vector<float> f_flat = steep_width_factors(xs, yf, zs, 1.f), f_steep = steep_width_factors(xs, ys2, zs, 1.f);
 		CHECK(std::fabs(f_flat[10] - 1.f) < 1e-5f && std::fabs(f_steep[10] - 2.f / 3.f) < 1e-3f, "P5 steep_narrowing: flat keeps the width, a 25 % grade at amount 1 is two thirds");
+	}
+
+	// P4: river simulation
+	{
+		// a 60 m channel, 6 m wide, 2 % slope, walls 3 m high; 1 m3/s in at the top, a free outfall at the bottom
+		auto make = [](float p_wall, float p_inflow) {
+			RiverSim sim;
+			sim.cell = 1.f;
+			sim.resize(60, 14);
+			for (int z = 0; z < 14; z++)
+				for (int x = 0; x < 60; x++) {
+					const int i = sim.idx(x, z);
+					const bool channel = z >= 4 && z <= 9;
+					sim.b[i] = 10.f - 0.02f * x + (channel ? 0.f : p_wall);
+					if (z >= 2 && z <= 11) sim.kind[i] = RiverSim::WATER; // the corridor: channel plus 2 m of bank
+					if (channel && x <= 1) sim.kind[i] = RiverSim::SOURCE;
+					if (channel && x >= 58) {
+						sim.kind[i] = RiverSim::OUTLET;
+						sim.outlet_level[i] = sim.b[i] + 0.2f;
+					}
+				}
+			sim.inflow = p_inflow;
+			sim.finish_setup();
+			return sim;
+		};
+		RiverSim sim = make(3.f, 1.f);
+		int steps = 0;
+		while (sim.time < 1500.0 && !sim.steady()) {
+			sim.step(sim.stable_dt());
+			steps++;
+		}
+		float min_depth = 1e9f, mean_u = 0.f, mean_v = 0.f;
+		int nch = 0;
+		for (int x = 3; x < 56; x++)
+			for (int z = 5; z <= 8; z++) {
+				const int i = sim.idx(x, z);
+				min_depth = std::min(min_depth, sim.d[i]);
+				mean_u += sim.u[i];
+				mean_v += sim.v[i];
+				nch++;
+			}
+		mean_u /= nch;
+		mean_v /= nch;
+		const double balance = sim.added - sim.drained - sim.spilled - sim.water_volume(); // started dry: all water accounted for
+		printf("      river sim: steady %d after %.0f s (%d steps), outflow %.3f m3/s, shallowest %.3f m, mean u %.2f v %.3f m/s, spill %.1f %%, mass error %.4f m3\n",
+				(int)sim.steady(), sim.time, steps, sim.outflow_rate, min_depth, mean_u, mean_v, 100.f * sim.spill_share(), balance);
+		CHECK(sim.steady() && std::fabs(sim.outflow_rate - 1.f) < 0.05f, "P4 sim: a channel settles, outflow matches the inflow");
+		CHECK(min_depth > 0.02f && mean_u > 0.05f && std::fabs(mean_v) < 0.05f * mean_u + 1e-3f, "P4 sim: water all the way down the channel, flowing downhill, not sideways");
+		CHECK(sim.spill_share() < 0.01f && std::fabs(balance) < 0.01 * sim.added, "P4 sim: nothing spills over 3 m walls; water is conserved");
+
+		RiverSim low = make(0.05f, 4.f); // walls 5 cm high, 4 m3/s: it overflows into the banks and out of the corridor
+		while (low.time < 600.0 && !low.steady()) low.step(low.stable_dt());
+		printf("      river sim, low walls: spill %.0f %% of the inflow\n", 100.f * low.spill_share());
+		CHECK(low.spill_share() > 0.1f, "P4 sim: water overflowing the corridor is reported as spill");
+
+		std::vector<int> nearest;
+		std::vector<float> dist;
+		RiverSim m;
+		m.cell = 1.f;
+		m.resize(20, 20);
+		mark_corridor(m, { 2.f, 17.f }, { 10.f, 10.f }, { 3.f, 3.f }, nearest, dist);
+		const int marked = (int)std::count(m.kind.begin(), m.kind.end(), (uint8_t)RiverSim::WATER);
+		CHECK(m.kind[m.idx(10, 10)] == RiverSim::WATER && m.kind[m.idx(10, 13)] == RiverSim::WATER && m.kind[m.idx(10, 14)] == RiverSim::INACTIVE &&
+						marked > 90 && nearest[m.idx(10, 10)] >= 0,
+				"P4 sim: the corridor is the cells within reach of the centre line");
 	}
 
 	// D2: paint on autoshaded ground

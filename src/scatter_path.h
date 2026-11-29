@@ -9,10 +9,15 @@
 #include <godot_cpp/variant/packed_int32_array.hpp>
 #include <vector>
 #include <godot_cpp/variant/packed_vector3_array.hpp>
+#include <memory>
 
 #include "scatter_volume.h"
 
 using namespace godot;
+
+namespace sc {
+struct RiverSim;
+}
 
 // D3: a road or river. An open centre line, edited in the viewport like a ScatterVolume (same editor, same draping);
 // child of a TerrainScatter, which carves and paints it through its terrain changes (F1): moving or deleting the path
@@ -80,6 +85,27 @@ private:
 	float water_caustics = 1.f;
 	float water_shore_softness = 1.f;
 	void push_water_params();
+	Ref<Material> surface_material();
+	// P4: river simulation. The simulated mesh replaces the fixed-level one until cleared; it is kept (and flagged out of
+	// date) when the path or terrain changes, instead of flashing back.
+	float sim_discharge = 0.f; // m3/s; 0 = from the channel (width x water_level x 0.8 m/s)
+	float sim_resolution = 0.f; // m per cell; 0 = the terrain's vertex spacing
+	float sim_corridor = 6.f; // m simulated beyond the banks
+	float sim_max_time = 900.f; // simulated seconds at most
+	bool sim_resimulate_on_change = false;
+	bool sim_active = false; // the mesh comes from a simulation
+	String sim_signature; // what it was simulated for (path, settings, terrain along the line)
+	float sim_spill = 0.f; // share of the inflow that overflowed the corridor
+	PackedVector3Array sim_overflow_points;
+	bool sim_stale = false;
+	String sim_message;
+	struct SimJob;
+	std::shared_ptr<SimJob> sim_job;
+	int64_t sim_task = -1;
+	void sim_task_run();
+	void finish_simulation();
+	void build_sim_mesh(const sc::RiverSim &p_sim);
+	String compute_sim_signature() const;
 	Ref<ArrayMesh> surface_mesh; // saved with the scene, so a game needs no rebuild
 	MeshInstance3D *mesh_node = nullptr; // internal child, not in the scene file
 	Ref<Material> default_material[3];
@@ -199,6 +225,38 @@ public:
 	// None or a disabled path. TerrainScatter calls it at the end of every run and after undo / redo.
 	void rebuild_surface_mesh();
 	void set_btn_rebuild_mesh(bool v) { if (v) rebuild_surface_mesh(); }
+
+	// P4 river simulation: runs on a worker thread; the mesh is replaced when it finishes. False (with a warning) when
+	// it can't start. Sets mesh_type to Water surface if it isn't.
+	bool start_simulation();
+	void cancel_simulation();
+	// Back to the fixed-level water.
+	void clear_simulation();
+	bool is_simulating() const { return sim_job != nullptr; }
+	float get_sim_progress() const;
+	// One line for the toolbar: progress while running, the last result after.
+	String get_sim_status() const;
+	bool has_simulation() const { return sim_active; }
+	bool is_simulation_stale() const { return sim_active && sim_stale; }
+#define SP_SIM_PROP(T, N) \
+	void set_##N(T v) { N = v; } \
+	T get_##N() const { return N; }
+	SP_SIM_PROP(float, sim_discharge)
+	SP_SIM_PROP(float, sim_resolution)
+	SP_SIM_PROP(float, sim_corridor)
+	SP_SIM_PROP(float, sim_max_time)
+	SP_SIM_PROP(bool, sim_resimulate_on_change)
+	SP_SIM_PROP(bool, sim_active)
+	SP_SIM_PROP(String, sim_signature)
+	SP_SIM_PROP(float, sim_spill)
+	SP_SIM_PROP(PackedVector3Array, sim_overflow_points)
+#undef SP_SIM_PROP
+	void set_btn_simulate(bool v) { if (v) start_simulation(); }
+	void set_btn_cancel_sim(bool v) { if (v) cancel_simulation(); }
+	void set_btn_clear_sim(bool v) { if (v) clear_simulation(); }
+	bool get_btn_false() const { return false; }
+	PackedStringArray _get_configuration_warnings() const override;
+	~ScatterPath();
 	bool get_btn_rebuild_mesh() const { return false; }
 
 	Array get_curve_data() const override;

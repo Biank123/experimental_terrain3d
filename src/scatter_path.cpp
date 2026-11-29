@@ -14,9 +14,26 @@
 
 #include "core/outline_edit.h"
 #include "core/path_field.h"
+#include "core/river_sim.h"
+
+#include <atomic>
+#include <godot_cpp/classes/worker_thread_pool.hpp>
+#include <godot_cpp/variant/utility_functions.hpp>
 #include "terrain_scatter.h"
 
 using namespace godot;
+
+// P4: a running river simulation (worker thread) and what the main thread reads from it
+struct ScatterPath::SimJob {
+	sc::RiverSim sim;
+	std::atomic<bool> cancel{ false };
+	std::atomic<bool> done{ false };
+	std::atomic<float> progress{ 0.f };
+	std::atomic<float> time{ 0.f };
+	float max_time = 900.f;
+	String signature;
+	int cells = 0;
+};
 
 void ScatterPath::set_curve_slot(Ref<Curve> &r_slot, const Ref<Curve> &p_value) {
 	const Callable cb = callable_mp(this, &ScatterPath::on_sub_changed);
@@ -363,6 +380,18 @@ void ScatterPath::get_draped_edges(float p_spacing, PackedVector3Array &r_left, 
 
 // ------------------------------------------------------------------ E1: road / water surface mesh
 void ScatterPath::_notification(int p_what) {
+	if (p_what == NOTIFICATION_PROCESS) { // P4: a simulation is running; pick its result up on the main thread
+		if (sim_job && sim_job->done.load()) finish_simulation();
+		return;
+	}
+	if (p_what == NOTIFICATION_EXIT_TREE && sim_job) { // removed while simulating: stop and drop it
+		sim_job->cancel.store(true);
+		WorkerThreadPool::get_singleton()->wait_for_task_completion(sim_task);
+		sim_job.reset();
+		sim_task = -1;
+		set_process(false);
+		return;
+	}
 	if (p_what == NOTIFICATION_READY) {
 		ensure_mesh_node();
 		show_mesh();
@@ -471,7 +500,7 @@ void ScatterPath::set_mesh_type(int v) {
 void ScatterPath::set_mesh_material(const Ref<Material> &v) {
 	mesh_material = v;
 	if (surface_mesh.is_valid() && surface_mesh->get_surface_count() > 0) {
-		surface_mesh->surface_set_material(0, v.is_valid() ? v : default_material[mesh_type]);
+		surface_mesh->surface_set_material(0, surface_material());
 		show_mesh();
 	} else {
 		on_mesh_setting_changed();
@@ -483,9 +512,55 @@ void ScatterPath::set_surface_mesh(const Ref<ArrayMesh> &v) {
 	show_mesh();
 }
 
+// The material for the surface mesh: yours, or the default (the addon's river shader for water, plain grey for roads).
+Ref<Material> ScatterPath::surface_material() {
+	if (mesh_material.is_valid()) return mesh_material;
+	if (mesh_type <= 0 || mesh_type > 2) return Ref<Material>();
+	const bool water = mesh_type == 2;
+	if (default_material[mesh_type].is_null()) {
+		static const char *WATER_PATH = "res://addons/terrain3d_scatter/materials/river_water.tres";
+		if (water && ResourceLoader::get_singleton()->exists(WATER_PATH)) {
+			// the river shader that ships with the addon (absorption, refraction, flowing waves, foam, caustics)
+			Ref<Material> wm = ResourceLoader::get_singleton()->load(WATER_PATH);
+			if (wm.is_valid()) default_material[mesh_type] = wm;
+		}
+	}
+	if (default_material[mesh_type].is_null()) { // plain fallbacks (road; water when the addon's material is missing)
+		Ref<StandardMaterial3D> dm;
+		dm.instantiate();
+		if (water) {
+			dm->set_albedo(Color(0.16f, 0.36f, 0.45f, 0.72f));
+			dm->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+			dm->set_roughness(0.05f);
+			dm->set_metallic(0.1f);
+			dm->set_specular(0.6f);
+			dm->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
+		} else {
+			dm->set_albedo(Color(0.42f, 0.4f, 0.37f));
+			dm->set_roughness(0.95f);
+		}
+		default_material[mesh_type] = dm;
+	}
+	return default_material[mesh_type];
+}
+
 void ScatterPath::rebuild_surface_mesh() {
 	if (!is_inside_tree()) return;
 	ensure_mesh_node();
+	if (sim_active && mesh_type == 2 && get_enabled() && surface_mesh.is_valid()) {
+		// P4: the simulated water stays; if what it was made for changed, it is flagged (and re-run if asked)
+		const bool was = sim_stale;
+		sim_stale = compute_sim_signature() != sim_signature;
+		if (sim_stale != was) refresh_warnings();
+		if (sim_stale && sim_resimulate_on_change && !sim_job && Engine::get_singleton()->is_editor_hint()) call_deferred("start_simulation");
+		show_mesh();
+		return;
+	}
+	if (sim_active && (mesh_type != 2 || surface_mesh.is_null())) { // the simulated mesh is gone: back to fixed level
+		sim_active = false;
+		sim_stale = false;
+		refresh_warnings();
+	}
 	if (mesh_type == 0 || !get_enabled()) {
 		surface_mesh.unref();
 		show_mesh();
@@ -607,33 +682,375 @@ void ScatterPath::rebuild_surface_mesh() {
 	st->generate_tangents();
 	Ref<ArrayMesh> m = st->commit();
 	if (m.is_null() || m->get_surface_count() == 0) return;
-	if (default_material[mesh_type].is_null()) {
-		static const char *WATER_PATH = "res://addons/terrain3d_scatter/materials/river_water.tres";
-		if (water && ResourceLoader::get_singleton()->exists(WATER_PATH)) {
-			// the river shader that ships with the addon (absorption, refraction, flowing waves, foam, caustics)
-			Ref<Material> wm = ResourceLoader::get_singleton()->load(WATER_PATH);
-			if (wm.is_valid()) default_material[mesh_type] = wm;
-		}
-	}
-	if (default_material[mesh_type].is_null()) { // plain fallbacks (road; water when the addon's material is missing)
-		Ref<StandardMaterial3D> dm;
-		dm.instantiate();
-		if (water) {
-			dm->set_albedo(Color(0.16f, 0.36f, 0.45f, 0.72f));
-			dm->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
-			dm->set_roughness(0.05f);
-			dm->set_metallic(0.1f);
-			dm->set_specular(0.6f);
-			dm->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
-		} else {
-			dm->set_albedo(Color(0.42f, 0.4f, 0.37f));
-			dm->set_roughness(0.95f);
-		}
-		default_material[mesh_type] = dm;
-	}
-	m->surface_set_material(0, mesh_material.is_valid() ? mesh_material : default_material[mesh_type]);
+	m->surface_set_material(0, surface_material());
 	surface_mesh = m;
 	show_mesh();
+}
+
+// ------------------------------------------------------------------ P4: river simulation
+
+ScatterPath::~ScatterPath() {
+	if (sim_job) {
+		sim_job->cancel.store(true);
+		if (sim_task >= 0) WorkerThreadPool::get_singleton()->wait_for_task_completion(sim_task);
+	}
+}
+
+String ScatterPath::compute_sim_signature() const {
+	// the path, its settings and the ground along it: if any of these change, the result no longer fits
+	String s = UtilityFunctions::var_to_str(get_curve_data());
+	s += UtilityFunctions::var_to_str(is_inside_tree() ? get_global_transform() : get_transform());
+	const float vals[] = { width, shoulder_width, depth, water_level, sim_discharge, sim_resolution, sim_corridor, max_cut, bank_angle, smoothing_length,
+		(float)height_mode, (float)downhill, (float)carve, steep_narrowing, width_random_min, width_random_max };
+	for (float v : vals) s += String::num(v, 4) + ",";
+	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
+	const PackedVector3Array cl = get_centerline(5.f);
+	if (ts) {
+		for (int i = 0; i < cl.size(); i++) {
+			const float h = ts->get_terrain_height(cl[i]);
+			s += std::isfinite(h) ? String::num(std::round(h * 50.f) / 50.f, 2) : String("n"); // 2 cm
+			s += ";";
+		}
+	}
+	return String::num_int64((int64_t)s.hash());
+}
+
+bool ScatterPath::start_simulation() {
+	if (sim_job) {
+		UtilityFunctions::push_warning("ScatterPath '", get_name(), "': a simulation is already running.");
+		return false;
+	}
+	if (!is_inside_tree()) return false;
+	TerrainScatter *ts = get_scatter();
+	Object *terrain = ts ? ts->get_terrain_object() : nullptr;
+	if (!terrain) {
+		UtilityFunctions::push_warning("ScatterPath '", get_name(), "': no Terrain3D, so there is nothing to simulate on.");
+		return false;
+	}
+	if (mesh_type != 2) set_mesh_type(2); // the workflow: a river with a water mesh, then Simulate
+	const PackedVector3Array cl = get_centerline(1.f);
+	const int n = cl.size();
+	if (n < 2) {
+		UtilityFunctions::push_warning("ScatterPath '", get_name(), "': the path needs at least 2 points to simulate.");
+		return false;
+	}
+	const std::vector<float> ws = widths_along(n);
+	const float vs = (float)(double)terrain->call("get_vertex_spacing");
+	float cell = std::max(0.25f, sim_resolution > 0.f ? sim_resolution : vs);
+	// the corridor: the channel, its banks and a margin, so water that leaves it counts as overflow
+	std::vector<float> xs(n), zs(n), rad(n);
+	float x0 = 1e30f, x1 = -1e30f, z0 = 1e30f, z1 = -1e30f;
+	for (int i = 0; i < n; i++) {
+		xs[i] = cl[i].x;
+		zs[i] = cl[i].z;
+		rad[i] = 0.5f * ws[i] + shoulder_width + std::min(10.f, get_slope_reach()) + std::max(0.f, sim_corridor);
+		x0 = std::min(x0, xs[i] - rad[i]);
+		x1 = std::max(x1, xs[i] + rad[i]);
+		z0 = std::min(z0, zs[i] - rad[i]);
+		z1 = std::max(z1, zs[i] + rad[i]);
+	}
+	x0 -= 2.f * cell;
+	z0 -= 2.f * cell;
+	x1 += 2.f * cell;
+	z1 += 2.f * cell;
+	int nx = (int)std::ceil((x1 - x0) / cell) + 1, nz = (int)std::ceil((z1 - z0) / cell) + 1;
+	const double limit = 6.0e6;
+	if ((double)nx * nz > limit) { // a very long or wide river: coarser cells, so memory stays bounded
+		cell *= (float)std::sqrt((double)nx * nz / limit);
+		nx = (int)std::ceil((x1 - x0) / cell) + 1;
+		nz = (int)std::ceil((z1 - z0) / cell) + 1;
+		UtilityFunctions::push_warning("ScatterPath '", get_name(), "': the river is large, so it is simulated with ", String::num(cell, 2), " m cells.");
+	}
+	auto job = std::make_shared<SimJob>();
+	sc::RiverSim &S = job->sim;
+	S.cell = cell;
+	S.resize(nx, nz);
+	S.ox = x0;
+	S.oz = z0;
+	std::vector<int> nearest;
+	std::vector<float> dist;
+	sc::mark_corridor(S, xs, zs, rad, nearest, dist);
+	// ground: the carved terrain under the corridor and one ring around it
+	std::vector<uint8_t> need((size_t)nx * nz, 0);
+	for (int z = 0; z < nz; z++)
+		for (int x = 0; x < nx; x++) {
+			if (S.kind[S.idx(x, z)] == sc::RiverSim::INACTIVE) continue;
+			for (int dz = -1; dz <= 1; dz++)
+				for (int dx = -1; dx <= 1; dx++) {
+					const int xx = x + dx, zz = z + dz;
+					if (xx >= 0 && zz >= 0 && xx < nx && zz < nz) need[S.idx(xx, zz)] = 1;
+				}
+		}
+	for (int i = 0; i < nx * nz; i++) {
+		if (!need[i]) continue;
+		const float h = ts->get_terrain_height(Vector3(S.ox + (i % nx) * cell, 0.f, S.oz + (i / nx) * cell));
+		if (std::isfinite(h)) S.b[i] = h;
+		else { // off the terrain: water that gets there is gone
+			S.b[i] = -1.0e4f;
+			S.kind[i] = sc::RiverSim::INACTIVE;
+		}
+	}
+	// the carved bed under the centre line, the starting water (the fixed-level estimate), the spring and the mouth
+	std::vector<float> bed(n);
+	for (int i = 0; i < n; i++) {
+		const float h = ts->get_terrain_height(cl[i]);
+		bed[i] = std::isfinite(h) ? h : cl[i].y - get_surface_offset();
+	}
+	const int src_samples = std::max(2, (int)std::ceil(2.f * cell));
+	int nsrc = 0;
+	for (int i = 0; i < nx * nz; i++) {
+		if (S.kind[i] == sc::RiverSim::INACTIVE || nearest[i] < 0) continue;
+		const int s = nearest[i];
+		const float hw = 0.5f * ws[s];
+		if (dist[i] <= hw) S.d[i] = std::max(0.f, bed[s] + water_level - S.b[i]);
+		if (s <= src_samples && dist[i] <= std::max(hw, cell)) {
+			S.kind[i] = sc::RiverSim::SOURCE;
+			nsrc++;
+		} else if (s >= n - 1 - src_samples && dist[i] <= hw + shoulder_width) {
+			S.kind[i] = sc::RiverSim::OUTLET;
+			S.outlet_level[i] = bed[n - 1] + water_level;
+		}
+	}
+	if (nsrc == 0) { // the spring fell between cells or off the terrain: the active cell nearest the first point
+		float best = 1e30f;
+		int bi = -1;
+		for (int i = 0; i < nx * nz; i++) {
+			if (S.kind[i] == sc::RiverSim::INACTIVE) continue;
+			const float dx = S.ox + (i % nx) * cell - cl[0].x, dz = S.oz + (i / nx) * cell - cl[0].z;
+			if (dx * dx + dz * dz < best) {
+				best = dx * dx + dz * dz;
+				bi = i;
+			}
+		}
+		if (bi < 0) {
+			UtilityFunctions::push_warning("ScatterPath '", get_name(), "': the river is not over the terrain, so there is nothing to simulate.");
+			return false;
+		}
+		S.kind[bi] = sc::RiverSim::SOURCE;
+	}
+	float mean_w = 0.f;
+	for (float w : ws) mean_w += w;
+	mean_w /= (float)n;
+	S.inflow = sim_discharge > 0.f ? sim_discharge : std::max(0.05f, mean_w * std::max(0.1f, water_level) * 0.8f);
+	S.finish_setup();
+	job->max_time = std::max(10.f, sim_max_time);
+	job->signature = compute_sim_signature();
+	job->cells = (int)S.cells.size();
+	sim_job = job;
+	sim_message = String();
+	sim_task = WorkerThreadPool::get_singleton()->add_task(callable_mp(this, &ScatterPath::sim_task_run), true, "River simulation");
+	set_process(true);
+	UtilityFunctions::print("ScatterPath '", get_name(), "': simulating the river (", (int64_t)job->cells, " cells of ", String::num(cell, 2), " m, ",
+			String::num(S.inflow, 2), " m3/s)...");
+	return true;
+}
+
+void ScatterPath::sim_task_run() {
+	std::shared_ptr<SimJob> job = sim_job; // set before the task was added, cleared only after it finished
+	if (!job) return;
+	sc::RiverSim &S = job->sim;
+	float best = 0.f;
+	while (!job->cancel.load() && S.time < job->max_time && !S.steady()) {
+		S.step(S.stable_dt());
+		// progress: simulated time, or how close the depths are to settling (whichever is further)
+		const float conv = std::min(1.f, std::max(0.f, 1.f - std::log10(std::max(1.f, S.change_rate / 0.002f)) / 3.f));
+		best = std::max(best, std::max((float)(S.time / job->max_time), 0.95f * conv));
+		job->progress.store(best);
+		job->time.store((float)S.time);
+	}
+	job->done.store(true);
+}
+
+void ScatterPath::cancel_simulation() {
+	if (sim_job) sim_job->cancel.store(true); // picked up in NOTIFICATION_PROCESS
+}
+
+float ScatterPath::get_sim_progress() const {
+	return sim_job ? sim_job->progress.load() : 0.f;
+}
+
+String ScatterPath::get_sim_status() const {
+	if (sim_job) {
+		return String("Simulating river ") + String::num_int64((int64_t)std::lround(100.f * sim_job->progress.load())) + " %  (" +
+				String::num_int64((int64_t)std::lround(sim_job->time.load())) + " s simulated)";
+	}
+	if (sim_active && sim_stale) return "Simulation out of date";
+	return sim_message;
+}
+
+void ScatterPath::finish_simulation() {
+	std::shared_ptr<SimJob> job = sim_job;
+	if (!job) return;
+	WorkerThreadPool::get_singleton()->wait_for_task_completion(sim_task);
+	sim_job.reset();
+	sim_task = -1;
+	set_process(false);
+	if (job->cancel.load()) {
+		sim_message = "Simulation cancelled";
+		UtilityFunctions::print("ScatterPath '", get_name(), "': simulation cancelled; the water is unchanged.");
+		return;
+	}
+	const sc::RiverSim &S = job->sim;
+	build_sim_mesh(S);
+	sim_spill = S.spill_share();
+	// where it overflows: the cells that spilled most, at least 3 m apart
+	sim_overflow_points.clear();
+	if (sim_spill > 0.005f) {
+		std::vector<std::pair<float, int>> spill;
+		for (int i : S.cells)
+			if (S.spill_at[i] > 0.f) spill.push_back({ S.spill_at[i], i });
+		std::sort(spill.begin(), spill.end(), [](const std::pair<float, int> &a, const std::pair<float, int> &b) { return a.first > b.first; });
+		const float floor_m3 = 0.02f * (float)S.spilled / std::max(1.f, (float)spill.size()) ;
+		for (const auto &e : spill) {
+			if (sim_overflow_points.size() >= 48 || e.first < floor_m3) break;
+			const Vector3 p(S.ox + (e.second % S.nx) * S.cell, S.b[e.second] + S.d[e.second], S.oz + (e.second / S.nx) * S.cell);
+			bool near = false;
+			for (int k = 0; k < sim_overflow_points.size() && !near; k++) near = Vector2(sim_overflow_points[k].x - p.x, sim_overflow_points[k].z - p.z).length() < 3.f;
+			if (!near) sim_overflow_points.push_back(p);
+		}
+	}
+	sim_active = true;
+	sim_signature = job->signature;
+	sim_stale = compute_sim_signature() != sim_signature; // the path may have been edited while it ran
+	sim_message = String("Simulated ") + String::num_int64((int64_t)std::lround(S.time)) + " s" + (S.steady() ? ", steady" : ", not yet steady (raise sim_max_time)") +
+			(sim_spill > 0.02f ? String(", ") + String::num_int64((int64_t)std::lround(100.f * sim_spill)) + " % overflows" : String());
+	UtilityFunctions::print("ScatterPath '", get_name(), "': ", sim_message, ".");
+	refresh_warnings();
+	update_gizmos();
+}
+
+void ScatterPath::clear_simulation() {
+	cancel_simulation();
+	if (!sim_active) return;
+	sim_active = false;
+	sim_stale = false;
+	sim_overflow_points.clear();
+	sim_message = String();
+	refresh_warnings();
+	rebuild_surface_mesh(); // back to the fixed-level water
+}
+
+// The water surface from a simulation: a grid over the wet cells and one ring around them (at the neighbours' level,
+// so the edge tucks under the bank), with the simulated flow, speed, steepness and foam per vertex for the shader.
+void ScatterPath::build_sim_mesh(const sc::RiverSim &S) {
+	ensure_mesh_node();
+	const int nx = S.nx, nz = S.nz, n = nx * nz;
+	std::vector<uint8_t> wet(n, 0), inset(n, 0);
+	for (int i : S.cells)
+		if (S.d[i] > 0.01f) wet[i] = 1;
+	auto in = [&](int x, int z) { return x >= 0 && z >= 0 && x < nx && z < nz; };
+	// surface, smoothed over the wet 3x3 (the grid's steps would show)
+	std::vector<float> surf(n, 0.f), fu(n, 0.f), fv(n, 0.f);
+	for (int z = 0; z < nz; z++)
+		for (int x = 0; x < nx; x++) {
+			const int i = S.idx(x, z);
+			if (!wet[i]) continue;
+			float s = 0.f;
+			int c = 0;
+			for (int dz = -1; dz <= 1; dz++)
+				for (int dx = -1; dx <= 1; dx++) {
+					if (!in(x + dx, z + dz)) continue;
+					const int j = S.idx(x + dx, z + dz);
+					if (!wet[j]) continue;
+					s += S.b[j] + S.d[j];
+					c++;
+				}
+			surf[i] = s / (float)c;
+			fu[i] = S.u[i];
+			fv[i] = S.v[i];
+			inset[i] = 1;
+		}
+	for (int z = 0; z < nz; z++) // the ring: dry neighbours take the mean level and flow of their wet neighbours
+		for (int x = 0; x < nx; x++) {
+			const int i = S.idx(x, z);
+			if (wet[i]) continue;
+			float s = 0.f, su = 0.f, sv = 0.f;
+			int c = 0;
+			for (int dz = -1; dz <= 1; dz++)
+				for (int dx = -1; dx <= 1; dx++) {
+					if (!in(x + dx, z + dz)) continue;
+					const int j = S.idx(x + dx, z + dz);
+					if (!wet[j]) continue;
+					s += surf[j];
+					su += S.u[j];
+					sv += S.v[j];
+					c++;
+				}
+			if (c == 0) continue;
+			surf[i] = s / (float)c;
+			fu[i] = su / (float)c;
+			fv[i] = sv / (float)c;
+			inset[i] = 2;
+		}
+	std::vector<int> vi(n, -1);
+	Ref<SurfaceTool> st;
+	st.instantiate();
+	st->begin(Mesh::PRIMITIVE_TRIANGLES);
+	st->set_custom_format(0, SurfaceTool::CUSTOM_RGBA_FLOAT); // flow x, flow z, -speed (absolute), steepness
+	st->set_custom_format(1, SurfaceTool::CUSTOM_RGBA_FLOAT); // foam, depth
+	const float uvs = std::max(0.01f, uv_scale);
+	int count = 0;
+	for (int z = 0; z < nz; z++)
+		for (int x = 0; x < nx; x++) {
+			const int i = S.idx(x, z);
+			if (!inset[i]) continue;
+			const float wx = S.ox + x * S.cell, wz = S.oz + z * S.cell;
+			auto sat = [&](int xx, int zz, float fb) { return in(xx, zz) && inset[S.idx(xx, zz)] ? surf[S.idx(xx, zz)] : fb; };
+			const float gx = (sat(x + 1, z, surf[i]) - sat(x - 1, z, surf[i])) / (2.f * S.cell);
+			const float gz = (sat(x, z + 1, surf[i]) - sat(x, z - 1, surf[i])) / (2.f * S.cell);
+			const float steep = std::min(1.f, std::sqrt(gx * gx + gz * gz));
+			const float sp = std::sqrt(fu[i] * fu[i] + fv[i] * fv[i]);
+			auto vel = [&](int xx, int zz, bool p_u) {
+				if (!in(xx, zz)) return p_u ? fu[i] : fv[i];
+				const int j = S.idx(xx, zz);
+				return inset[j] ? (p_u ? fu[j] : fv[j]) : (p_u ? fu[i] : fv[i]);
+			};
+			const float curl = (vel(x + 1, z, false) - vel(x - 1, z, false)) / (2.f * S.cell) - (vel(x, z + 1, true) - vel(x, z - 1, true)) / (2.f * S.cell);
+			const float foam = std::min(1.f, std::max(0.f, (sp - 1.2f) / 2.5f) + std::min(0.6f, std::fabs(curl) * 0.25f));
+			st->set_uv(Vector2(wx, wz) / uvs);
+			st->set_uv2(Vector2(wx, wz)); // metres, world X / Z: the flow below is in the same frame
+			st->set_color(Color(1.f, 1.f, 1.f, 1.f)); // the simulation already slows the banks
+			st->set_custom(0, sp > 1e-4f ? Color(fu[i] / sp, fv[i] / sp, -(sp + 0.001f), steep) : Color(1.f, 0.f, -0.001f, steep));
+			st->set_custom(1, Color(foam, wet[i] ? S.d[i] : 0.f, 0.f, 0.f));
+			st->add_vertex(Vector3(wx, surf[i], wz));
+			vi[i] = count++;
+		}
+	for (int z = 0; z + 1 < nz; z++)
+		for (int x = 0; x + 1 < nx; x++) {
+			const int a = vi[S.idx(x, z)], b = vi[S.idx(x + 1, z)], c = vi[S.idx(x, z + 1)], d = vi[S.idx(x + 1, z + 1)];
+			if (a < 0 || b < 0 || c < 0 || d < 0) continue;
+			// at least one wet corner: a quad of ring cells only would float over dry ground
+			if (inset[S.idx(x, z)] != 1 && inset[S.idx(x + 1, z)] != 1 && inset[S.idx(x, z + 1)] != 1 && inset[S.idx(x + 1, z + 1)] != 1) continue;
+			st->add_index(a); // clockwise seen from above = front face in Godot
+			st->add_index(b);
+			st->add_index(c);
+			st->add_index(b);
+			st->add_index(d);
+			st->add_index(c);
+		}
+	if (count == 0) {
+		UtilityFunctions::push_warning("ScatterPath '", get_name(), "': the simulation left no water (is the river over the terrain, with a channel?). The water is unchanged.");
+		return;
+	}
+	st->generate_normals();
+	st->generate_tangents();
+	Ref<ArrayMesh> m = st->commit();
+	if (m.is_null() || m->get_surface_count() == 0) return;
+	m->surface_set_material(0, surface_material());
+	surface_mesh = m;
+	show_mesh();
+}
+
+PackedStringArray ScatterPath::_get_configuration_warnings() const {
+	PackedStringArray w = ScatterVolume::_get_configuration_warnings();
+	if (sim_active && sim_stale) {
+		w.push_back("The river simulation is out of date: the path, its settings or the terrain under it changed. Press Simulate river to update it (the old water stays until then).");
+	}
+	if (sim_active && sim_spill > 0.02f) {
+		w.push_back(String("The simulated river overflows its channel: ") + String::num_int64((int64_t)std::lround(100.f * sim_spill)) +
+				" % of the water spills out (red marks in the viewport). Deepen or widen the river, or lower sim_discharge.");
+	}
+	return w;
 }
 
 // Volume settings that mean nothing for a path are hidden (and not saved).
@@ -658,6 +1075,15 @@ void ScatterPath::_validate_property(PropertyInfo &p_property) const {
 	if (n == StringName("rebuild_mesh_now") && none) p_property.usage = PROPERTY_USAGE_NONE;
 	if (n == StringName("mesh_offset") && mesh_type != 1) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if (n == StringName("water_level") && mesh_type != 2) p_property.usage = PROPERTY_USAGE_STORAGE;
+	// P4: the stored result is not edited by hand; the Simulation group only for water
+	if (n == StringName("sim_active") || n == StringName("sim_signature") || n == StringName("sim_spill") || n == StringName("sim_overflow_points")) {
+		p_property.usage = PROPERTY_USAGE_STORAGE;
+		return;
+	}
+	if (String(n).begins_with("sim_") && mesh_type != 2) p_property.usage = n == StringName("sim_simulate_now") ? PROPERTY_USAGE_EDITOR : PROPERTY_USAGE_STORAGE;
+	if (n == StringName("sim_cancel_now") || n == StringName("sim_clear_now") || n == StringName("sim_simulate_now")) {
+		if (mesh_type != 2 && n != StringName("sim_simulate_now")) p_property.usage = PROPERTY_USAGE_NONE;
+	}
 	// P3: the Water group only for water; its colour values only with the Custom preset (the presets fill them)
 	const String ns = String(n);
 	if (ns.begins_with("water_") && ns != "water_level" && mesh_type != 2) p_property.usage = PROPERTY_USAGE_STORAGE;
@@ -760,6 +1186,29 @@ void ScatterPath::_bind_methods() {
 	SP_BIND_RANGE(water_reflectivity, Variant::FLOAT, "0,3,0.01,or_greater")
 	SP_BIND_RANGE(water_caustics, Variant::FLOAT, "0,3,0.01,or_greater")
 	SP_BIND_RANGE(water_shore_softness, Variant::FLOAT, "0,5,0.01,or_greater")
+	ADD_GROUP("Simulation", "sim_");
+	SP_BIND_RANGE(sim_discharge, Variant::FLOAT, "0,500,0.01,or_greater,suffix:m³/s")
+	SP_BIND_RANGE(sim_resolution, Variant::FLOAT, "0,8,0.05,or_greater,suffix:m")
+	SP_BIND_RANGE(sim_corridor, Variant::FLOAT, "0,50,0.5,or_greater,suffix:m")
+	SP_BIND_RANGE(sim_max_time, Variant::FLOAT, "10,7200,10,or_greater,suffix:s")
+	SP_BIND(sim_resimulate_on_change, Variant::BOOL)
+	ClassDB::bind_method(D_METHOD("set_btn_simulate", "v"), &ScatterPath::set_btn_simulate);
+	ClassDB::bind_method(D_METHOD("set_btn_cancel_sim", "v"), &ScatterPath::set_btn_cancel_sim);
+	ClassDB::bind_method(D_METHOD("set_btn_clear_sim", "v"), &ScatterPath::set_btn_clear_sim);
+	ClassDB::bind_method(D_METHOD("get_btn_false"), &ScatterPath::get_btn_false);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sim_simulate_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_simulate", "get_btn_false");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sim_cancel_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_cancel_sim", "get_btn_false");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sim_clear_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_clear_sim", "get_btn_false");
+	// the result, saved with the scene (the mesh is in surface_mesh)
+	SP_BIND(sim_active, Variant::BOOL)
+	SP_BIND(sim_signature, Variant::STRING)
+	SP_BIND(sim_spill, Variant::FLOAT)
+	SP_BIND(sim_overflow_points, Variant::PACKED_VECTOR3_ARRAY)
+	ClassDB::bind_method(D_METHOD("start_simulation"), &ScatterPath::start_simulation);
+	ClassDB::bind_method(D_METHOD("cancel_simulation"), &ScatterPath::cancel_simulation);
+	ClassDB::bind_method(D_METHOD("clear_simulation"), &ScatterPath::clear_simulation);
+	ClassDB::bind_method(D_METHOD("is_simulating"), &ScatterPath::is_simulating);
+	ClassDB::bind_method(D_METHOD("get_sim_status"), &ScatterPath::get_sim_status);
 	ADD_GROUP("Mesh", "");
 	ClassDB::bind_method(D_METHOD("set_btn_rebuild_mesh", "v"), &ScatterPath::set_btn_rebuild_mesh);
 	ClassDB::bind_method(D_METHOD("get_btn_rebuild_mesh"), &ScatterPath::get_btn_rebuild_mesh);

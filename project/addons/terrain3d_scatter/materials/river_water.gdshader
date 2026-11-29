@@ -92,10 +92,12 @@ instance uniform float river_turbidity = -1.0;
 uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap, repeat_disable;
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest, repeat_disable;
 
-varying vec4 flow_data; // xy flow direction (UV2 space), z speed factor, w steepness 0..1
+varying vec4 flow_data; // xy flow direction (UV2 space), z speed factor (< 0: simulated speed in m/s, negated), w steepness 0..1
+varying vec4 sim_data; // simulated meshes (P4): x foam 0..1, y depth (m)
 
 void vertex() {
 	flow_data = CUSTOM0;
+	sim_data = CUSTOM1;
 }
 
 // View-space position of the opaque scene behind the water at screen position p_uv.
@@ -134,15 +136,18 @@ void fragment() {
 	vec2 fdir = flow_data.xy;
 	float fspeed = flow_data.z;
 	float steep = clamp(flow_data.w, 0.0, 1.0);
+	bool simulated = fspeed < 0.0; // P4: the real speed per vertex (already slower at the banks, faster on slopes)
 	if (dot(fdir, fdir) < 1e-4) {
 		fdir = vec2(0.0, 1.0);
 		fspeed = 1.0;
 		steep = 0.0;
+		simulated = false;
 	}
 	fdir = normalize(fdir);
 	float turn = radians(flow_turn);
 	fdir = vec2(fdir.x * cos(turn) - fdir.y * sin(turn), fdir.x * sin(turn) + fdir.y * cos(turn));
-	float speed = flow_speed * flow_speed_mult * fspeed * mix(edge_speed, 1.0, COLOR.a) * (1.0 + steep * steep_speedup);
+	float speed = simulated ? -fspeed * flow_speed_mult :
+							  flow_speed * flow_speed_mult * fspeed * mix(edge_speed, 1.0, COLOR.a) * (1.0 + steep * steep_speedup);
 	vec2 flow = fdir * speed * flow_cycle;
 	float t = TIME / flow_cycle;
 
@@ -205,8 +210,13 @@ void fragment() {
 	// whitewater on rapids: steep or fast water breaks up
 	float rapid = clamp(steep * 2.0 + max(0.0, speed - 2.0) * 0.15, 0.0, 1.0) * clamp(rapids_foam * rapids_mult, 0.0, 2.0);
 	foam = max(foam, smoothstep(0.5, 1.0, fn + rapid * 0.45) * rapid * 0.85); // patches that break and re-form
+	if (simulated) { // P4: foam where the simulation found fast or swirling water
+		float sf = clamp(sim_data.x * rapids_mult, 0.0, 1.0);
+		foam = max(foam, smoothstep(0.45, 1.0, fn + sf * 0.5) * sf);
+	}
 	// waterfalls: soft streaks along the river (UV2.y), at most 3x longer than wide, moved like the foam
-	float fall = smoothstep(waterfall_steepness, min(1.0, waterfall_steepness + 0.15), steep);
+	// (path meshes only: their UV2.y runs along the river; a simulated mesh's UV2 is world X / Z)
+	float fall = simulated ? 0.0 : smoothstep(waterfall_steepness, min(1.0, waterfall_steepness + 0.15), steep);
 	if (fall > 0.0) {
 		vec2 suv = vec2(UV2.x / (foam_scale * 0.6), UV2.y / (foam_scale * 1.8));
 		vec2 sflow = vec2(flow.x / (foam_scale * 0.6), flow.y / (foam_scale * 1.8));

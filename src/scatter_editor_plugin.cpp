@@ -16,6 +16,7 @@
 #include <godot_cpp/classes/font.hpp>
 #include <godot_cpp/classes/style_box_flat.hpp>
 #include <godot_cpp/classes/input_event_mouse_button.hpp>
+#include "scatter_path.h"
 #include "scatter_volume.h"
 #include "terrain_scatter.h"
 
@@ -100,8 +101,7 @@ void ScatterEditorPlugin::_enter_tree() {
 
 	// B2: outline editing, only while a ScatterVolume is selected
 	outline = new ScatterOutlineEditor(this);
-	outline_box = memnew(HBoxContainer);
-	outline_box->add_child(memnew(VSeparator));
+	outline_box = memnew(HFlowContainer); // wraps into rows inside the floating panel
 	outline_toggle = memnew(Button);
 	outline_toggle->set_text("Edit outline");
 	outline_toggle->set_toggle_mode(true);
@@ -168,6 +168,14 @@ void ScatterEditorPlugin::_enter_tree() {
 	point_width->set_tooltip_text("Width offset of the selected path point: + wider, - narrower than the path's width there. It blends smoothly to the next points. In the viewport: drag the round knob on the edge, or Ctrl+wheel over the point (Shift: 1 m steps).");
 	point_width->connect("value_changed", callable_mp(this, &ScatterEditorPlugin::on_point_width_changed));
 	outline_box->add_child(point_width);
+	// P4: river simulation
+	simulate_button = memnew(Button);
+	simulate_button->set_text("Simulate river");
+	simulate_button->set_tooltip_text("Simulate how the water flows down this path's channel (a 2D flow simulation on the carved terrain) and build the water from it: pools, faster water on slopes, eddies, overflow. Runs in the background; press again to cancel. Sets mesh_type to Water surface.");
+	simulate_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_simulate_pressed));
+	outline_box->add_child(simulate_button);
+	sim_label = memnew(Label);
+	outline_box->add_child(sim_label);
 	circle_radius = memnew(SpinBox);
 	circle_radius->set_min(0.5);
 	circle_radius->set_max(5000.0);
@@ -182,8 +190,37 @@ void ScatterEditorPlugin::_enter_tree() {
 	circle_button->set_tooltip_text("Replace the outline with a smooth circle of this radius around the volume's origin, draped on the terrain (undoable).");
 	circle_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_circle_pressed));
 	outline_box->add_child(circle_button);
-	outline_box->hide();
-	toolbar->add_child(outline_box);
+	// the panel that holds them, floating in the 3D viewport (attached once the viewport exists, see attach_outline_panel)
+	outline_panel = memnew(PanelContainer);
+	outline_panel->set_name("ScatterOutlinePanel");
+	{
+		Ref<StyleBoxFlat> sb;
+		sb.instantiate();
+		sb->set_bg_color(Color(0.11f, 0.12f, 0.14f, 0.88f));
+		sb->set_corner_radius_all(6);
+		sb->set_content_margin_all(6);
+		sb->set_border_width_all(1);
+		sb->set_border_color(Color(1, 1, 1, 0.12f));
+		outline_panel->add_theme_stylebox_override("panel", sb);
+	}
+	VBoxContainer *panel_box = memnew(VBoxContainer);
+	outline_panel->add_child(panel_box);
+	outline_collapse = memnew(Button);
+	outline_collapse->set_flat(true);
+	outline_collapse->set_text(String::utf8("▾  Outline"));
+	outline_collapse->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
+	outline_collapse->set_tooltip_text("Hide or show the outline tools (the outline stays editable in the viewport).");
+	outline_collapse->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_outline_collapse_pressed));
+	panel_box->add_child(outline_collapse);
+	outline_body = memnew(VBoxContainer);
+	panel_box->add_child(outline_body);
+	outline_body->add_child(outline_box);
+	outline_help = memnew(Label);
+	outline_help->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	outline_help->add_theme_font_size_override("font_size", 12);
+	outline_help->add_theme_color_override("font_color", Color(1, 1, 1, 0.6f));
+	outline_body->add_child(outline_help);
+	outline_panel->hide();
 
 	overwrite_dialog = memnew(ConfirmationDialog);
 	overwrite_dialog->set_title("Overwrite hand-painted instances?");
@@ -224,12 +261,17 @@ void ScatterEditorPlugin::_exit_tree() {
 		progress_bar = nullptr;
 		cancel_button = nullptr;
 		status_label = nullptr;
-		outline_box = nullptr;
 		outline_toggle = nullptr;
 		smooth_button = nullptr;
 		delete_point_button = nullptr;
 		circle_radius = nullptr;
 		circle_button = nullptr;
+	}
+	if (outline_panel) { // it lives in the editor's 3D viewport, not in the toolbar
+		if (outline_panel->get_parent()) outline_panel->get_parent()->remove_child(outline_panel);
+		outline_panel->queue_free();
+		outline_panel = nullptr;
+		outline_box = nullptr;
 	}
 	if (outline) outline->set_volume(nullptr);
 	edited_volume_id = 0;
@@ -396,6 +438,14 @@ void ScatterEditorPlugin::on_handle_mode_selected(int p_index) {
 	update_overlays();
 }
 
+void ScatterEditorPlugin::on_simulate_pressed() {
+	ScatterPath *p = outline ? Object::cast_to<ScatterPath>(outline->get_volume()) : nullptr;
+	if (!p) return;
+	if (p->is_simulating()) p->cancel_simulation();
+	else p->start_simulation();
+	refresh_outline_toolbar();
+}
+
 void ScatterEditorPlugin::on_smooth_all_pressed() {
 	if (outline) outline->smooth_all();
 	update_overlays();
@@ -412,11 +462,51 @@ void ScatterEditorPlugin::on_ground_pressed() {
 	refresh_outline_toolbar();
 }
 
+// The first 3D view's control (Node3DEditorViewport: the parent of its SubViewportContainer) hosts the panel.
+void ScatterEditorPlugin::attach_outline_panel() {
+	if (!outline_panel) return;
+	EditorInterface *ei = EditorInterface::get_singleton();
+	SubViewport *sv = ei ? ei->get_editor_viewport_3d(0) : nullptr;
+	Node *container = sv ? sv->get_parent() : nullptr;
+	Control *host = container ? Object::cast_to<Control>(container->get_parent()) : nullptr;
+	if (!host) return;
+	if (outline_panel->get_parent() != host) {
+		if (outline_panel->get_parent()) outline_panel->get_parent()->remove_child(outline_panel);
+		host->add_child(outline_panel);
+		// bottom left, growing upward as rows wrap
+		outline_panel->set_anchors_preset(Control::PRESET_BOTTOM_LEFT);
+		outline_panel->set_v_grow_direction(Control::GROW_DIRECTION_BEGIN);
+		outline_panel->set_offset(SIDE_LEFT, 8.f);
+		outline_panel->set_offset(SIDE_BOTTOM, -8.f);
+		outline_panel->set_offset(SIDE_TOP, -8.f);
+	}
+	// as wide as fits: rows wrap inside it
+	const float w = std::max(260.f, std::min(620.f, host->get_size().x - 16.f));
+	if (std::fabs(outline_panel->get_offset(SIDE_RIGHT) - (8.f + w)) > 0.5f) outline_panel->set_offset(SIDE_RIGHT, 8.f + w);
+}
+
+void ScatterEditorPlugin::on_outline_collapse_pressed() {
+	outline_collapsed = !outline_collapsed;
+	refresh_outline_toolbar();
+}
+
 void ScatterEditorPlugin::refresh_outline_toolbar() {
-	if (!outline_box) return;
+	if (!outline_box || !outline_panel) return;
 	const bool has_volume = edited_volume_id != 0 && outline && outline->get_volume();
-	outline_box->set_visible(has_volume);
+	if (has_volume) attach_outline_panel();
+	outline_panel->set_visible(has_volume && outline_panel->get_parent() != nullptr);
 	if (!has_volume) return;
+	outline_body->set_visible(!outline_collapsed);
+	outline_collapse->set_text(String::utf8(outline_collapsed ? "▸  " : "▾  ") + (outline->is_path() ? "Path tools" : "Outline tools"));
+	{ // a Control grows with its contents on its own but never shrinks back (collapsed, or fewer rows): fit it
+		const float want = outline_panel->get_combined_minimum_size().y;
+		const float bottom = outline_panel->get_offset(SIDE_BOTTOM);
+		if (std::fabs((bottom - outline_panel->get_offset(SIDE_TOP)) - want) > 0.5f) outline_panel->set_offset(SIDE_TOP, bottom - want);
+	}
+	const String help = outline->is_path() ?
+			String("Drag a point, the centre or a handle (Shift: up/down, Ctrl: onto the ground). Arrow knob or Alt+wheel: height. Edge knob or Ctrl+wheel: width. Shift+click: add a point. Alt+click: delete. Double-click: smooth/sharp.") :
+			String("Drag a point, the centre, the radius knob or a handle. Shift+click: add a point. Alt+click: delete. Double-click: smooth/sharp. Ctrl+wheel: resize.");
+	if (outline_help->get_text() != help) outline_help->set_text(help);
 	const bool on = outline->is_enabled();
 	const bool has_point = on && outline->get_selected_point() >= 0;
 	smooth_button->set_disabled(!has_point);
@@ -424,6 +514,17 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 	delete_point_button->set_disabled(!has_point);
 	const bool path = outline->is_path();
 	smooth_button->set_visible(!path); // paths: the handle type below does this and more
+	{ // P4
+		ScatterPath *sp = path ? Object::cast_to<ScatterPath>(outline->get_volume()) : nullptr;
+		simulate_button->set_visible(sp != nullptr);
+		sim_label->set_visible(sp != nullptr);
+		if (sp) {
+			simulate_button->set_text(sp->is_simulating() ? "Cancel simulation" : (sp->has_simulation() ? "Simulate again" : "Simulate river"));
+			const String st = sp->get_sim_status();
+			if (sim_label->get_text() != st) sim_label->set_text(st);
+			sim_label->add_theme_color_override("font_color", sp->is_simulation_stale() ? Color(1.f, 0.7f, 0.35f) : Color(0.8f, 0.8f, 0.8f));
+		}
+	}
 	handle_mode->set_visible(path);
 	smooth_all_button->set_visible(path);
 	const int hm = path && has_point ? outline->get_selected_handle_mode() : -1;
