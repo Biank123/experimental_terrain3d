@@ -387,18 +387,16 @@ public:
 	void set_redraw_after_scatter(bool v) { redraw_after_scatter = v; }
 	bool get_redraw_after_scatter() const { return redraw_after_scatter; }
 
-	// Editor buttons (checkbox-style properties)
-	void set_btn_scatter_all(bool v) { if (v) scatter_all(); }
-	bool get_btn_scatter_all() const { return false; }
-	void set_btn_clear_all(bool v) { if (v) clear_all(); }
-	bool get_btn_clear_all() const { return false; }
+	// Inspector buttons: tool-button properties (a Callable the inspector calls), see ScatterVolume for why not bools
+	Callable get_btn_scatter_all() const { return Callable(const_cast<TerrainScatter *>(this), "scatter_all"); }
+	Callable get_btn_clear_all() const { return Callable(const_cast<TerrainScatter *>(this), "clear_all"); }
 
 	// B1: fills in whatever a new node is missing (Terrain3D link, starter profile, a 10 m volume on the terrain) as ONE undoable
 	// editor action. With p_force it also overwrites terrain_path and profile and resets this node's settings to their defaults.
 	// Editor only; does nothing in a running game.
 	void apply_setup(bool p_force);
-	void set_btn_reset_defaults(bool v) { if (v) apply_setup(true); }
-	bool get_btn_reset_defaults() const { return false; }
+	void reset_to_defaults() { apply_setup(true); }
+	Callable get_btn_reset_defaults() const { return Callable(const_cast<TerrainScatter *>(this), "reset_to_defaults"); }
 
 	void scatter_all();
 	// B6: like scatter_all(), but also overwrites cells that hold instances the scatter did not write (hand-painted). The editor
@@ -437,8 +435,7 @@ public:
 	// F1: keeps the terrain as it is now and forgets this node's delta, then turns terrain_changes off: the changes
 	// become part of your terrain. One undo step.
 	void bake_terrain_changes();
-	void set_btn_bake_terrain(bool v) { if (v) bake_terrain_changes(); }
-	bool get_btn_bake_terrain() const { return false; }
+	Callable get_btn_bake_terrain() const { return Callable(const_cast<TerrainScatter *>(this), "bake_terrain_changes"); }
 	int64_t get_terrain_delta_cell_count() const { return (int64_t)delta.cells.size(); }
 	// F1: this node's delta (loaded on first use). Later nodes read it to rebuild their starting terrain.
 	const sc::DeltaStore &terrain_delta();

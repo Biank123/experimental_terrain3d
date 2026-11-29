@@ -92,8 +92,8 @@
 		<member name="debug_log" type="bool" setter="set_debug_log" getter="get_debug_log" default="false">
 			Print what the node does (shapes found, first load, warnings) to the Output panel.
 		</member>
-		<member name="rebuild_now" type="bool" setter="set_btn_rebuild" getter="get_btn_rebuild" default="false">
-			Tick to run [method rebuild].
+		<member name="rebuild_now" type="Callable" setter="" getter="get_btn_rebuild">
+			Press to run [method rebuild].
 		</member>
 	</members>
 </class>

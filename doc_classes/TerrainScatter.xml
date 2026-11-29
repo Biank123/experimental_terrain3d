@@ -176,20 +176,20 @@
 			- a TerrainScatter further down the Scene dock stands on the changes of the ones above it.
 			Off: this node's changes are taken back out. Terrain changes are made in the editor only; a running game uses the terrain as saved. Protect-terrain volumes ([member ScatterVolume.mode]) block them in an area.
 		</member>
-		<member name="bake_terrain_changes_now" type="bool" setter="set_btn_bake_terrain" getter="get_btn_bake_terrain" default="false">
+		<member name="bake_terrain_changes_now" type="Callable" setter="" getter="get_btn_bake_terrain">
 			Button. Keeps the terrain exactly as it is now, forgets this node's record of its changes and turns [member terrain_changes] off: the mounds become part of your terrain and are no longer moved or removed. One undo step.
 		</member>
 		<member name="clear_on_delete" type="bool" setter="set_clear_on_delete" getter="get_clear_on_delete" default="true">
 			When you delete this node in the editor, remove everything it scattered: every mesh ID its layers own (and every ID in its scatter record) is cleared from the terrain, hand-painted instances of those IDs included. Ctrl+Z brings the node back and scatters again. Moving the node, dragging it to another parent, switching or closing the scene do not clear anything. Turn off to keep the instances when the node is deleted. Editor only; a running game never clears. Save the terrain data afterwards to keep the change.
 		</member>
-		<member name="reset_to_defaults_now" type="bool" setter="set_btn_reset_defaults" getter="get_btn_reset_defaults" default="false">
-			Tick to run [method apply_setup] with force: re-detects the Terrain3D node, replaces [member profile] with the starter profile and resets this node's settings. Existing volumes stay. Ctrl+Z undoes it. It unticks itself.
+		<member name="reset_to_defaults_now" type="Callable" setter="" getter="get_btn_reset_defaults">
+			Press to run [method apply_setup] with force: re-detects the Terrain3D node, replaces [member profile] with the starter profile and resets this node's settings. Existing volumes stay. Ctrl+Z undoes it.
 		</member>
-		<member name="scatter_all_now" type="bool" setter="set_btn_scatter_all" getter="get_btn_scatter_all" default="false">
-			Tick to scatter everything now. It unticks itself.
+		<member name="scatter_all_now" type="Callable" setter="" getter="get_btn_scatter_all">
+			Press to scatter everything now.
 		</member>
-		<member name="clear_all_now" type="bool" setter="set_btn_clear_all" getter="get_btn_clear_all" default="false">
-			Tick to remove everything the scatter placed (all mesh IDs used by any layer). Instances of other mesh IDs, such as hand-painted ones, stay. It unticks itself.
+		<member name="clear_all_now" type="Callable" setter="" getter="get_btn_clear_all">
+			Press to remove everything the scatter placed (all mesh IDs used by any layer). Instances of other mesh IDs, such as hand-painted ones, stay.
 		</member>
 	</members>
 	<signals>

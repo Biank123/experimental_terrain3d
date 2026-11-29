@@ -874,7 +874,6 @@ void ScatterCollider::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_debug_draw"), &ScatterCollider::get_debug_draw);
 	ClassDB::bind_method(D_METHOD("set_debug_log", "enabled"), &ScatterCollider::set_debug_log);
 	ClassDB::bind_method(D_METHOD("get_debug_log"), &ScatterCollider::get_debug_log);
-	ClassDB::bind_method(D_METHOD("set_btn_rebuild", "pressed"), &ScatterCollider::set_btn_rebuild);
 	ClassDB::bind_method(D_METHOD("get_btn_rebuild"), &ScatterCollider::get_btn_rebuild);
 	ClassDB::bind_method(D_METHOD("rebuild"), &ScatterCollider::rebuild);
 	ClassDB::bind_method(D_METHOD("get_loaded_cell_count"), &ScatterCollider::get_loaded_cell_count);
@@ -901,5 +900,5 @@ void ScatterCollider::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "run_in_editor"), "set_run_in_editor", "get_run_in_editor");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "debug_draw"), "set_debug_draw", "get_debug_draw");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "debug_log"), "set_debug_log", "get_debug_log");
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "rebuild_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_rebuild", "get_btn_rebuild");
+	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "rebuild_now", PROPERTY_HINT_TOOL_BUTTON, "Rebuild colliders,Reload", PROPERTY_USAGE_EDITOR), "", "get_btn_rebuild");
 }

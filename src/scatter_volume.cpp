@@ -349,9 +349,8 @@ void ScatterVolume::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_baked_bounds"), &ScatterVolume::get_baked_bounds);
 	ClassDB::bind_method(D_METHOD("set_shape_radius", "metres"), &ScatterVolume::set_shape_radius);
 	ClassDB::bind_method(D_METHOD("get_shape_radius"), &ScatterVolume::get_shape_radius);
-	ClassDB::bind_method(D_METHOD("set_btn_reset_shape", "pressed"), &ScatterVolume::set_btn_reset_shape);
 	ClassDB::bind_method(D_METHOD("get_btn_reset_shape"), &ScatterVolume::get_btn_reset_shape);
-	ClassDB::bind_method(D_METHOD("set_btn_drape", "pressed"), &ScatterVolume::set_btn_drape);
+	ClassDB::bind_method(D_METHOD("reset_shape_to_radius"), &ScatterVolume::reset_shape_to_radius);
 	ClassDB::bind_method(D_METHOD("get_btn_drape"), &ScatterVolume::get_btn_drape);
 	ClassDB::bind_method(D_METHOD("drape_on_terrain"), &ScatterVolume::drape_on_terrain);
 	ClassDB::bind_method(D_METHOD("reset_to_circle", "radius", "points"), &ScatterVolume::reset_to_circle, DEFVAL(8));
@@ -375,8 +374,8 @@ void ScatterVolume::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "curve", PROPERTY_HINT_RESOURCE_TYPE, "Curve3D"), "set_curve", "get_curve"); // same name as Path3D's, so older scenes load
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "surface_offset", PROPERTY_HINT_RANGE, "0,10,0.05,or_greater,suffix:m"), "set_surface_offset", "get_surface_offset");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "shape_radius", PROPERTY_HINT_RANGE, "0.5,500,0.5,or_greater,suffix:m"), "set_shape_radius", "get_shape_radius");
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "reset_shape_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_reset_shape", "get_btn_reset_shape");
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "drape_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_drape", "get_btn_drape");
+	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "reset_shape_now", PROPERTY_HINT_TOOL_BUTTON, "Reset to circle,Reload", PROPERTY_USAGE_EDITOR), "", "get_btn_reset_shape");
+	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "drape_now", PROPERTY_HINT_TOOL_BUTTON, "Drape on terrain,Terrain", PROPERTY_USAGE_EDITOR), "", "get_btn_drape");
 	ADD_PROPERTY(PropertyInfo(Variant::AABB, "baked_bounds", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_baked_bounds", "get_baked_bounds");
 
 	ADD_SIGNAL(MethodInfo("volume_changed"));

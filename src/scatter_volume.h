@@ -94,10 +94,12 @@ public:
 	PackedVector3Array get_draped_outline(float p_spacing = 1.f, int p_max_points = 1500) const;
 	void set_shape_radius(float v) { shape_radius = v < 0.5f ? 0.5f : v; }
 	float get_shape_radius() const { return shape_radius; }
-	void set_btn_reset_shape(bool v) { if (v) reset_to_circle(shape_radius); }
-	bool get_btn_reset_shape() const { return false; }
-	void set_btn_drape(bool v) { if (v) drape_on_terrain(); }
-	bool get_btn_drape() const { return false; }
+	// Inspector buttons: tool-button properties (a Callable the inspector calls). Not bool "tick to run" properties: those
+	// run inside the inspector's own "Set property" undo action, so an action that makes its own undo step nests in it
+	// (UndoRedo errors), and redo runs the action again.
+	void reset_shape_to_radius() { reset_to_circle(shape_radius); }
+	Callable get_btn_reset_shape() const { return Callable(const_cast<ScatterVolume *>(this), "reset_shape_to_radius"); }
+	Callable get_btn_drape() const { return Callable(const_cast<ScatterVolume *>(this), "drape_on_terrain"); }
 	void reset_to_circle(float p_radius, int p_points = 8);
 	// A5: moves every curve point onto the terrain surface (plus a small lift). Returns false if any point could not be placed.
 	bool drape_on_terrain();

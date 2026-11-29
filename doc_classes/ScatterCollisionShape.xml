@@ -27,7 +27,7 @@
 			Moves the shape relative to the instance's origin, in metres before the instance's scale. A tree's origin is at its base, so a capsule needs an offset of half its height on Y to stand on the ground.
 		</member>
 		<member name="scene" type="PackedScene" setter="set_scene" getter="get_scene">
-			From scene only: the scene whose [CollisionShape3D] nodes are used. Leave empty to use the scene of the Terrain3D mesh asset. Useful for a separate, simpler collision scene. After editing the scene's shapes, tick [member ScatterCollider.rebuild_now] to reload them.
+			From scene only: the scene whose [CollisionShape3D] nodes are used. Leave empty to use the scene of the Terrain3D mesh asset. Useful for a separate, simpler collision scene. After editing the scene's shapes, press [member ScatterCollider.rebuild_now] to reload them.
 		</member>
 		<member name="simplify_convex" type="bool" setter="set_simplify_convex" getter="get_simplify_convex" default="true">
 			Convex from mesh only: reduce the number of points of the hull. Leave on; it makes collision cheaper and the difference is not noticeable.

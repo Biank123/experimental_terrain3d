@@ -3225,12 +3225,10 @@ void TerrainScatter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("_restore_after_removal"), &TerrainScatter::_restore_after_removal);
 	ClassDB::bind_method(D_METHOD("set_redraw_after_scatter", "enabled"), &TerrainScatter::set_redraw_after_scatter);
 	ClassDB::bind_method(D_METHOD("get_redraw_after_scatter"), &TerrainScatter::get_redraw_after_scatter);
-	ClassDB::bind_method(D_METHOD("set_btn_scatter_all", "pressed"), &TerrainScatter::set_btn_scatter_all);
 	ClassDB::bind_method(D_METHOD("get_btn_scatter_all"), &TerrainScatter::get_btn_scatter_all);
-	ClassDB::bind_method(D_METHOD("set_btn_clear_all", "pressed"), &TerrainScatter::set_btn_clear_all);
 	ClassDB::bind_method(D_METHOD("get_btn_clear_all"), &TerrainScatter::get_btn_clear_all);
 
-	ClassDB::bind_method(D_METHOD("set_btn_reset_defaults", "pressed"), &TerrainScatter::set_btn_reset_defaults);
+	ClassDB::bind_method(D_METHOD("reset_to_defaults"), &TerrainScatter::reset_to_defaults);
 	ClassDB::bind_method(D_METHOD("get_btn_reset_defaults"), &TerrainScatter::get_btn_reset_defaults);
 	ClassDB::bind_method(D_METHOD("apply_setup", "force"), &TerrainScatter::apply_setup);
 	ClassDB::bind_method(D_METHOD("scatter_all"), &TerrainScatter::scatter_all);
@@ -3249,7 +3247,6 @@ void TerrainScatter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_terrain_changes", "enabled"), &TerrainScatter::set_terrain_changes);
 	ClassDB::bind_method(D_METHOD("get_terrain_changes"), &TerrainScatter::get_terrain_changes);
 	ClassDB::bind_method(D_METHOD("bake_terrain_changes"), &TerrainScatter::bake_terrain_changes);
-	ClassDB::bind_method(D_METHOD("set_btn_bake_terrain", "pressed"), &TerrainScatter::set_btn_bake_terrain);
 	ClassDB::bind_method(D_METHOD("get_btn_bake_terrain"), &TerrainScatter::get_btn_bake_terrain);
 	ClassDB::bind_method(D_METHOD("get_terrain_delta_cell_count"), &TerrainScatter::get_terrain_delta_cell_count);
 	ClassDB::bind_method(D_METHOD("set_undo_memory_mb", "megabytes"), &TerrainScatter::set_undo_memory_mb);
@@ -3283,14 +3280,14 @@ void TerrainScatter::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "debug_log"), "set_debug_log", "get_debug_log");
 	ADD_GROUP("Terrain changes", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "terrain_changes"), "set_terrain_changes", "get_terrain_changes");
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "bake_terrain_changes_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_bake_terrain", "get_btn_bake_terrain");
+	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "bake_terrain_changes_now", PROPERTY_HINT_TOOL_BUTTON, "Bake terrain changes,Terrain", PROPERTY_USAGE_EDITOR), "", "get_btn_bake_terrain");
 	ADD_GROUP("Safety", "");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "undo_memory_mb", PROPERTY_HINT_RANGE, "0,4096,16,suffix:MB"), "set_undo_memory_mb", "get_undo_memory_mb");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "clear_on_delete"), "set_clear_on_delete", "get_clear_on_delete");
 	ADD_GROUP("Actions", "");
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "scatter_all_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_scatter_all", "get_btn_scatter_all");
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "clear_all_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_clear_all", "get_btn_clear_all");
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "reset_to_defaults_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_reset_defaults", "get_btn_reset_defaults");
+	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "scatter_all_now", PROPERTY_HINT_TOOL_BUTTON, "Scatter all,Play", PROPERTY_USAGE_EDITOR), "", "get_btn_scatter_all");
+	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "clear_all_now", PROPERTY_HINT_TOOL_BUTTON, "Clear all,Clear", PROPERTY_USAGE_EDITOR), "", "get_btn_clear_all");
+	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "reset_to_defaults_now", PROPERTY_HINT_TOOL_BUTTON, "Reset to defaults,Reload", PROPERTY_USAGE_EDITOR), "", "get_btn_reset_defaults");
 
 	ADD_SIGNAL(MethodInfo("scatter_cancelled"));
 	ADD_SIGNAL(MethodInfo("scatter_finished", PropertyInfo(Variant::INT, "instances"), PropertyInfo(Variant::FLOAT, "duration_ms")));

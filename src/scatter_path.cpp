@@ -2042,7 +2042,8 @@ void ScatterPath::_validate_property(PropertyInfo &p_property) const {
 	if (n == StringName("mesh_offset") && mesh_type != 1) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if (n == StringName("water_level") && mesh_type != 2) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if (String(n).begins_with("shape_") && path_mode != 1) { // P7: rivers only
-		p_property.usage = PROPERTY_USAGE_STORAGE;
+		// the button is a Callable: never STORAGE (it would be written into the scene), just gone
+		p_property.usage = n == StringName("shape_river_now") ? PROPERTY_USAGE_NONE : PROPERTY_USAGE_STORAGE;
 		return;
 	}
 	// P4: the stored result is not edited by hand; the Simulation group only for water
@@ -2180,8 +2181,8 @@ void ScatterPath::_bind_methods() {
 	SP_BIND_RANGE(shape_max_slope, Variant::FLOAT, "0,20,0.1,or_greater,suffix:%")
 	SP_BIND_RANGE(shape_max_fall, Variant::FLOAT, "0.2,20,0.1,or_greater,suffix:m")
 	ClassDB::bind_method(D_METHOD("reverse_path"), &ScatterPath::reverse_path);
-	ClassDB::bind_method(D_METHOD("set_btn_shape", "v"), &ScatterPath::set_btn_shape);
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "shape_river_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_shape", "get_btn_false");
+	ClassDB::bind_method(D_METHOD("get_btn_shape"), &ScatterPath::get_btn_shape);
+	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "shape_river_now", PROPERTY_HINT_TOOL_BUTTON, "Shape river,CurveEdit", PROPERTY_USAGE_EDITOR), "", "get_btn_shape");
 	ClassDB::bind_method(D_METHOD("shape_river"), &ScatterPath::shape_river);
 	ClassDB::bind_method(D_METHOD("cancel_shaping"), &ScatterPath::cancel_shaping);
 	ADD_GROUP("Simulation", "sim_");
@@ -2190,13 +2191,12 @@ void ScatterPath::_bind_methods() {
 	SP_BIND_RANGE(sim_corridor, Variant::FLOAT, "0,50,0.5,or_greater,suffix:m")
 	SP_BIND_RANGE(sim_max_time, Variant::FLOAT, "10,7200,10,or_greater,suffix:s")
 	SP_BIND(sim_resimulate_on_change, Variant::BOOL)
-	ClassDB::bind_method(D_METHOD("set_btn_simulate", "v"), &ScatterPath::set_btn_simulate);
-	ClassDB::bind_method(D_METHOD("set_btn_cancel_sim", "v"), &ScatterPath::set_btn_cancel_sim);
-	ClassDB::bind_method(D_METHOD("set_btn_clear_sim", "v"), &ScatterPath::set_btn_clear_sim);
-	ClassDB::bind_method(D_METHOD("get_btn_false"), &ScatterPath::get_btn_false);
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sim_simulate_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_simulate", "get_btn_false");
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sim_cancel_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_cancel_sim", "get_btn_false");
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sim_clear_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_clear_sim", "get_btn_false");
+	ClassDB::bind_method(D_METHOD("get_btn_simulate"), &ScatterPath::get_btn_simulate);
+	ClassDB::bind_method(D_METHOD("get_btn_cancel_sim"), &ScatterPath::get_btn_cancel_sim);
+	ClassDB::bind_method(D_METHOD("get_btn_clear_sim"), &ScatterPath::get_btn_clear_sim);
+	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "sim_simulate_now", PROPERTY_HINT_TOOL_BUTTON, "Simulate river,Play", PROPERTY_USAGE_EDITOR), "", "get_btn_simulate");
+	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "sim_cancel_now", PROPERTY_HINT_TOOL_BUTTON, "Cancel simulation,Stop", PROPERTY_USAGE_EDITOR), "", "get_btn_cancel_sim");
+	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "sim_clear_now", PROPERTY_HINT_TOOL_BUTTON, "Clear simulation,Clear", PROPERTY_USAGE_EDITOR), "", "get_btn_clear_sim");
 	// the result, saved with the scene (the mesh is in surface_mesh)
 	SP_BIND(sim_active, Variant::BOOL)
 	SP_BIND(sim_signature, Variant::STRING)
@@ -2214,9 +2214,8 @@ void ScatterPath::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_simulating"), &ScatterPath::is_simulating);
 	ClassDB::bind_method(D_METHOD("get_sim_status"), &ScatterPath::get_sim_status);
 	ADD_GROUP("Mesh", "");
-	ClassDB::bind_method(D_METHOD("set_btn_rebuild_mesh", "v"), &ScatterPath::set_btn_rebuild_mesh);
 	ClassDB::bind_method(D_METHOD("get_btn_rebuild_mesh"), &ScatterPath::get_btn_rebuild_mesh);
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "rebuild_mesh_now", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_EDITOR), "set_btn_rebuild_mesh", "get_btn_rebuild_mesh");
+	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "rebuild_mesh_now", PROPERTY_HINT_TOOL_BUTTON, "Rebuild mesh,Reload", PROPERTY_USAGE_EDITOR), "", "get_btn_rebuild_mesh");
 	ClassDB::bind_method(D_METHOD("set_surface_mesh", "mesh"), &ScatterPath::set_surface_mesh);
 	ClassDB::bind_method(D_METHOD("get_surface_mesh"), &ScatterPath::get_surface_mesh);
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "surface_mesh", PROPERTY_HINT_RESOURCE_TYPE, "ArrayMesh", PROPERTY_USAGE_STORAGE), "set_surface_mesh", "get_surface_mesh");

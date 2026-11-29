@@ -266,7 +266,6 @@ public:
 	// Builds the surface mesh from the terrain as it is now (call after the carve is written). Clears it for mesh_type
 	// None or a disabled path. TerrainScatter calls it at the end of every run and after undo / redo.
 	void rebuild_surface_mesh();
-	void set_btn_rebuild_mesh(bool v) { if (v) rebuild_surface_mesh(); }
 
 	// P4 river simulation: runs on a worker thread; the mesh is replaced when it finishes. False (with a warning) when
 	// it can't start. Sets mesh_type to Water surface if it isn't.
@@ -302,10 +301,10 @@ public:
 	SP_SIM_PROP(PackedFloat32Array, sim_levels)
 	SP_SIM_PROP(bool, sim_in_master)
 #undef SP_SIM_PROP
-	void set_btn_simulate(bool v) { if (v) start_simulation(); }
-	void set_btn_cancel_sim(bool v) { if (v) cancel_simulation(); }
-	void set_btn_clear_sim(bool v) { if (v) clear_simulation(); }
-	bool get_btn_false() const { return false; }
+	// inspector buttons (tool-button properties, see ScatterVolume)
+	Callable get_btn_simulate() const { return Callable(const_cast<ScatterPath *>(this), "start_simulation"); }
+	Callable get_btn_cancel_sim() const { return Callable(const_cast<ScatterPath *>(this), "cancel_simulation"); }
+	Callable get_btn_clear_sim() const { return Callable(const_cast<ScatterPath *>(this), "clear_simulation"); }
 	PackedStringArray _get_configuration_warnings() const override;
 	~ScatterPath();
 
@@ -330,7 +329,7 @@ public:
 	SP_SHAPE_PROP(float, shape_max_slope)
 	SP_SHAPE_PROP(float, shape_max_fall)
 #undef SP_SHAPE_PROP
-	void set_btn_shape(bool v) { if (v) shape_river(); }
+	Callable get_btn_shape() const { return Callable(const_cast<ScatterPath *>(this), "shape_river"); }
 	// P6: flips the path (spring <-> mouth) with its widths, depths, handle types and pins; one undo step.
 	void reverse_path();
 
@@ -361,7 +360,7 @@ public:
 	// Fixed-level water: the highest water_level that stays 10 cm below the banks everywhere (NaN when no report).
 	float suggest_water_level() const;
 	bool uses_simulated_levels() const { return sim_active && !sim_stale && sim_levels.size() > 0; }
-	bool get_btn_rebuild_mesh() const { return false; }
+	Callable get_btn_rebuild_mesh() const { return Callable(const_cast<ScatterPath *>(this), "rebuild_surface_mesh"); }
 
 	Array get_curve_data() const override;
 	// Also recomputes the tangents of Auto points from their neighbours (5th entry: handle modes).

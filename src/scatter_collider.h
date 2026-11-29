@@ -187,8 +187,7 @@ public:
 	bool get_debug_draw() const { return debug_draw; }
 	void set_debug_log(bool v) { debug_log = v; }
 	bool get_debug_log() const { return debug_log; }
-	void set_btn_rebuild(bool v) { if (v) rebuild(); }
-	bool get_btn_rebuild() const { return false; }
+	Callable get_btn_rebuild() const { return Callable(const_cast<ScatterCollider *>(this), "rebuild"); } // inspector button (tool-button property)
 
 	// Throws away all bodies and shapes; they are rebuilt around the follow target on the next frames.
 	void rebuild();

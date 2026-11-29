@@ -227,7 +227,7 @@
 		<member name="point_handle_modes" type="PackedInt32Array" setter="set_point_handle_modes" getter="get_point_handle_modes" default="PackedInt32Array()">
 			Per curve point, how its two handles behave: 0 Auto (smooth, follows the neighbouring points), 1 Aligned, 2 Free, 3 Sharp. Set it with the [b]Handles[/b] list in the Path tools panel.
 		</member>
-		<member name="rebuild_mesh_now" type="bool" setter="set_btn_rebuild_mesh" getter="get_btn_rebuild_mesh" default="false">
+		<member name="rebuild_mesh_now" type="Callable" setter="" getter="get_btn_rebuild_mesh">
 			Rebuild the road or water mesh from the terrain as it is now. It is rebuilt by itself after every scatter run; use this after changing the terrain by other means.
 		</member>
 		<member name="shape_follow_valley" type="float" setter="set_shape_follow_valley" getter="get_shape_follow_valley" default="0.0">
@@ -251,7 +251,7 @@
 		<member name="shape_pin_edited_points" type="bool" setter="set_shape_pin_edited_points" getter="get_shape_pin_edited_points" default="true">
 			Points you add (Shift+click) or move (drag, height knob) are pinned, so Shape river keeps them where you put them. Clicking a point to select it doesn't pin it.
 		</member>
-		<member name="shape_river_now" type="bool" setter="set_btn_shape" getter="get_btn_false" default="false">
+		<member name="shape_river_now" type="Callable" setter="" getter="get_btn_shape">
 			Shape the river now (the same as [b]Shape river[/b] in the Path tools panel): your line becomes a natural river through your pinned points, with a channel sized for [member sim_discharge], bends and pools where it's flat, a gorge where it must cut through a rise, then simulate-and-widen rounds ([member shape_fit_iterations]). One undo step. A river drawn from its low end is shaped from the high end.
 		</member>
 		<member name="sim_discharge" type="float" setter="set_sim_discharge" getter="get_sim_discharge" default="0.0">
@@ -269,13 +269,13 @@
 		<member name="sim_resimulate_on_change" type="bool" setter="set_sim_resimulate_on_change" getter="get_sim_resimulate_on_change" default="false">
 			Re-run the simulation by itself when the path, its settings or the terrain under it change (once the change has settled). Off: the old water stays and the path warns that the simulation is out of date.
 		</member>
-		<member name="sim_simulate_now" type="bool" setter="set_btn_simulate" getter="get_btn_false" default="false">
+		<member name="sim_simulate_now" type="Callable" setter="" getter="get_btn_simulate">
 			Simulate the river now (the same as [b]Simulate river[/b] in the Path tools panel): a 2D flow simulation on the carved terrain in the background; the water mesh is then built from it.
 		</member>
-		<member name="sim_cancel_now" type="bool" setter="set_btn_cancel_sim" getter="get_btn_false" default="false">
+		<member name="sim_cancel_now" type="Callable" setter="" getter="get_btn_cancel_sim">
 			Stop a running simulation; the water stays as it was.
 		</member>
-		<member name="sim_clear_now" type="bool" setter="set_btn_clear_sim" getter="get_btn_false" default="false">
+		<member name="sim_clear_now" type="Callable" setter="" getter="get_btn_clear_sim">
 			Forget the simulation and go back to the fixed-level water.
 		</member>
 		<member name="sim_active" type="bool" setter="set_sim_active" getter="get_sim_active" default="false">
