@@ -452,6 +452,8 @@ public:
 	Object *get_terrain_object() const { return get_terrain(); }
 	// World-space terrain height at p_global's X/Z, or NAN when unknown (no terrain, no region, hole).
 	float get_terrain_height(const Vector3 &p_global) const;
+	// P7: the terrain height without this node's own changes (its carves, mounds), bilinear like Terrain3D's. NaN off it.
+	float get_base_height(const Vector3 &p_global);
 	bool is_busy() const { return batch != nullptr || !pending.empty(); }
 	// A1.5: cells of the last run that were dropped mid-run and regenerated with newer settings (0 when none).
 	int64_t get_last_restarted_cells() const { return last_restarted_cells; }

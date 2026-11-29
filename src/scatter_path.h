@@ -4,6 +4,7 @@
 #include <godot_cpp/classes/curve.hpp>
 #include <godot_cpp/classes/material.hpp>
 #include <godot_cpp/classes/mesh_instance3d.hpp>
+#include <godot_cpp/variant/rid.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_float32_array.hpp>
 #include <godot_cpp/variant/packed_int32_array.hpp>
@@ -54,6 +55,8 @@ private:
 	// width per point and random variation along the path (both add to width x width_curve, in metres)
 	PackedFloat32Array point_width_offsets; // one per curve point; missing = 0
 	PackedInt32Array point_handle_modes; // P2: one per curve point (HandleMode); missing = from the point's tangents
+	PackedFloat32Array point_depth_offsets; // P8: one per curve point, m deeper (+) or shallower (-); missing = 0
+	PackedInt32Array point_pins; // P8: one per curve point, 1 = pinned (Shape river keeps it where it is); missing = 0
 	float width_random_min = 0.f;
 	float width_random_max = 0.f;
 	float width_random_scale = 20.f; // metres along the path between random changes
@@ -100,6 +103,18 @@ private:
 	bool sim_stale = false;
 	String sim_message;
 	PackedFloat32Array sim_levels; // the simulated water level along the centre line (1 m samples, when it ran)
+	// P7 Shape river
+	float shape_follow_valley = 0.f; // 0 = follow my line; above 0 the course may move toward the valley floor
+	bool shape_pin_edited_points = true; // points you add or move are pinned (Shape river keeps them)
+	float shape_search_width = 0.f; // m; 0 = 3 x the channel width
+	float shape_meander = 0.5f;
+	float shape_freeboard = 0.3f;
+	int shape_fit_iterations = 3;
+	int shape_seed = 0;
+	int shape_fit_left = 0; // fit rounds still to do (simulate, widen what spills)
+	bool shape_waiting_carve = false; // the widened channel is being carved: simulate when the terrain is updated
+	String shape_message;
+	void shape_after_simulation();
 	// P6: bank check, along the centre line every metre: is the water below both banks?
 	struct BankSample {
 		float x = 0.f, z = 0.f, nx = 0.f, nz = 0.f; // position and unit normal to the left
@@ -118,9 +133,12 @@ private:
 	void build_sim_mesh(const sc::RiverSim &p_sim);
 	String compute_sim_signature() const;
 	Ref<ArrayMesh> surface_mesh; // saved with the scene, so a game needs no rebuild
-	MeshInstance3D *mesh_node = nullptr; // internal child, not in the scene file
+	// drawn straight through the RenderingServer, not by a child MeshInstance3D: a child would make the editor draw its
+	// orange selection box around the whole mesh whenever the path is selected
+	RID mesh_instance;
 	Ref<Material> default_material[3];
 	void ensure_mesh_node();
+	void free_mesh_instance();
 	void show_mesh();
 	void on_mesh_setting_changed();
 
@@ -270,6 +288,29 @@ public:
 	PackedStringArray _get_configuration_warnings() const override;
 	~ScatterPath();
 
+	// P7: replaces the points with a natural course (valley floor, channel sized from the discharge, meanders, pools),
+	// one undo step; then, with shape_fit_iterations > 0, simulates and widens what spills, a few rounds. False (with a
+	// warning) when it can't.
+	bool shape_river();
+	void cancel_shaping();
+	bool is_shaping() const { return shape_fit_left > 0 || shape_waiting_carve; }
+	// Widens every point that spills in the bank check (simulated water), one undo step. Returns how many.
+	int widen_spilling_points(const String &p_action);
+#define SP_SHAPE_PROP(T, N) \
+	void set_##N(T v) { N = v; } \
+	T get_##N() const { return N; }
+	SP_SHAPE_PROP(float, shape_follow_valley)
+	SP_SHAPE_PROP(float, shape_search_width)
+	SP_SHAPE_PROP(float, shape_meander)
+	SP_SHAPE_PROP(float, shape_freeboard)
+	SP_SHAPE_PROP(int, shape_fit_iterations)
+	SP_SHAPE_PROP(int, shape_seed)
+	SP_SHAPE_PROP(bool, shape_pin_edited_points)
+#undef SP_SHAPE_PROP
+	void set_btn_shape(bool v) { if (v) shape_river(); }
+	// P6: flips the path (spring <-> mouth) with its widths, depths, handle types and pins; one undo step.
+	void reverse_path();
+
 	// P6 bank check (rivers with a water mesh). Recomputed when the water is rebuilt or simulated.
 	void compute_bank_report();
 	bool has_bank_report() const { return !bank.empty(); }
@@ -299,6 +340,19 @@ public:
 	// each. p_flat: horizontal only (the points are draped, height_mode Follow terrain).
 	static void auto_tangent(const PackedVector3Array &p_pos, int p_index, bool p_flat, Vector3 &r_in, Vector3 &r_out);
 	bool flat_tangents() const { return height_mode == 0; }
+
+	// P8 per-point depth offset and pin (curve data entries 6 and 7)
+	float get_point_depth_offset(int p_index) const;
+	void set_point_depth_offset(int p_index, float p_offset);
+	void set_point_depth_offsets(const PackedFloat32Array &v);
+	PackedFloat32Array get_point_depth_offsets() const { return point_depth_offsets; }
+	bool is_point_pinned(int p_index) const;
+	void set_point_pins(const PackedInt32Array &v);
+	PackedInt32Array get_point_pins() const { return point_pins; }
+	// The points' depth offsets blended along the line (same samples as get_centerline with p_count points).
+	std::vector<float> depth_offsets_along(int p_count) const;
+	// A per-point value at p_count evenly spaced samples, eased between the points (as the width offsets are).
+	std::vector<float> blend_point_values(const PackedFloat32Array &p_values, int p_count) const;
 	void set_bank_curve(const Ref<Curve> &v) { set_curve_slot(bank_curve, v); }
 	Ref<Curve> get_bank_curve() const { return bank_curve; }
 	void set_width_curve(const Ref<Curve> &v) { set_curve_slot(width_curve, v); }

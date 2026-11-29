@@ -470,6 +470,19 @@ void ScatterOutlineEditor::end_drag(bool p_commit) {
 		redraw();
 		return;
 	}
+	// P7: a path point you moved is yours: pin it (Shape river keeps it where you put it)
+	if (pth && pth->get_shape_pin_edited_points() && (drag_kind == HIT_POINT || drag_kind == HIT_HEIGHT) && drag_index >= 0 &&
+			drag_before.size() > 0 && Variant(pth->get_curve_data()[0]) != drag_before[0]) { // moved, not just clicked
+		Array data = pth->get_curve_data();
+		if (data.size() > 6) {
+			PackedInt32Array pins = data[6];
+			if (drag_index < pins.size() && !pins[drag_index]) {
+				pins.set(drag_index, 1);
+				data[6] = pins;
+				pth->set_curve_data(data);
+			}
+		}
+	}
 	if (height) {
 		commit_heights("Change path point height", drag_before, v->get_curve_data(), drag_old_height_mode, UndoRedo::MERGE_DISABLE);
 		redraw();
@@ -573,6 +586,42 @@ void ScatterOutlineEditor::set_point_handle_mode(int p_index, int p_mode) {
 	p->set_curve_data(after);
 	static const char *names[] = { "Auto", "Aligned", "Free", "Sharp" };
 	commit(String("Path point handles: ") + names[p_mode], before, p->get_curve_data());
+	redraw();
+}
+
+bool ScatterOutlineEditor::get_selected_depth_offset(float &r_offset) const {
+	const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	if (!p || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return false;
+	r_offset = p->get_point_depth_offset(selected);
+	return true;
+}
+
+void ScatterOutlineEditor::set_selected_depth_offset(float p_offset) {
+	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	if (!p || !std::isfinite(p_offset) || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return;
+	const Array before = p->get_curve_data();
+	p->set_point_depth_offset(selected, p_offset);
+	commit("Change path point depth", before, p->get_curve_data(), UndoRedo::MERGE_ENDS);
+	redraw();
+}
+
+bool ScatterOutlineEditor::is_selected_pinned() const {
+	const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	return p && selected >= 0 && p->is_point_pinned(selected);
+}
+
+void ScatterOutlineEditor::toggle_selected_pin() {
+	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	if (!p || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return;
+	const Array before = p->get_curve_data();
+	if (before.size() < 7) return;
+	PackedInt32Array pins = before[6];
+	if (selected >= pins.size()) return;
+	pins.set(selected, pins[selected] ? 0 : 1);
+	Array after = before.duplicate();
+	after[6] = pins;
+	p->set_curve_data(after);
+	commit(pins[selected] ? "Pin path point" : "Unpin path point", before, p->get_curve_data());
 	redraw();
 }
 
@@ -798,6 +847,22 @@ void ScatterOutlineEditor::insert_point(const Vector3 &p_hit) {
 		m.insert(insert_at, ScatterPath::HANDLE_AUTO);
 		after.push_back(m);
 	}
+	if (before.size() > 6) { // P8: the neighbours' average depth offset, not pinned
+		PackedFloat32Array dep = before[5];
+		PackedInt32Array pin = before[6];
+		dep.resize(n);
+		pin.resize(n);
+		float o = 0.f;
+		if (n > 0) {
+			const int a = std::max(0, std::min(n - 1, insert_at - 1)), b = std::max(0, std::min(n - 1, insert_at));
+			o = 0.5f * (dep[a] + dep[b]);
+		}
+		dep.insert(insert_at, o);
+		const ScatterPath *pp = Object::cast_to<ScatterPath>(v);
+		pin.insert(insert_at, pp && pp->get_shape_pin_edited_points() ? 1 : 0); // a point you add is yours: pinned
+		after.push_back(dep);
+		after.push_back(pin);
+	}
 	v->set_curve_data(after);
 	selected = insert_at;
 	commit("Add scatter volume point", before, after);
@@ -830,6 +895,14 @@ void ScatterOutlineEditor::delete_point(int p_index) {
 		PackedInt32Array m = before[4];
 		if (p_index < m.size()) m.remove_at(p_index);
 		after.push_back(m);
+	}
+	if (before.size() > 6) { // P8: its depth offset and pin
+		PackedFloat32Array dep = before[5];
+		PackedInt32Array pin = before[6];
+		if (p_index < dep.size()) dep.remove_at(p_index);
+		if (p_index < pin.size()) pin.remove_at(p_index);
+		after.push_back(dep);
+		after.push_back(pin);
 	}
 	v->set_curve_data(after);
 	selected = -1;
@@ -1280,6 +1353,12 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 		const bool hot = (hover_kind == HIT_POINT && hover_index == i) || (dragging && drag_kind == HIT_POINT && drag_index == i);
 		const float r = hot ? HANDLE_PX + 2.f : HANDLE_PX;
 		const Color fill = (i == selected) ? Color(1.f, 0.85f, 0.2f) : (hot ? Color(1, 1, 1) : base);
+		if (const ScatterPath *pp = Object::cast_to<ScatterPath>(v)) { // P8: pinned points wear a ring
+			if (pp->is_point_pinned(i)) {
+				p_overlay->draw_arc(s, r + 6.f, 0.f, 6.2831853f, 24, Color(0, 0, 0, 0.6f), 4.f, true);
+				p_overlay->draw_arc(s, r + 6.f, 0.f, 6.2831853f, 24, Color(0.75f, 0.55f, 1.f), 2.f, true);
+			}
+		}
 		if (point_is_smooth(i)) {
 			p_overlay->draw_circle(s, r + 1.5f, Color(0, 0, 0, 0.7f), true, -1.f, true);
 			p_overlay->draw_circle(s, r, fill, true, -1.f, true);

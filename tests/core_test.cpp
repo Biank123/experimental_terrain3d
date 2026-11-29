@@ -4,6 +4,7 @@
 #include "../src/core/outline_edit.h"
 #include "../src/core/layer_order.h"
 #include "../src/core/river_sim.h"
+#include "../src/core/river_shape.h"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -1130,6 +1131,19 @@ int main() {
 		std::vector<PathHit> tmp;
 		const float flat_ok = std::fabs(laid.carve(100.f, 1.f, 10.f, tmp) - (-10.f)); // the path itself is unchanged
 		printf("      banks: steepest wall %.2f without, %.2f with bank_angle 40 (tan 0.84); embankment %.2f\n", s_plain, s_cut, s_fill);
+		{ // P8: a depth offset deepens the channel there (a pool) and leaves the banks alone
+			PathField pool = plain;
+			for (PathSample &q : pool.paths[0].s) q.dd = 1.f;
+			pool.paths[0].depth = 1.5f;
+			pool.build();
+			PathField base = plain;
+			base.paths[0].depth = 1.5f;
+			base.build();
+			std::vector<PathHit> t2;
+			const float mid_pool = pool.carve(100.f, 0.f, 0.f, t2), mid_base = base.carve(100.f, 0.f, 0.f, t2);
+			const float edge_pool = pool.carve(100.f, 2.f, 0.f, t2), edge_base = base.carve(100.f, 2.f, 0.f, t2);
+			CHECK(std::fabs((mid_base - mid_pool) - 1.f) < 1e-4f && std::fabs(edge_pool - edge_base) < 1e-4f, "P8 depth offset: 1 m deeper at the centre, the bank edge unchanged");
+		}
 		CHECK(s_plain > 2.f && s_cut <= tan40 * 1.05f && s_fill <= tan40 * 1.05f && flat_ok < 1e-4f,
 				"P5 bank_angle: cuts and embankments beside the path no steeper than the bank angle, the path itself unchanged");
 
@@ -1202,6 +1216,63 @@ int main() {
 		CHECK(m.kind[m.idx(10, 10)] == RiverSim::WATER && m.kind[m.idx(10, 13)] == RiverSim::WATER && m.kind[m.idx(10, 14)] == RiverSim::INACTIVE &&
 						marked > 90 && nearest[m.idx(10, 10)] >= 0,
 				"P4 sim: the corridor is the cells within reach of the centre line");
+	}
+
+	// P7: Shape river
+	{
+		// a valley running along X whose floor is at z = 30 + 10 sin(x / 40) (it wanders), falling 1 % to the east;
+		// the rough line is straight along z = 20, 10 m off the floor in places
+		auto floor_z = [](float x) { return 30.f + 10.f * std::sin(x / 40.f); };
+		GroundFn ground = [&](float x, float z) { const float dz = z - floor_z(x); return 100.f - 0.01f * x + 0.02f * dz * dz; };
+		std::vector<float> gx, gz;
+		for (int i = 0; i <= 30; i++) { gx.push_back(i * 10.f); gz.push_back(20.f); }
+		ShapeParams sp; sp.discharge = 3.f; sp.meander = 0.f; sp.follow_valley = 0.9f; sp.search = 25.f;
+		ShapeResult r = shape_river(gx, gz, {}, {}, ground, sp);
+		float worst = 0.f, worst_line = 0.f;
+		for (size_t i = 0; i < r.x.size(); i++) {
+			if (r.x[i] < 20.f || r.x[i] > 280.f) continue; // the ends stay on the line
+			worst = std::max(worst, std::fabs(r.z[i] - floor_z(r.x[i])));
+			worst_line = std::max(worst_line, std::fabs(20.f - floor_z(r.x[i])));
+		}
+		printf("      shape: width %.1f m, water depth %.2f m, %zu points, off the valley floor at most %.1f m (the rough line: %.1f m)\n", r.width, r.water_depth, r.points.size(), worst, worst_line);
+		CHECK(r.ok && std::fabs(r.width - 4.8f * std::sqrt(3.f)) < 0.01f && r.water_depth > 0.2f && r.water_depth < 3.f, "P7 size: Lacey width and a Manning depth for 3 m3/s");
+		CHECK(worst < 3.5f && worst < 0.4f * worst_line, "P7 route: the course moves onto the valley floor");
+		CHECK(std::fabs(r.x.front() - 0.f) < 1e-3f && std::fabs(r.z.front() - 20.f) < 1e-3f && std::fabs(r.x.back() - 300.f) < 1e-3f, "P7 route: spring and mouth stay where they were");
+
+		// a pin halfway stays exactly there
+		ShapeResult rp = shape_river(gx, gz, { 150.f }, { 20.f }, ground, sp);
+		bool pin_ok = false;
+		for (size_t k = 0; k < rp.points.size(); k++)
+			if (rp.pinned[k] && std::fabs(rp.x[rp.points[k]] - 150.f) < 1e-3f && std::fabs(rp.z[rp.points[k]] - 20.f) < 1e-3f) pin_ok = true;
+		CHECK(pin_ok, "P7 pins: a pinned position is a point, exactly where it was");
+
+		// flat, wide valley: meanders swing within the low ground and add pools; steep: no swing
+		GroundFn flat = [](float x, float z) { const float dz = z - 50.f; return 50.f - 0.002f * x + (std::fabs(dz) > 30.f ? 0.5f * (std::fabs(dz) - 30.f) : 0.f); };
+		std::vector<float> fx, fz;
+		for (int i = 0; i <= 40; i++) { fx.push_back(i * 10.f); fz.push_back(50.f); }
+		ShapeParams mp; mp.discharge = 2.f; mp.meander = 1.f; mp.follow_valley = 0.f;
+		ShapeResult rm = shape_river(fx, fz, {}, {}, flat, mp);
+		float swing = 0.f, maxdd = -1e9f, mindd = 1e9f;
+		for (size_t i = 0; i < rm.x.size(); i++) { swing = std::max(swing, std::fabs(rm.z[i] - 50.f)); maxdd = std::max(maxdd, rm.dd[i]); mindd = std::min(mindd, rm.dd[i]); }
+		GroundFn steep = [](float x, float z) { const float dz = z - 50.f; return 50.f - 0.08f * x + 0.01f * dz * dz; };
+		ShapeResult rs = shape_river(fx, fz, {}, {}, steep, mp);
+		float sswing = 0.f;
+		for (size_t i = 0; i < rs.x.size(); i++) sswing = std::max(sswing, std::fabs(rs.z[i] - 50.f));
+		printf("      meander: flat valley swings %.1f m (pools %.2f / riffles %.2f m), 8 %% slope swings %.1f m; steep water depth %.2f vs flat %.2f m\n", swing, maxdd, mindd, sswing, rs.water_depth, rm.water_depth);
+		CHECK(swing > 0.5f * rm.width && swing < 30.f && maxdd > 0.f && mindd < 0.f, "P7 meander: bends on flat ground stay in the valley, pools and riffles");
+		CHECK(sswing < 1.f && rs.water_depth < rm.water_depth, "P7 meander: none on steep ground, where the water is shallower");
+		// a course over a 6 m hump needs a gorge about that deep to keep going down
+		GroundFn hump = [](float x, float z) { (void)z; return 20.f - 0.01f * x + 6.f * std::exp(-((x - 200.f) * (x - 200.f)) / 400.f); };
+		ShapeParams hp; hp.meander = 0.f; hp.follow_valley = 0.f;
+		ShapeResult rh = shape_river(fx, fz, {}, {}, hump, hp);
+		printf("      gorge: a 6 m hump needs a %.1f m cut\n", rh.cut_needed);
+		CHECK(rh.cut_needed > 4.f && rh.cut_needed < 8.f, "P7 rises: the cut a downhill bed needs through a hump is reported");
+		// with follow_valley 0 the course stays on my line
+		ShapeParams kp; kp.meander = 0.f; kp.follow_valley = 0.f;
+		ShapeResult rk = shape_river(gx, gz, {}, {}, ground, kp);
+		float off = 0.f;
+		for (size_t i = 0; i < rk.x.size(); i++) off = std::max(off, std::fabs(rk.z[i] - 20.f));
+		CHECK(off < 1e-3f, "P7 follow_valley 0: the course is exactly my line");
 	}
 
 	// D2: paint on autoshaded ground

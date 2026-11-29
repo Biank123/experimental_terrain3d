@@ -72,6 +72,11 @@ public:
 	// suggested widening (0 = none / not simulated). False without a check.
 	bool get_selected_bank(float &r_freeboard, int &r_side, float &r_widen) const;
 	void widen_selected();
+	// P8: the selected path point's depth offset and pin
+	bool get_selected_depth_offset(float &r_offset) const;
+	void set_selected_depth_offset(float p_offset);
+	bool is_selected_pinned() const;
+	void toggle_selected_pin();
 	// Widens every point that spills (simulated water) or lowers water_level to fit (fixed-level water). One undo step.
 	// Returns a short message for the panel.
 	String fix_all_spills();

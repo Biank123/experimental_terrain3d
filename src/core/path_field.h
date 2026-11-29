@@ -31,6 +31,7 @@ struct PathSample {
 	float y = 0.f; // target height of the centre line
 	float hw = 2.f; // half width of the flat part
 	float sh = 2.f; // shoulder width
+	float dd = 0.f; // P8: extra depth here (m, a pool > 0, a riffle < 0), added to PathDef::depth
 };
 
 struct PathDef {
@@ -124,6 +125,7 @@ struct PathHit {
 	int path = -1;
 	float d = 0.f; // lateral distance from the centre line (>= 0)
 	float y = 0.f, hw = 0.f, sh = 0.f; // interpolated at the nearest point
+	float dd = 0.f; // P8: extra depth, interpolated
 	float along = 0.f; // 0..1 along the path
 };
 
@@ -180,6 +182,7 @@ struct PathField {
 			h->y = a.y + (b.y - a.y) * u;
 			h->hw = hw;
 			h->sh = sh;
+			h->dd = a.dd + (b.dd - a.dd) * u;
 			h->along = P.s.size() > 1 ? (ps.second + u) / (float)(P.s.size() - 1) : 0.f;
 		}
 		std::sort(r_out.begin(), r_out.end(), [](const PathHit &l, const PathHit &r) { return l.path < r.path; });
@@ -194,11 +197,11 @@ struct PathField {
 			if (!P.carve) continue;
 			if (e.d >= e.hw + e.sh + P.extra_reach()) continue;
 			if (e.d <= e.hw) {
-				const float target = e.y - P.depth * P.bank_at(e.hw > 1e-6f ? e.d / e.hw : 0.f);
+				const float target = e.y - (P.depth + e.dd) * P.bank_at(e.hw > 1e-6f ? e.d / e.hw : 0.f); // P8: + this point's depth
 				h = target;
 				continue;
 			}
-			const float edge = e.y - P.depth * P.bank_at(1.f); // height at the path's edge
+			const float edge = e.y - (P.depth + e.dd) * P.bank_at(1.f); // height at the path's edge
 			float sh = e.sh;
 			if (P.bank_slope > 0.f) {
 				// P5: the shoulder's steepest point (a smoothstep: 1.5 x height / width) no steeper than the bank angle, so

@@ -3,6 +3,7 @@
 #include <godot_cpp/classes/camera3d.hpp>
 #include <godot_cpp/classes/editor_interface.hpp>
 #include <godot_cpp/classes/sub_viewport.hpp>
+#include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/classes/line_edit.hpp>
 #include <cmath>
 #include <godot_cpp/classes/v_separator.hpp>
@@ -168,6 +169,28 @@ void ScatterEditorPlugin::_enter_tree() {
 	point_width->set_tooltip_text("Width offset of the selected path point: + wider, - narrower than the path's width there. It blends smoothly to the next points. In the viewport: drag the round knob on the edge, or Ctrl+wheel over the point (Shift: 1 m steps).");
 	point_width->connect("value_changed", callable_mp(this, &ScatterEditorPlugin::on_point_width_changed));
 	outline_box->add_child(point_width);
+	// P8: depth offset and pin of the selected path point
+	point_depth_label = memnew(Label);
+	point_depth_label->set_text("Depth");
+	outline_box->add_child(point_depth_label);
+	point_depth = memnew(SpinBox);
+	point_depth->set_min(-50.0);
+	point_depth->set_max(50.0);
+	point_depth->set_step(0.01);
+	point_depth->set_allow_greater(true);
+	point_depth->set_allow_lesser(true);
+	point_depth->set_prefix(String::utf8("±"));
+	point_depth->set_suffix("m");
+	point_depth->set_custom_minimum_size(Vector2(110, 0));
+	point_depth->set_tooltip_text("Extra depth at the selected point: + a deeper pool, - a shallow riffle. Added to the path's depth and blended to the next points; the water level stays the same, so a pool is deeper water.");
+	point_depth->connect("value_changed", callable_mp(this, &ScatterEditorPlugin::on_point_depth_changed));
+	outline_box->add_child(point_depth);
+	pin_button = memnew(Button);
+	pin_button->set_toggle_mode(true);
+	pin_button->set_text("Pin");
+	pin_button->set_tooltip_text("Pin the selected point: Shape river keeps it exactly where it is and bends the river through it (a bridge, a waterfall lip, a ford). Pinned points wear a purple ring.");
+	pin_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_pin_pressed));
+	outline_box->add_child(pin_button);
 	// P6: bank check for rivers
 	bank_label = memnew(Label);
 	bank_label->set_tooltip_text("Freeboard: how far the water stays below the lower bank at the selected point (the numbers at the points in the viewport). Red = it spills over, yellow = within 15 cm.\nTo contain it: widen the river there (simulated water runs lower in a wider channel), deepen it (depth), lower that stretch (point height, Follow curve), or send less water (sim_discharge). Without a simulation the water sits water_level above the bed, so lower water_level or raise depth.");
@@ -180,6 +203,17 @@ void ScatterEditorPlugin::_enter_tree() {
 	fix_spills_button = memnew(Button);
 	fix_spills_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_fix_spills_pressed));
 	outline_box->add_child(fix_spills_button);
+	// P7: Shape river
+	shape_button = memnew(Button);
+	shape_button->set_text("Shape river");
+	shape_button->set_tooltip_text("Turn this rough line into a natural river: onto the valley floor, a channel sized for the water (sim_discharge), meanders and pools where it's flat, smooth points (pins stay). Then it simulates and widens what spills (shape_fit_iterations rounds). One undo step for the shape; settings in the Shape river group.");
+	shape_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_shape_pressed));
+	outline_box->add_child(shape_button);
+	reverse_button = memnew(Button);
+	reverse_button->set_text("Reverse");
+	reverse_button->set_tooltip_text("Flip the path's direction (the first point is the spring: water flows from it). Widths, depths, handles and pins go with their points. Undoable.");
+	reverse_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_reverse_pressed));
+	outline_box->add_child(reverse_button);
 	// P4: river simulation
 	simulate_button = memnew(Button);
 	simulate_button->set_text("Simulate river");
@@ -227,11 +261,31 @@ void ScatterEditorPlugin::_enter_tree() {
 	outline_body = memnew(VBoxContainer);
 	panel_box->add_child(outline_body);
 	outline_body->add_child(outline_box);
-	outline_help = memnew(Label);
-	outline_help->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
-	outline_help->add_theme_font_size_override("font_size", 12);
-	outline_help->add_theme_color_override("font_color", Color(1, 1, 1, 0.6f));
-	outline_body->add_child(outline_help);
+	hover_tip = memnew(PanelContainer);
+	hover_tip->set_name("ScatterHoverTip");
+	{
+		Ref<StyleBoxFlat> sb;
+		sb.instantiate();
+		sb->set_bg_color(Color(0.07f, 0.075f, 0.09f, 0.96f));
+		sb->set_corner_radius_all(5);
+		sb->set_content_margin_all(7);
+		sb->set_border_width_all(1);
+		sb->set_border_color(Color(1, 1, 1, 0.18f));
+		hover_tip->add_theme_stylebox_override("panel", sb);
+	}
+	hover_tip->set_mouse_filter(Control::MOUSE_FILTER_IGNORE);
+	hover_tip_label = memnew(Label);
+	hover_tip_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	hover_tip_label->set_mouse_filter(Control::MOUSE_FILTER_IGNORE);
+	hover_tip->add_child(hover_tip_label);
+	hover_tip->hide();
+	outline_panel->set_mouse_filter(Control::MOUSE_FILTER_STOP);
+	point_height_label->set_tooltip_text(point_height->get_tooltip_text()); // the labels explain their fields too
+	point_width_label->set_tooltip_text(point_width->get_tooltip_text());
+	point_depth_label->set_tooltip_text(point_depth->get_tooltip_text());
+	sim_label->set_tooltip_text(simulate_button->get_tooltip_text());
+	for (int i = 0; i < outline_box->get_child_count(); i++) hook_hover_help(Object::cast_to<Control>(outline_box->get_child(i)));
+	hook_hover_help(outline_collapse);
 	outline_panel->hide();
 
 	overwrite_dialog = memnew(ConfirmationDialog);
@@ -284,6 +338,12 @@ void ScatterEditorPlugin::_exit_tree() {
 		outline_panel->queue_free();
 		outline_panel = nullptr;
 		outline_box = nullptr;
+	}
+	if (hover_tip) {
+		if (hover_tip->get_parent()) hover_tip->get_parent()->remove_child(hover_tip);
+		hover_tip->queue_free();
+		hover_tip = nullptr;
+		hover_tip_label = nullptr;
 	}
 	if (outline) outline->set_volume(nullptr);
 	edited_volume_id = 0;
@@ -450,6 +510,17 @@ void ScatterEditorPlugin::on_handle_mode_selected(int p_index) {
 	update_overlays();
 }
 
+void ScatterEditorPlugin::on_point_depth_changed(double p_value) {
+	if (outline) outline->set_selected_depth_offset((float)p_value);
+	update_overlays();
+}
+
+void ScatterEditorPlugin::on_pin_pressed() {
+	if (outline) outline->toggle_selected_pin();
+	update_overlays();
+	refresh_outline_toolbar();
+}
+
 void ScatterEditorPlugin::on_widen_pressed() {
 	if (outline) outline->widen_selected();
 	update_overlays();
@@ -458,6 +529,22 @@ void ScatterEditorPlugin::on_widen_pressed() {
 
 void ScatterEditorPlugin::on_fix_spills_pressed() {
 	if (outline) fix_message = outline->fix_all_spills();
+	update_overlays();
+	refresh_outline_toolbar();
+}
+
+void ScatterEditorPlugin::on_reverse_pressed() {
+	ScatterPath *p = outline ? Object::cast_to<ScatterPath>(outline->get_volume()) : nullptr;
+	if (p) p->reverse_path();
+	update_overlays();
+	refresh_outline_toolbar();
+}
+
+void ScatterEditorPlugin::on_shape_pressed() {
+	ScatterPath *p = outline ? Object::cast_to<ScatterPath>(outline->get_volume()) : nullptr;
+	if (!p) return;
+	if (p->is_shaping()) p->cancel_shaping();
+	else p->shape_river();
 	update_overlays();
 	refresh_outline_toolbar();
 }
@@ -504,9 +591,36 @@ void ScatterEditorPlugin::attach_outline_panel() {
 		outline_panel->set_offset(SIDE_BOTTOM, -8.f);
 		outline_panel->set_offset(SIDE_TOP, -8.f);
 	}
+	if (hover_tip && hover_tip->get_parent() != host) {
+		if (hover_tip->get_parent()) hover_tip->get_parent()->remove_child(hover_tip);
+		host->add_child(hover_tip);
+		hover_tip->set_anchors_preset(Control::PRESET_BOTTOM_LEFT);
+		hover_tip->set_v_grow_direction(Control::GROW_DIRECTION_BEGIN);
+	}
 	// as wide as fits: rows wrap inside it
 	const float w = std::max(260.f, std::min(620.f, host->get_size().x - 16.f));
 	if (std::fabs(outline_panel->get_offset(SIDE_RIGHT) - (8.f + w)) > 0.5f) outline_panel->set_offset(SIDE_RIGHT, 8.f + w);
+}
+
+void ScatterEditorPlugin::hook_hover_help(Control *p_control) {
+	if (!p_control) return;
+	const int64_t id = (int64_t)p_control->get_instance_id();
+	p_control->connect("mouse_entered", callable_mp(this, &ScatterEditorPlugin::on_hover_help).bind(id));
+	p_control->connect("mouse_exited", callable_mp(this, &ScatterEditorPlugin::on_hover_help).bind((int64_t)0));
+	if (Label *l = Object::cast_to<Label>(p_control)) { // labels ignore the mouse unless told otherwise
+		if (!l->get_tooltip_text().is_empty()) l->set_mouse_filter(Control::MOUSE_FILTER_PASS);
+	}
+	if (SpinBox *sb = Object::cast_to<SpinBox>(p_control)) { // the mouse is over its text field, not the spin box itself
+		LineEdit *le = sb->get_line_edit();
+		le->connect("mouse_entered", callable_mp(this, &ScatterEditorPlugin::on_hover_help).bind(id));
+		le->connect("mouse_exited", callable_mp(this, &ScatterEditorPlugin::on_hover_help).bind((int64_t)0));
+	}
+}
+
+void ScatterEditorPlugin::on_hover_help(int64_t p_id) {
+	if (p_id != hover_help_id) hover_since_usec = Time::get_singleton()->get_ticks_usec();
+	hover_help_id = p_id;
+	if (p_id == 0 && hover_tip) hover_tip->hide(); // leaving: gone at once; entering: shown after a short pause
 }
 
 void ScatterEditorPlugin::on_outline_collapse_pressed() {
@@ -527,10 +641,30 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 		const float bottom = outline_panel->get_offset(SIDE_BOTTOM);
 		if (std::fabs((bottom - outline_panel->get_offset(SIDE_TOP)) - want) > 0.5f) outline_panel->set_offset(SIDE_TOP, bottom - want);
 	}
-	const String help = outline->is_path() ?
-			String("Drag a point, the centre or a handle (Shift: up/down, Ctrl: onto the ground). Arrow knob or Alt+wheel: height. Edge knob or Ctrl+wheel: width. Shift+click: add a point. Alt+click: delete. Double-click: smooth/sharp.") :
-			String("Drag a point, the centre, the radius knob or a handle. Shift+click: add a point. Alt+click: delete. Double-click: smooth/sharp. Ctrl+wheel: resize.");
-	if (outline_help->get_text() != help) outline_help->set_text(help);
+	// the mouse help is the header's tip (hover "Path tools" to read it)
+	outline_collapse->set_tooltip_text(String("Click to hide or show these tools. In the viewport: ") + (outline->is_path() ?
+			String("drag a point, the centre or a handle (Shift: up/down, Ctrl: onto the ground). Arrow knob or Alt+wheel: height. Edge knob or Ctrl+wheel: width. Shift+click: add a point. Alt+click: delete. Double-click: smooth/sharp.") :
+			String("drag a point, the centre, the radius knob or a handle. Shift+click: add a point. Alt+click: delete. Double-click: smooth/sharp. Ctrl+wheel: resize.")));
+	// hover tip, after a short pause, in the bubble above the panel
+	if (hover_tip && hover_tip_label) {
+		String tip;
+		if (hover_help_id != 0 && Time::get_singleton()->get_ticks_usec() - hover_since_usec > 400000) {
+			Control *hc = Object::cast_to<Control>(UtilityFunctions::instance_from_id(hover_help_id));
+			if (hc && hc->is_visible_in_tree()) tip = hc->get_tooltip_text();
+		}
+		if (tip.is_empty() || !hover_tip->get_parent()) {
+			hover_tip->hide();
+		} else {
+			if (hover_tip_label->get_text() != tip) hover_tip_label->set_text(tip);
+			const float left = outline_panel->get_offset(SIDE_LEFT), w = outline_panel->get_offset(SIDE_RIGHT) - left;
+			const float bottom = outline_panel->get_offset(SIDE_TOP) - 6.f;
+			hover_tip->set_offset(SIDE_LEFT, left);
+			hover_tip->set_offset(SIDE_RIGHT, left + w);
+			hover_tip->set_offset(SIDE_BOTTOM, bottom);
+			hover_tip->set_offset(SIDE_TOP, bottom - hover_tip->get_combined_minimum_size().y);
+			hover_tip->show();
+		}
+	}
 	const bool on = outline->is_enabled();
 	const bool has_point = on && outline->get_selected_point() >= 0;
 	smooth_button->set_disabled(!has_point);
@@ -542,6 +676,9 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 		ScatterPath *sp = path ? Object::cast_to<ScatterPath>(outline->get_volume()) : nullptr;
 		simulate_button->set_visible(sp != nullptr);
 		sim_label->set_visible(sp != nullptr);
+		shape_button->set_visible(sp && sp->get_path_mode() == 1); // P7: rivers
+		reverse_button->set_visible(sp != nullptr);
+		if (sp) shape_button->set_text(sp->is_shaping() ? "Stop shaping" : "Shape river");
 		// P6: bank check
 		const bool check = sp && sp->has_bank_report();
 		bank_label->set_visible(check);
@@ -609,6 +746,17 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 	const bool has_height = path && has_point && outline->get_selected_height(h, g);
 	point_height->set_editable(has_height);
 	ground_button->set_disabled(!has_height);
+	{ // P8
+		float dof = 0.f;
+		const bool has_depth = path && has_point && outline->get_selected_depth_offset(dof);
+		point_depth_label->set_visible(path);
+		point_depth->set_visible(path);
+		pin_button->set_visible(path);
+		point_depth->set_editable(has_depth);
+		pin_button->set_disabled(!has_depth);
+		if (has_depth && !point_depth->get_line_edit()->has_focus()) point_depth->set_value_no_signal(std::round(dof * 100.0) / 100.0);
+		pin_button->set_pressed_no_signal(has_depth && outline->is_selected_pinned());
+	}
 	point_width_label->set_visible(path);
 	point_width->set_visible(path);
 	float wo = 0.f, wf = 0.f;

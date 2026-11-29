@@ -62,10 +62,19 @@ private:
 	PanelContainer *outline_panel = nullptr;
 	Button *outline_collapse = nullptr;
 	VBoxContainer *outline_body = nullptr;
-	Label *outline_help = nullptr;
+	// hover tip: a bubble just above the panel (outside its layout, ignores the mouse), so showing it never moves the
+	// buttons under the mouse
+	PanelContainer *hover_tip = nullptr;
+	Label *hover_tip_label = nullptr;
+	uint64_t hover_since_usec = 0;
 	bool outline_collapsed = false;
 	HFlowContainer *outline_box = nullptr;
 	void attach_outline_panel();
+	// Hover help: tooltips don't show for controls inside the 3D view, so the panel's help line shows the hovered
+	// control's tooltip instead.
+	int64_t hover_help_id = 0;
+	void hook_hover_help(Control *p_control);
+	void on_hover_help(int64_t p_id);
 	void on_outline_collapse_pressed();
 	Button *outline_toggle = nullptr;
 	Button *smooth_button = nullptr;
@@ -77,10 +86,15 @@ private:
 	Button *ground_button = nullptr;
 	Label *point_width_label = nullptr; // D3: width offset of the selected path point
 	SpinBox *point_width = nullptr;
+	Label *point_depth_label = nullptr; // P8: depth offset and pin of the selected path point
+	SpinBox *point_depth = nullptr;
+	Button *pin_button = nullptr;
 	Label *bank_label = nullptr; // P6: does the selected point's water stay under its banks?
 	Button *widen_button = nullptr;
 	Button *fix_spills_button = nullptr;
 	String fix_message;
+	Button *shape_button = nullptr; // P7: Shape river / Stop shaping
+	Button *reverse_button = nullptr; // P6: flip spring and mouth
 	Button *simulate_button = nullptr; // P4: Simulate river / Cancel
 	Label *sim_label = nullptr;
 	SpinBox *circle_radius = nullptr;
@@ -103,7 +117,11 @@ private:
 	void on_handle_mode_selected(int p_index);
 	void on_smooth_all_pressed();
 	void on_simulate_pressed();
+	void on_shape_pressed();
+	void on_reverse_pressed();
 	void on_widen_pressed();
+	void on_point_depth_changed(double p_value);
+	void on_pin_pressed();
 	void on_fix_spills_pressed();
 	void on_ground_pressed();
 	void on_point_width_changed(double p_value);

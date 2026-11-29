@@ -211,5 +211,83 @@
 		<member name="water_shore_softness" type="float" setter="set_water_shore_softness" getter="get_water_shore_softness" default="1.0">
 			Multiplier on how softly the water fades in where it meets the ground.
 		</member>
+		<member name="point_depth_offsets" type="PackedFloat32Array" setter="set_point_depth_offsets" getter="get_point_depth_offsets" default="PackedFloat32Array()">
+			Extra depth per curve point in metres: + a deeper pool, - a shallow riffle. Added to [member depth] and blended between points; the water level stays the same, so a pool is deeper water. Edit it with [b]Depth ±[/b] in the Path tools panel. Shape river writes pools at bends and riffles between them.
+		</member>
+		<member name="point_pins" type="PackedInt32Array" setter="set_point_pins" getter="get_point_pins" default="PackedInt32Array()">
+			Per curve point: 1 = pinned. Shape river keeps pinned points exactly where they are and runs the river through them. Points you add or move are pinned when [member shape_pin_edited_points] is on; the [b]Pin[/b] button in the Path tools panel toggles it. Pinned points wear a purple ring.
+		</member>
+		<member name="point_handle_modes" type="PackedInt32Array" setter="set_point_handle_modes" getter="get_point_handle_modes" default="PackedInt32Array()">
+			Per curve point, how its two handles behave: 0 Auto (smooth, follows the neighbouring points), 1 Aligned, 2 Free, 3 Sharp. Set it with the [b]Handles[/b] list in the Path tools panel.
+		</member>
+		<member name="rebuild_mesh_now" type="bool" setter="set_btn_rebuild_mesh" getter="get_btn_rebuild_mesh" default="false">
+			Rebuild the road or water mesh from the terrain as it is now. It is rebuilt by itself after every scatter run; use this after changing the terrain by other means.
+		</member>
+		<member name="shape_follow_valley" type="float" setter="set_shape_follow_valley" getter="get_shape_follow_valley" default="0.0">
+			Shape river: 0 = the river follows your line exactly (through your points). Above 0 it may slide sideways toward the valley floor (the lowest ground within [member shape_search_width] of your line), 1 = the terrain decides. It reads the terrain without this river's own channel.
+		</member>
+		<member name="shape_search_width" type="float" setter="set_shape_search_width" getter="get_shape_search_width" default="0.0">
+			Shape river: how far (metres) the river may move away from your line when [member shape_follow_valley] is above 0. 0 = three channel widths.
+		</member>
+		<member name="shape_meander" type="float" setter="set_shape_meander" getter="get_shape_meander" default="0.5">
+			Shape river: how strongly the river bends on flat ground (0 = straight, 1 = strong). Bends are about 11 channel widths long, only where the slope is under about 2 %, only as far as the ground beside the river stays low, and never near pinned points or the ends. Pools form on the outside of bends, riffles between.
+		</member>
+		<member name="shape_freeboard" type="float" setter="set_shape_freeboard" getter="get_shape_freeboard" default="0.3">
+			Shape river: metres between the water surface and the top of the banks. [member depth] is set to the water depth plus this.
+		</member>
+		<member name="shape_fit_iterations" type="int" setter="set_shape_fit_iterations" getter="get_shape_fit_iterations" default="3">
+			Shape river: after shaping, how many rounds of simulate, then widen the points that spill, to run (each round waits for the new channel to be carved). 0 = no simulation, only the shape.
+		</member>
+		<member name="shape_seed" type="int" setter="set_shape_seed" getter="get_shape_seed" default="0">
+			Shape river: change it for a different pattern of bends.
+		</member>
+		<member name="shape_pin_edited_points" type="bool" setter="set_shape_pin_edited_points" getter="get_shape_pin_edited_points" default="true">
+			Points you add (Shift+click) or move (drag, height knob) are pinned, so Shape river keeps them where you put them. Clicking a point to select it doesn't pin it.
+		</member>
+		<member name="shape_river_now" type="bool" setter="set_btn_shape" getter="get_btn_false" default="false">
+			Shape the river now (the same as [b]Shape river[/b] in the Path tools panel): your line becomes a natural river through your pinned points, with a channel sized for [member sim_discharge], bends and pools where it's flat, a gorge where it must cut through a rise, then simulate-and-widen rounds ([member shape_fit_iterations]). One undo step. A river drawn from its low end is shaped from the high end.
+		</member>
+		<member name="sim_discharge" type="float" setter="set_sim_discharge" getter="get_sim_discharge" default="0.0">
+			How much water flows into the river at its first point, in m³/s (a stream: 0.1 to 1; a small river: 1 to 10; a big river: 50 and more). 0 = from the channel: width x [member water_level] x 0.8 m/s. Shape river uses it to size the channel and sets it.
+		</member>
+		<member name="sim_resolution" type="float" setter="set_sim_resolution" getter="get_sim_resolution" default="0.0">
+			Size of a simulation cell in metres. 0 = the terrain's vertex spacing. 2 m is about 8 times faster, with a coarser shoreline.
+		</member>
+		<member name="sim_corridor" type="float" setter="set_sim_corridor" getter="get_sim_corridor" default="6.0">
+			How far beyond the banks (metres) the simulation reaches. Water that flows out of this corridor counts as spilling over the banks.
+		</member>
+		<member name="sim_max_time" type="float" setter="set_sim_max_time" getter="get_sim_max_time" default="900.0">
+			The most simulated seconds a simulation runs. It usually stops earlier, as soon as the flow is steady (the status then says "steady").
+		</member>
+		<member name="sim_resimulate_on_change" type="bool" setter="set_sim_resimulate_on_change" getter="get_sim_resimulate_on_change" default="false">
+			Re-run the simulation by itself when the path, its settings or the terrain under it change (once the change has settled). Off: the old water stays and the path warns that the simulation is out of date.
+		</member>
+		<member name="sim_simulate_now" type="bool" setter="set_btn_simulate" getter="get_btn_false" default="false">
+			Simulate the river now (the same as [b]Simulate river[/b] in the Path tools panel): a 2D flow simulation on the carved terrain in the background; the water mesh is then built from it.
+		</member>
+		<member name="sim_cancel_now" type="bool" setter="set_btn_cancel_sim" getter="get_btn_false" default="false">
+			Stop a running simulation; the water stays as it was.
+		</member>
+		<member name="sim_clear_now" type="bool" setter="set_btn_clear_sim" getter="get_btn_false" default="false">
+			Forget the simulation and go back to the fixed-level water.
+		</member>
+		<member name="sim_active" type="bool" setter="set_sim_active" getter="get_sim_active" default="false">
+			Whether the water mesh comes from a simulation (saved with the scene; set by simulating, cleared by sim_clear_now).
+		</member>
+		<member name="sim_signature" type="String" setter="set_sim_signature" getter="get_sim_signature" default="&quot;&quot;">
+			What the stored simulation was made for (path, settings, terrain along the line); when it no longer matches, the simulation is out of date.
+		</member>
+		<member name="sim_spill" type="float" setter="set_sim_spill" getter="get_sim_spill" default="0.0">
+			Share of the inflow that overflowed the banks in the stored simulation.
+		</member>
+		<member name="sim_overflow_points" type="PackedVector3Array" setter="set_sim_overflow_points" getter="get_sim_overflow_points" default="PackedVector3Array()">
+			Where the stored simulation spilled most (drawn as red dots).
+		</member>
+		<member name="sim_levels" type="PackedFloat32Array" setter="set_sim_levels" getter="get_sim_levels" default="PackedFloat32Array()">
+			The simulated water level along the centre line, every metre (used by the bank check).
+		</member>
+		<member name="surface_mesh" type="ArrayMesh" setter="set_surface_mesh" getter="get_surface_mesh">
+			The road or water mesh, saved with the scene so a game shows it without rebuilding.
+		</member>
 	</members>
 </class>

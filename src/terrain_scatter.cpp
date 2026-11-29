@@ -154,6 +154,20 @@ float TerrainScatter::get_terrain_height(const Vector3 &p_global) const {
 	return (float)(double)v;
 }
 
+float TerrainScatter::get_base_height(const Vector3 &p_global) {
+	const float h = get_terrain_height(p_global);
+	if (!std::isfinite(h)) return h;
+	const sc::DeltaStore &d = terrain_delta();
+	Object *t = get_terrain();
+	if (d.empty() || !t) return h;
+	const float vs = (float)(double)t->call("get_vertex_spacing");
+	const float fx = p_global.x / vs, fz = p_global.z / vs;
+	const int x0 = (int)std::floor(fx), z0 = (int)std::floor(fz);
+	const float u = fx - x0, v = fz - z0;
+	const float a = d.at(x0, z0), b = d.at(x0 + 1, z0), c = d.at(x0, z0 + 1), e = d.at(x0 + 1, z0 + 1);
+	return h - ((a * (1.f - u) + b * u) * (1.f - v) + (c * (1.f - u) + e * u) * v);
+}
+
 void TerrainScatter::connect_terrain() {
 	Object *t = get_terrain();
 	Object *d = get_data(t);
@@ -1260,12 +1274,14 @@ static bool build_path_def(const ScatterPath *p_path, const sc::TerrainView *p_t
 		}
 	}
 	const std::vector<float> widths = p_path->widths_along(n); // width curve, per-point offsets and random variation
+	const std::vector<float> deeper = p_path->depth_offsets_along(n); // P8: pools and riffles
 	for (int i = 0; i < n; i++) {
 		sc::PathSample q;
 		q.x = cl[i].x;
 		q.z = cl[i].z;
 		q.y = ys[i];
 		q.hw = 0.5f * widths[i];
+		q.dd = deeper[i];
 		q.sh = std::max(0.f, p_path->get_shoulder_width());
 		r_def.s.push_back(q);
 	}
