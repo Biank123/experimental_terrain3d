@@ -1,4 +1,4 @@
-# Builds the GDExtension for Linux, Windows and macOS and packages a ready-to-use addon zip,
+# Builds the GDExtension for Linux and Windows and packages a ready-to-use addon zip,
 # so users copy addons/terrain3d_scatter into their project without building anything.
 #   push / pull request / manual run -> the zip is a workflow artifact (Actions tab -> run -> Artifacts)
 #   push a tag like v1.0.0           -> the zip is also attached to a draft GitHub Release; write the notes, then publish it
@@ -24,7 +24,6 @@ jobs:
         include:
           - { name: linux, os: ubuntu-22.04, platform: linux, arch: x86_64 } # older glibc = runs on more distros
           - { name: windows, os: windows-latest, platform: windows, arch: x86_64 }
-          - { name: macos, os: macos-latest, platform: macos, arch: universal } # Intel + Apple Silicon
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -58,7 +57,6 @@ jobs:
           path: |
             ${{ env.ADDON }}/bin/*.so
             ${{ env.ADDON }}/bin/*.dll
-            ${{ env.ADDON }}/bin/*.dylib
           if-no-files-found: error
 
   package:
@@ -84,7 +82,7 @@ jobs:
           cp README.md dist/addons/terrain3d_scatter/
           cp LICENSE dist/addons/terrain3d_scatter/
           ls -la dist/addons/terrain3d_scatter/bin
-          # all six libraries the .gdextension file points at must be there
+          # all four libraries the .gdextension file points at must be there
           for f in $(grep -o 'bin/[^"]*' "$ADDON/terrain3d_scatter.gdextension"); do
             test -f "dist/addons/terrain3d_scatter/$f" || { echo "missing $f"; exit 1; }
           done

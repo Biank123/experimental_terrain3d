@@ -25,7 +25,7 @@ node at run time.
 |---|---|
 | Godot | 4.7 or later (tested with 4.7.2) |
 | Terrain3D | 1.1.0 (tested) |
-| Platforms | Windows x86_64, Linux x86_64, macOS (Intel and Apple Silicon) |
+| Platforms | Windows x86_64, Linux x86_64 (no prebuilt macOS library) |
 | Renderer | Forward+ or Mobile for the river water shader; everything else works with any renderer |
 
 ## Installation
@@ -40,9 +40,6 @@ The editor plugin registers itself when the extension loads; there is nothing to
 
 > **Note:** the GitHub *Code > Download ZIP* archive contains source code only and will not load in Godot. Use a
 > release archive, or build from source (see [Building from source](#building-from-source)).
-
-On macOS, a downloaded library may be quarantined by Gatekeeper. If Godot cannot load the extension, run
-`xattr -dr com.apple.quarantine addons/terrain3d_scatter` in your project folder.
 
 ## Quick start
 
@@ -531,12 +528,12 @@ default); undo restores it. Nodes freed from a script are not cleaned up: call `
 ## Building from source
 
 Required only to modify the C++ code. You need Git, Python 3 with SCons (`pip install scons`) and a C++17 compiler
-(GCC or Clang on Linux, MSVC on Windows, Xcode on macOS).
+(GCC or Clang on Linux, MSVC on Windows).
 
 ```sh
 git clone --recursive <repository-url>
 cd terrain3d_scatter
-# platform = linux | windows | macos   (on macOS also pass arch=universal)
+# platform = linux | windows
 scons platform=linux target=template_debug   api_version=4.7
 scons platform=linux target=template_release api_version=4.7
 ```
@@ -556,7 +553,7 @@ Inspector tooltips and help pages are generated from `doc_classes/*.xml` at buil
 
 ### Releases
 
-`.github/workflows/build.yml` builds Windows, Linux and macOS (debug and release), runs the unit tests and packages
+`.github/workflows/build.yml` builds Windows and Linux (debug and release), runs the unit tests and packages
 `addons/terrain3d_scatter` on every push; the archive is available as a workflow artifact. Pushing a tag such as
 `v1.0.0` attaches it to a draft GitHub Release; add the release notes there and publish it.
 
