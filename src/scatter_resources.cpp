@@ -4,10 +4,12 @@
 #include <vector>
 
 #include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/scene_tree.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/callable_method_pointer.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include "terrain_area.h"
 #include "terrain_scatter.h"
 
 using namespace godot;
@@ -287,9 +289,38 @@ void ScatterCollisionEntry::_bind_methods() {
 	SC_BIND(ScatterCollisionEntry, mesh_ids, Variant::PACKED_INT32_ARRAY)
 }
 
+void ScatterLayer::_rename_in_areas(const String &p_old, const String &p_new) {
+	const ScatterProfile *prof = owner_profile_id ? Object::cast_to<ScatterProfile>(UtilityFunctions::instance_from_id(owner_profile_id)) : nullptr;
+	SceneTree *tree = Object::cast_to<SceneTree>(Engine::get_singleton()->get_main_loop());
+	if (!prof || !tree) return;
+	PackedStringArray users;
+	const TypedArray<Node> nodes = tree->get_nodes_in_group(sc_groups::nodes);
+	for (int i = 0; i < nodes.size(); i++) {
+		TerrainScatter *ts = Object::cast_to<TerrainScatter>((Object *)nodes[i]);
+		if (ts && ts->uses_profile(prof)) users.push_back(ts->get_name());
+	}
+	const TypedArray<Node> areas = tree->get_nodes_in_group(sc_groups::volumes);
+	for (int i = 0; i < areas.size(); i++) {
+		TerrainArea *a = Object::cast_to<TerrainArea>((Object *)areas[i]);
+		if (!a || a->get_affected_layers().is_empty()) continue;
+		TerrainScatter *own = a->get_scatter();
+		const PackedStringArray old = a->get_affected_layers();
+		PackedStringArray names;
+		for (int k = 0; k < old.size(); k++) {
+			String n = old[k];
+			if (n == p_old && own && own->uses_profile(prof)) n = p_new;
+			for (int u = 0; u < users.size(); u++)
+				if (n == users[u] + String("/") + p_old) n = users[u] + String("/") + p_new;
+			names.push_back(n);
+		}
+		if (names != old) a->set_affected_layers(names);
+	}
+}
+
 // Property layout (groups and order) as before B5c, which renamed the groups; the original names were kept on request.
 void ScatterLayer::_bind_methods() {
 	SC_BIND(ScatterLayer, enabled, Variant::BOOL)
+	ClassDB::bind_method(D_METHOD("_rename_in_areas", "old_name", "new_name"), &ScatterLayer::_rename_in_areas);
 	// B5b isolate: toggled from the profile's layer list only. Usage NONE: not in the layer inspector, never saved.
 	ClassDB::bind_method(D_METHOD("set_isolate", "value"), &ScatterLayer::set_isolate);
 	ClassDB::bind_method(D_METHOD("get_isolate"), &ScatterLayer::get_isolate);

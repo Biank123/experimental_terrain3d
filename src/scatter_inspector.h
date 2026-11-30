@@ -76,6 +76,28 @@ public:
 	ScatterAssetPicker();
 };
 
+// Check boxes for TerrainArea.affected_layers.
+class ScatterLayerPicker : public EditorProperty {
+	GDCLASS(ScatterLayerPicker, EditorProperty);
+
+private:
+	VBoxContainer *box = nullptr;
+	PackedStringArray shown; // the names the boxes stand for
+	std::vector<CheckBox *> boxes;
+	float poll_timer = 0.f;
+
+	void refresh();
+	void on_toggled(bool p_on, const String &p_name);
+
+protected:
+	static void _bind_methods() {}
+	void _notification(int p_what);
+
+public:
+	void _update_property() override;
+	ScatterLayerPicker();
+};
+
 // A warning label that keeps itself up to date (polls a few times a second while visible in the inspector), so it
 // follows slider drags without rebuilding the inspector.
 class ScatterInlineWarning : public Label {

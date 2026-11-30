@@ -54,7 +54,13 @@ private:
 		std::set<int> shared_ids; // mesh ids this node shares with at least one other node
 		std::map<int, std::vector<uint64_t>> partner_nodes; // shared mesh id -> the other nodes using it
 		// F1 / D5: protect-terrain areas of every node on this terrain, and whether any scene changes the terrain.
-		std::vector<std::shared_ptr<const sc::Mask>> protect;
+		std::vector<std::shared_ptr<const sc::Mask>> protect; // every protect area (paths and sculpt areas)
+		std::vector<std::shared_ptr<const sc::Mask>> protect_all; // only those for all layers (objects' terrain changes)
+		struct LayerMask { // hole and protect areas limited to some of this node's layers
+			std::shared_ptr<const sc::Mask> mask;
+			std::set<std::string> names;
+		};
+		std::vector<LayerMask> layer_holes, layer_protect;
 		bool any_influence = false;
 		bool any_paint = false; // D2
 		// D3: this node's paths, carved into `terrain` already; per cell what they change (written with the cell)
@@ -320,7 +326,8 @@ private:
 	void flush_heights(Object *p_terrain, bool p_live = false);
 	void finish_heights(Object *p_terrain, const std::set<std::pair<int, int>> &p_regions); // height range and collision
 	// D5: masks of the enabled protect-terrain volumes of every node on this terrain.
-	std::vector<std::shared_ptr<const sc::Mask>> collect_protect_masks(Object *p_terrain) const;
+	// r_all / r_some (optional): the same areas split by affect_all_layers, r_some with the names of this node's layers.
+	std::vector<std::shared_ptr<const sc::Mask>> collect_protect_masks(Object *p_terrain, std::vector<std::shared_ptr<const sc::Mask>> *r_all = nullptr, std::vector<Snapshot::LayerMask> *r_some = nullptr) const;
 	// D5: a protect area changed: every other node on the terrain redoes those cells.
 	void dirty_other_nodes(const std::set<std::pair<int, int>> &p_cells, const char *p_reason);
 	std::set<std::pair<int, int>> cells_of(const AABB &p_area) const;
@@ -461,6 +468,11 @@ public:
 	void clear_area(const AABB &p_area);
 	// D7: the TerrainScatter nodes on this node's terrain, in stack order (scene-tree order, top first).
 	std::vector<TerrainScatter *> get_stack() const;
+	// Whether an area or this node uses the profile.
+	bool uses_profile(const ScatterProfile *p_profile) const;
+	// Layers an area can be limited to, in placement order: this node's by name, and with p_other_nodes those of the
+	// other nodes on this terrain as "<node>/<layer>".
+	PackedStringArray get_layer_choices(bool p_other_nodes) const;
 	int get_stack_index() const; // 0-based, -1 if not in a stack (no terrain)
 	// Mesh ids this node writes: every id its layers use. D7: ids may be shared with other nodes (merged on write).
 	std::set<int> owned_mesh_ids() const;

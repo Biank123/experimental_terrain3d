@@ -134,6 +134,17 @@ PackedStringArray TerrainArea::_get_configuration_warnings() const {
 	if (c.is_null() || c->get_point_count() < min_points()) {
 		w.push_back(path_node ? "The path needs at least 2 points. It does nothing until it has them." : "The curve needs at least 3 points. Nothing is scattered by this volume until it has them.");
 	}
+	if (picks_layers()) {
+		if (affected_layers.is_empty()) {
+			w.push_back(is_protect() ? "No layers are picked in affected_layers, so no layer is held back here (paths still are). Pick layers or turn affect_all_layers on." : "No layers are picked in affected_layers, so this hole does nothing. Pick layers or turn affect_all_layers on.");
+		} else if (ts) {
+			const PackedStringArray known = ts->get_layer_choices(true);
+			PackedStringArray missing;
+			for (int i = 0; i < affected_layers.size(); i++)
+				if (!known.has(affected_layers[i])) missing.push_back(affected_layers[i]);
+			if (!missing.is_empty()) w.push_back(String("affected_layers has layers that do not exist any more: ") + String(", ").join(missing) + ".");
+		}
+	}
 	if (is_sculpt()) {
 		if (ts && !ts->get_terrain_changes()) w.push_back(String("'") + String(ts->get_name()) + "' has terrain_changes off, so this sculpt area has no effect.");
 		PackedStringArray missing;
@@ -351,6 +362,19 @@ void TerrainArea::set_mode(int v) {
 	notify_changed();
 }
 
+void TerrainArea::set_affect_all_layers(bool v) {
+	if (v == affect_all_layers) return;
+	affect_all_layers = v;
+	notify_property_list_changed();
+	notify_changed();
+	refresh_warnings();
+}
+
+PackedStringArray TerrainArea::get_layer_choices() const {
+	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
+	return ts ? ts->get_layer_choices(is_protect()) : PackedStringArray(); // a hole only cuts its own node's layers
+}
+
 // D5: only the settings of the chosen mode are shown (hidden ones stay saved).
 void TerrainArea::_validate_property(PropertyInfo &p_property) const {
 	const StringName n = p_property.name;
@@ -358,6 +382,8 @@ void TerrainArea::_validate_property(PropertyInfo &p_property) const {
 	if (n == StringName("edge_falloff") || n == StringName("profile")) hide = mode != 0;
 	else if (n == StringName("feather")) hide = mode != 2 && mode != 3;
 	else if (n == StringName("also_block_scatter")) hide = mode != 2;
+	else if (n == StringName("affect_all_layers")) hide = mode != 1 && mode != 2;
+	else if (n == StringName("affected_layers")) hide = !picks_layers();
 	else if (n == StringName("amount") || n == StringName("apply_order") || n == StringName("clip_to_outline") || n == StringName("respect_protect") || n == StringName("add_regions") || n == StringName("fill_tool")) hide = mode != 3 || path_node;
 	else if (n == StringName("fill_strength") || n == StringName("fill_brush")) hide = mode != 3 || fill_tool == 0;
 	else if (n == StringName("fill_height")) hide = mode != 3 || (fill_tool != 1 && fill_tool != 2);
@@ -601,6 +627,13 @@ void TerrainArea::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "negative", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_negative", "get_negative"); // pre-D5 scenes
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "feather", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"), "set_feather", "get_feather");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "also_block_scatter"), "set_also_block_scatter", "get_also_block_scatter");
+	ClassDB::bind_method(D_METHOD("set_affect_all_layers", "enabled"), &TerrainArea::set_affect_all_layers);
+	ClassDB::bind_method(D_METHOD("get_affect_all_layers"), &TerrainArea::get_affect_all_layers);
+	ClassDB::bind_method(D_METHOD("set_affected_layers", "names"), &TerrainArea::set_affected_layers);
+	ClassDB::bind_method(D_METHOD("get_affected_layers"), &TerrainArea::get_affected_layers);
+	ClassDB::bind_method(D_METHOD("get_layer_choices"), &TerrainArea::get_layer_choices);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "affect_all_layers"), "set_affect_all_layers", "get_affect_all_layers");
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_STRING_ARRAY, "affected_layers"), "set_affected_layers", "get_affected_layers");
 	ClassDB::bind_method(D_METHOD("set_amount", "value"), &TerrainArea::set_amount);
 	ClassDB::bind_method(D_METHOD("get_amount"), &TerrainArea::get_amount);
 	ClassDB::bind_method(D_METHOD("set_apply_order", "value"), &TerrainArea::set_apply_order);

@@ -197,6 +197,7 @@ class ScatterLayer : public Resource {
 public:
 	// B5a: weak link (instance id) to the profile that lists this layer. 0 = unknown.
 	int64_t owner_profile_id = 0;
+	void _rename_in_areas(const String &p_old, const String &p_new); // TerrainArea.affected_layers follow a rename
 	// Tells every avoid rule of the owning profile to rebuild its dropdown (a layer was renamed or re-prioritised).
 	void refresh_sibling_rules();
 	// Points every rule in `avoid` and `attract` back at this layer (called by set_avoid / set_attract and by ScatterProfile::relink).

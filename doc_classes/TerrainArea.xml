@@ -96,6 +96,12 @@
 				The number of brush stamps in all strokes.
 			</description>
 		</method>
+		<method name="get_layer_choices" qualifiers="const">
+			<return type="PackedStringArray" />
+			<description>
+				The layer names [member affected_layers] can hold.
+			</description>
+		</method>
 		<method name="outline_from_strokes" qualifiers="const">
 			<return type="Array" />
 			<description>
@@ -126,6 +132,12 @@
 		</member>
 		<member name="also_block_scatter" type="bool" setter="set_also_block_scatter" getter="get_also_block_scatter" default="false">
 			Protect terrain only. Also acts as a Hole: nothing is scattered inside.
+		</member>
+		<member name="affect_all_layers" type="bool" setter="set_affect_all_layers" getter="get_affect_all_layers" default="true">
+			Hole and Protect terrain. On: the area affects every layer. Off: only the layers ticked in [member affected_layers].
+		</member>
+		<member name="affected_layers" type="PackedStringArray" setter="set_affected_layers" getter="get_affected_layers" default="PackedStringArray()">
+			The layers this area affects when [member affect_all_layers] is off, by name. A Hole removes only these layers. Protect terrain holds back only the mounds, dips and ground paint of these layers, and with [member also_block_scatter] removes only these layers; paths (and sculpt areas with [member respect_protect]) are always held back. A Protect terrain area can also list layers of other TerrainScatter nodes on the terrain, as [code]&lt;node&gt;/&lt;layer&gt;[/code]. Renaming a layer in the layer list updates this; renaming a TerrainScatter does not.
 		</member>
 		<member name="negative" type="bool" setter="set_negative" getter="get_negative" default="false">
 			Deprecated, use [member mode]. [code]true[/code] = Hole. Scenes saved before [member mode] existed load with it, then save [member mode] instead.

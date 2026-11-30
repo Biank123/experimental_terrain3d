@@ -1704,6 +1704,7 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera, bool p_h
 			else if (v->is_sculpt()) label = "sculpt";
 			else if (v->is_hole()) label = "hole";
 			else label = String("~") + with_commas((int64_t)std::llround(v->estimate_instance_count())) + " instances";
+			if (v->get_enabled() && v->picks_layers()) label += String::utf8("  ·  ") + String::num_int64(v->get_affected_layers().size()) + (v->get_affected_layers().size() == 1 ? " layer" : " layers");
 			label += String::utf8("  ·  ") + String::num_int64(c->get_point_count()) + " points";
 			text(s + Vector2(-200.f, 30.f), label, HORIZONTAL_ALIGNMENT_CENTER, 400.f, Color(1, 1, 1));
 		}

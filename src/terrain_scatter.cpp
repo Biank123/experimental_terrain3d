@@ -534,6 +534,41 @@ static void profiles_of(const TerrainScatter *p_ts, std::vector<Ref<ScatterProfi
 	}
 }
 
+bool TerrainScatter::uses_profile(const ScatterProfile *p_profile) const {
+	if (profile.ptr() == p_profile) return true;
+	for (TerrainArea *v : find_volumes())
+		if (v->get_profile().ptr() == p_profile) return true;
+	return false;
+}
+
+PackedStringArray TerrainScatter::get_layer_choices(bool p_other_nodes) const {
+	PackedStringArray out;
+	auto add_node = [&](const TerrainScatter *p_ts, const String &p_prefix) {
+		std::vector<Ref<ScatterProfile>> profs;
+		if (p_ts->profile.is_valid()) profs.push_back(p_ts->profile);
+		for (TerrainArea *v : p_ts->find_volumes())
+			if (v->is_scatter() && v->get_profile().is_valid()) profs.push_back(v->get_profile());
+		for (const Ref<ScatterProfile> &p : profs) {
+			std::vector<Ref<ScatterLayer>> ls;
+			const Array a = p->get_layers();
+			for (int i = 0; i < a.size(); i++) {
+				Ref<ScatterLayer> l = a[i];
+				if (l.is_valid() && !l->get_layer_name().is_empty()) ls.push_back(l);
+			}
+			std::stable_sort(ls.begin(), ls.end(), [](const Ref<ScatterLayer> &x, const Ref<ScatterLayer> &y) { return x->get_priority() > y->get_priority(); });
+			for (const Ref<ScatterLayer> &l : ls) {
+				const String n = p_prefix + l->get_layer_name();
+				if (!out.has(n)) out.push_back(n);
+			}
+		}
+	};
+	add_node(this, String());
+	if (p_other_nodes) {
+		for (TerrainScatter *ts : nodes_on_terrain(get_terrain(), this)) add_node(ts, String(ts->get_name()) + "/");
+	}
+	return out;
+}
+
 PackedStringArray TerrainScatter::get_upstream_layer_names() const {
 	PackedStringArray out;
 	for (TerrainScatter *ts : get_stack()) {
@@ -1240,10 +1275,22 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 				maxavoid = std::max(maxavoid, T.max_radius() + a.max_distance * (a.scale_with_target ? T.scale_max : 1.f));
 			}
 		}
+		for (const Snapshot::LayerMask &m : snap.layer_holes)
+			if (m.names.count(p.name)) p.holes.push_back(m.mask);
+		for (const Snapshot::LayerMask &m : snap.layer_protect)
+			if (m.names.count(p.name)) p.protect.push_back(m.mask);
 		snap.dirty_margin = std::max(snap.dirty_margin, 2.f * (p.max_radius() + maxavoid + p.min_spacing) + snap.vertex_spacing);
 		vs.scene.layers.push_back(std::move(p));
 	}
 	return !kept.empty();
+}
+
+// The picked layer names that start with p_prefix, without it (empty prefix: all of them).
+static std::set<std::string> names_set(const PackedStringArray &p_names, const String &p_prefix) {
+	std::set<std::string> out;
+	for (int i = 0; i < p_names.size(); i++)
+		if (p_prefix.is_empty() || p_names[i].begins_with(p_prefix)) out.insert(std::string(p_names[i].substr(p_prefix.length()).utf8().get_data()));
+	return out;
 }
 
 std::shared_ptr<const sc::Mask> mask_from_volume(const TerrainArea *v, float p_falloff) {
@@ -1490,9 +1537,12 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 	}
 	std::vector<std::shared_ptr<const sc::Mask>> holes;
 	for (TerrainArea *v : neg) {
-		if (auto m = mask_from_volume(v, 0.f)) holes.push_back(m);
+		auto m = mask_from_volume(v, 0.f);
+		if (!m) continue;
+		if (v->get_affect_all_layers()) holes.push_back(m);
+		else snap->layer_holes.push_back({ m, names_set(v->get_affected_layers(), String()) });
 	}
-	if (terrain_changes_active()) snap->protect = collect_protect_masks(terrain); // D5: from every node on the terrain
+	if (terrain_changes_active()) snap->protect = collect_protect_masks(terrain, &snap->protect_all, &snap->layer_protect); // D5: from every node on the terrain
 
 	auto add_scene = [&](const Ref<ScatterProfile> &prof, std::shared_ptr<const sc::Mask> region) {
 		if (prof.is_null()) {
@@ -1503,7 +1553,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		vs->scene.terrain = &snap->terrain;
 		vs->scene.region = region;
 		vs->scene.holes = holes;
-		vs->scene.protect = snap->protect;
+		vs->scene.protect = snap->protect_all;
 		if (build_layers(*snap, assets, prof, *vs)) {
 			snap->any_influence = snap->any_influence || vs->scene.has_influence();
 			snap->any_paint = snap->any_paint || vs->scene.has_paint();
@@ -1615,7 +1665,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		build_sculpt(*snap, sculpts, true, writable, writable_control, data);
 	}
 	snap->ground_scene.terrain = &snap->terrain;
-	snap->ground_scene.protect = snap->protect;
+	snap->ground_scene.protect = snap->protect_all;
 	return snap;
 }
 
@@ -3249,7 +3299,7 @@ void TerrainScatter::_set_paint_data(const PackedByteArray &p_data) {
 	}
 }
 
-std::vector<std::shared_ptr<const sc::Mask>> TerrainScatter::collect_protect_masks(Object *p_terrain) const {
+std::vector<std::shared_ptr<const sc::Mask>> TerrainScatter::collect_protect_masks(Object *p_terrain, std::vector<std::shared_ptr<const sc::Mask>> *r_all, std::vector<Snapshot::LayerMask> *r_some) const {
 	std::vector<std::shared_ptr<const sc::Mask>> out;
 	std::vector<TerrainScatter *> nodes = nodes_on_terrain(p_terrain, nullptr);
 	if (std::find(nodes.begin(), nodes.end(), this) == nodes.end()) nodes.push_back(const_cast<TerrainScatter *>(this));
@@ -3257,7 +3307,14 @@ std::vector<std::shared_ptr<const sc::Mask>> TerrainScatter::collect_protect_mas
 	for (TerrainScatter *ts : nodes) {
 		for (TerrainArea *v : ts->find_volumes()) {
 			if (!v->get_enabled() || !v->is_protect() || !seen.insert(v->get_instance_id()).second) continue;
-			if (auto m = mask_from_volume(v, v->get_feather())) out.push_back(m);
+			auto m = mask_from_volume(v, v->get_feather());
+			if (!m) continue;
+			out.push_back(m);
+			if (v->get_affect_all_layers()) {
+				if (r_all) r_all->push_back(m);
+			} else if (r_some) {
+				r_some->push_back({ m, names_set(v->get_affected_layers(), ts == this ? String() : String(get_name()) + "/") });
+			}
 		}
 	}
 	return out;
@@ -3398,6 +3455,7 @@ void TerrainScatter::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "scatter_uid", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_scatter_uid", "get_scatter_uid");
 	ClassDB::bind_method(D_METHOD("get_stack_index"), &TerrainScatter::get_stack_index);
 	ClassDB::bind_method(D_METHOD("get_upstream_layer_names"), &TerrainScatter::get_upstream_layer_names);
+	ClassDB::bind_method(D_METHOD("get_layer_choices", "other_nodes"), &TerrainScatter::get_layer_choices);
 	ClassDB::bind_method(D_METHOD("_apply_undo_snapshot", "id", "use_after"), &TerrainScatter::_apply_undo_snapshot);
 	ClassDB::bind_method(D_METHOD("_set_delta_data", "data"), &TerrainScatter::_set_delta_data);
 	ClassDB::bind_method(D_METHOD("_set_paint_data", "data"), &TerrainScatter::_set_paint_data);

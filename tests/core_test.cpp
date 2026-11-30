@@ -862,6 +862,35 @@ int main() {
 		CHECK(in_max < 1e-6f && out_diff < 1e-6f, "D5: protect masks terrain changes inside (feathered edge), nothing changes outside");
 		CHECK(prot_grass, "D5: inside a protect area later layers stand on the untouched terrain");
 		CHECK(gp.generate(3, 3).per_layer[1].size() == g.generate(3, 3).per_layer[1].size(), "D5: protect does not block scattering");
+		// areas limited to some layers
+		auto mask = build_mask({ { 0.f, 0.f }, { 96.f, 0.f }, { 96.f, 200.f }, { 0.f, 200.f } }, 4.f);
+		Scene sl = sm, sg = sm, sh = sm;
+		sl.layers[0].protect.push_back(mask); // the layer with the mounds
+		sg.layers[1].protect.push_back(mask); // the grass: has no terrain changes
+		sh.layers[1].holes.push_back(build_mask({ { 0.f, 0.f }, { 96.f, 0.f }, { 96.f, 200.f }, { 0.f, 200.f } }, 0.f)); // a hole for the grass only
+		CellGenerator gl(sl), gg(sg), gh(sh);
+		float own_diff = 0.f, other_diff = 0.f;
+		bool cut = true, rocks_same = true, grass_outside = true;
+		for (int cz = 1; cz < 5; cz++) for (int cx = 1; cx < 5; cx++) {
+			std::vector<float> all, one, other, none;
+			delta_of(gp, sp, cx, cz, all);
+			delta_of(gl, sl, cx, cz, one);
+			delta_of(gg, sg, cx, cz, other);
+			delta_of(g, sm, cx, cz, none);
+			for (int k = 0; k < 1024; k++) {
+				own_diff = std::max(own_diff, std::fabs(all[k] - one[k]));
+				other_diff = std::max(other_diff, std::fabs(other[k] - none[k]));
+			}
+			CellResult r = gh.generate(cx, cz), r0 = g.generate(cx, cz);
+			rocks_same = rocks_same && r.per_layer[0].size() == r0.per_layer[0].size();
+			size_t out = 0, out0 = 0;
+			for (auto &gi : r.per_layer[1]) { if (gi.gx < 94.f) cut = false; if (gi.gx > 100.f) out++; }
+			for (auto &gi : r0.per_layer[1]) if (gi.gx > 100.f) out0++;
+			grass_outside = grass_outside && out == out0;
+		}
+		CHECK(own_diff < 1e-4f, "protect limited to a layer holds its mounds back like a full protect area");
+		CHECK(other_diff == 0.f, "protect limited to another layer changes nothing");
+		CHECK(cut && rocks_same && grass_outside, "a hole limited to a layer removes only that layer, only inside");
 	}
 
 	// F1: object-shaped mounds and randomness

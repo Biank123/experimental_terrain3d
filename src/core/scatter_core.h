@@ -355,6 +355,13 @@ struct LayerParams {
 	bool has_own_masks = false;
 	std::shared_ptr<const Mask> own_region; // null = everywhere (that node scatters the whole terrain)
 	std::vector<std::shared_ptr<const Mask>> own_holes;
+	// Hole and protect areas limited to some layers: the ones that apply to this layer, on top of the scene's.
+	std::vector<std::shared_ptr<const Mask>> holes, protect;
+	float protect_keep(float x, float z) const {
+		float p = 0.f;
+		for (const auto &m : protect) p = std::max(p, m->sample(x, z));
+		return 1.f - p;
+	}
 
 	TerrainInfluence influence; // F1
 	GroundPaint paint; // D2
@@ -460,7 +467,8 @@ struct InflAcc {
 	}
 };
 
-inline void influence_add(const LayerParams &L, const Instance &o, float x, float z, InflAcc &r) {
+// p_keep: 0..1, what the layer's own protect areas leave of it
+inline void influence_add(const LayerParams &L, const Instance &o, float x, float z, InflAcc &r, float p_keep = 1.f) {
 	const TerrainInfluence &t = L.influence;
 	float d, s;
 	if (!shape_distance(L, o, t.shape, x, z, t.noise_amount, t.noise_scale, t.seed, L.influence_reach(), d, s)) return;
@@ -478,14 +486,14 @@ inline void influence_add(const LayerParams &L, const Instance &o, float x, floa
 	}
 	if (v <= 0.f) return;
 	if (t.type == 2) { // flatten: the strongest one wins
-		const float w = v * std::min(1.f, std::max(0.f, t.height)) * kh;
+		const float w = v * std::min(1.f, std::max(0.f, t.height)) * kh * p_keep;
 		if (w > r.fw) {
 			r.fw = w;
 			r.ft = o.gy;
 		}
 		return;
 	}
-	float h = t.height * s * kh;
+	float h = t.height * s * kh * p_keep;
 	if (t.bumpiness > 0.f) {
 		const float ns = std::max(0.05f, t.noise_scale);
 		h *= std::max(0.f, 1.f + t.bumpiness * (2.f * value_noise(t.seed ^ 0xB0B5ull, x / ns + 17.3f, z / ns - 9.1f) - 1.f));
@@ -540,12 +548,12 @@ struct PaintAcc {
 	}
 };
 
-inline void paint_add(const LayerParams &L, const Instance &o, float x, float z, PaintAcc &r) {
+inline void paint_add(const LayerParams &L, const Instance &o, float x, float z, PaintAcc &r, float p_keep = 1.f) {
 	const GroundPaint &p = L.paint;
 	float d, s;
 	if (!shape_distance(L, o, p.shape, x, z, p.noise_amount, p.noise_scale, p.seed, L.paint_reach(), d, s)) return;
 	if (p.clear_under && d < 0.f) {
-		const float cw = std::min(1.f, -d / std::max(1e-3f, 0.25f * s)); // full inside, soft over the last 25 cm
+		const float cw = std::min(1.f, -d / std::max(1e-3f, 0.25f * s)) * p_keep; // full inside, soft over the last 25 cm
 		if (cw > r.clear_w) {
 			r.clear_w = cw;
 			r.cleared_by = &L;
@@ -554,7 +562,7 @@ inline void paint_add(const LayerParams &L, const Instance &o, float x, float z,
 	const float R = p.offset * s, F = std::max(0.f, p.falloff) * s;
 	if (d >= R + F) return;
 	const float v = F > 0.f ? 1.f - smoothstep(R, R + F, d) : (d < R ? 1.f : 0.f);
-	const float w = v * std::min(1.f, std::max(0.f, p.strength));
+	const float w = v * std::min(1.f, std::max(0.f, p.strength)) * p_keep;
 	if (w > r.w) {
 		r.w = w;
 		r.src = &L;
@@ -694,8 +702,10 @@ public:
 				const float x = (cx * n + i) * vs, z = (cz * n + j) * vs;
 				const int k = j * n + i;
 				for (const Infl &f : infl) {
-					if (f.L->influence.enabled) influence_add(*f.L, *f.o, x, z, r_g.height[k]);
-					if (f.L->paint.enabled) paint_add(*f.L, *f.o, x, z, r_g.paint[k]);
+					const float keep = f.L->protect_keep(x, z);
+					if (keep <= 0.f) continue;
+					if (f.L->influence.enabled) influence_add(*f.L, *f.o, x, z, r_g.height[k], keep);
+					if (f.L->paint.enabled) paint_add(*f.L, *f.o, x, z, r_g.paint[k], keep);
 				}
 			}
 	}
@@ -752,7 +762,7 @@ private:
 	float influence_height(const std::vector<Infl> &p_infl, float x, float z, float p_base) const {
 		InflAcc a;
 		for (const Infl &f : p_infl)
-			if (f.L->influence.enabled) influence_add(*f.L, *f.o, x, z, a);
+			if (f.L->influence.enabled) influence_add(*f.L, *f.o, x, z, a, f.L->protect_keep(x, z));
 		if (!a.any()) return 0.f;
 		const float h = a.result(p_base);
 		return scene.protect.empty() ? h : h * (1.f - scene.protect_factor(x, z));
@@ -802,6 +812,10 @@ private:
 			f *= 1.f - hm->sample(x, z);
 			if (f <= 0.f) return false;
 		}
+		for (const auto &hm : L.holes) {
+			f *= 1.f - hm->sample(x, z);
+			if (f <= 0.f) return false;
+		}
 		if (f < 1.f && u01(h, 11) >= f) return false; // soft edge: thin out density
 		float path_scale = 1.f;
 		if (scene.paths && L.path_rule != 1 && !path_ok(L, x, z, h, path_scale)) return false; // D3
@@ -823,7 +837,7 @@ private:
 			if (L.see_paint) { // D2: the texture filters see the paint of earlier layers
 				PaintAcc pa;
 				for (const Infl &f : *p_infl)
-					if (f.L->paint.enabled) paint_add(*f.L, *f.o, x, z, pa);
+					if (f.L->paint.enabled) paint_add(*f.L, *f.o, x, z, pa, f.L->protect_keep(x, z));
 				int tex;
 				float bl;
 				pa.result(x, z, tex, bl);
@@ -1162,7 +1176,7 @@ private:
 		in.gy = c.ts.y;
 		// D6 sit on mound: the instance stands on its own mound (or in its own dip) instead of being bedded in
 		if (L.influence.enabled && L.influence.sit == 1 && (L.influence.type == 0 || L.influence.type == 1)) {
-			const float h = influence_value(L, in, in.gx, in.gz);
+			const float h = influence_value(L, in, in.gx, in.gz) * L.protect_keep(in.gx, in.gz);
 			in.oy += scene.protect.empty() ? h : h * (1.f - scene.protect_factor(in.gx, in.gz));
 		}
 		return in;

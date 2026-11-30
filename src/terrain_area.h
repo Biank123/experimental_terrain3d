@@ -56,6 +56,9 @@ private:
 	int mode = 0; // D5: 0 Scatter, 1 Hole, 2 Protect terrain, 3 Sculpt (E1)
 	float feather = 4.f; // D5: protect fades out over this many metres inside the edge
 	bool also_block_scatter = false; // D5: a protect area that is also a hole
+	// hole and protect: for every layer, or only for the ones in affected_layers (names, "<node>/<layer>" for other nodes)
+	bool affect_all_layers = true;
+	PackedStringArray affected_layers;
 	float edge_falloff = 3.f;
 	Ref<ScatterProfile> profile; // null = use the parent TerrainScatter's profile
 	NodePath scatter_node; // D7: the TerrainScatter this volume belongs to (empty = nearest TerrainScatter ancestor)
@@ -116,6 +119,12 @@ public:
 	float get_feather() const { return feather; }
 	void set_also_block_scatter(bool v) { also_block_scatter = v; update_gizmos(); notify_changed(); }
 	bool get_also_block_scatter() const { return also_block_scatter; }
+	void set_affect_all_layers(bool v);
+	bool get_affect_all_layers() const { return affect_all_layers; }
+	void set_affected_layers(const PackedStringArray &v) { affected_layers = v; notify_changed(); refresh_warnings(); }
+	PackedStringArray get_affected_layers() const { return affected_layers; }
+	bool picks_layers() const { return (mode == 1 || mode == 2) && !path_node && !affect_all_layers; }
+	PackedStringArray get_layer_choices() const; // what affected_layers can hold
 	// E1
 	std::shared_ptr<SculptCache> sculpt_cache;
 	sc::SculptRect sculpt_reserve; // vertices the field must also cover (a stroke being painted)

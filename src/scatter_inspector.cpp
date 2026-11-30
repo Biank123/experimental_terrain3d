@@ -499,6 +499,11 @@ bool ScatterInspectorPlugin::_parse_property(Object *p_object, Variant::Type p_t
 		add_property_editor(p_name, picker);
 		return true;
 	}
+	if (Object::cast_to<TerrainArea>(p_object)) {
+		if (p_name != "affected_layers") return false;
+		add_property_editor(p_name, memnew(ScatterLayerPicker));
+		return true;
+	}
 	if (Object::cast_to<ScatterGroundPaint>(p_object)) { // D2: pick the paint textures from thumbnails
 		if (p_type != Variant::PACKED_INT32_ARRAY || p_name != "textures") return false;
 		ScatterAssetPicker *picker = memnew(ScatterAssetPicker);
@@ -535,6 +540,79 @@ bool ScatterInspectorPlugin::_parse_property(Object *p_object, Variant::Type p_t
 		return true;
 	}
 	return false;
+}
+
+// ------------------------------------------------------------------ layer picker
+ScatterLayerPicker::ScatterLayerPicker() {
+	box = memnew(VBoxContainer);
+	add_child(box);
+	set_bottom_editor(box);
+}
+
+void ScatterLayerPicker::refresh() {
+	TerrainArea *a = Object::cast_to<TerrainArea>(get_edited_object());
+	if (!a) return;
+	const PackedStringArray value = a->get_affected_layers();
+	const PackedStringArray choices = a->get_layer_choices();
+	PackedStringArray names = choices;
+	for (int i = 0; i < value.size(); i++)
+		if (!names.has(value[i])) names.push_back(value[i]); // renamed or removed: shown so it can be unticked
+	if (names != shown || (names.is_empty() && box->get_child_count() == 0)) {
+		for (int i = box->get_child_count() - 1; i >= 0; i--) {
+			Node *c = box->get_child(i);
+			box->remove_child(c);
+			c->queue_free();
+		}
+		boxes.clear();
+		shown = names;
+		for (int i = 0; i < names.size(); i++) {
+			CheckBox *c = memnew(CheckBox);
+			c->connect("toggled", callable_mp(this, &ScatterLayerPicker::on_toggled).bind(names[i]));
+			box->add_child(c);
+			boxes.push_back(c);
+		}
+		if (names.is_empty()) {
+			Label *l = memnew(Label);
+			l->set_text("No layers found. Add layers to the TerrainScatter's profile.");
+			l->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+			l->set_custom_minimum_size(Vector2(50, 0));
+			box->add_child(l);
+		}
+	}
+	for (int i = 0; i < (int)boxes.size(); i++) {
+		const bool known = choices.has(shown[i]);
+		// a protect area's pick of another node's layer stays valid while the area is a hole
+		boxes[i]->set_text(known ? shown[i] : shown[i] + String(" (not used here)"));
+		boxes[i]->set_tooltip_text(known ? String("Tick: this area affects the layer '") + shown[i] + "'." : String("No layer with this name can be affected by this area. Untick to remove it from the list."));
+		boxes[i]->set_pressed_no_signal(value.has(shown[i]));
+		boxes[i]->set_disabled(is_read_only());
+	}
+}
+
+void ScatterLayerPicker::on_toggled(bool p_on, const String &p_name) {
+	Object *o = get_edited_object();
+	if (!o) return;
+	const PackedStringArray old = o->get(get_edited_property());
+	PackedStringArray value; // a new array: the undo step keeps the old one
+	for (int i = 0; i < old.size(); i++)
+		if (old[i] != p_name) value.push_back(old[i]);
+	if (p_on) value.push_back(p_name);
+	emit_changed(get_edited_property(), value);
+}
+
+void ScatterLayerPicker::_update_property() { poll_timer = 0.f; } // refreshed in _process, never inside a box's signal
+
+void ScatterLayerPicker::_notification(int p_what) {
+	if (p_what == NOTIFICATION_READY) {
+		set_process(true);
+		refresh();
+	}
+	if (p_what == NOTIFICATION_PROCESS) { // picks up layers added, renamed or removed meanwhile
+		poll_timer -= (float)get_process_delta_time();
+		if (poll_timer > 0.f) return;
+		poll_timer = 0.5f;
+		refresh();
+	}
 }
 
 // ------------------------------------------------------------------ B5c layer list
@@ -885,6 +963,9 @@ void ScatterLayerList::on_name_submitted(const String &p_text, int p_index) {
 	ur->create_action("Rename scatter layer", UndoRedo::MERGE_DISABLE, l.ptr());
 	ur->add_do_method(l.ptr(), "set_layer_name", name);
 	ur->add_undo_method(l.ptr(), "set_layer_name", old_name);
+	// so do hole and protect areas limited to this layer (a method of the layer: areas belong to another undo history)
+	ur->add_do_method(l.ptr(), "_rename_in_areas", old_name, name);
+	ur->add_undo_method(l.ptr(), "_rename_in_areas", name, old_name);
 	// avoid and attract rules that pointed at the old name follow the rename
 	for (const Ref<ScatterLayer> &o : layers) {
 		for (const Ref<ScatterRule> &r : o->get_rules()) {

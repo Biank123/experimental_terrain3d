@@ -2098,7 +2098,7 @@ PackedStringArray ScatterPath::_get_configuration_warnings() const {
 void ScatterPath::_validate_property(PropertyInfo &p_property) const {
 	const StringName n = p_property.name;
 	if (n == StringName("mode") || n == StringName("edge_falloff") || n == StringName("profile") || n == StringName("feather") ||
-			n == StringName("also_block_scatter") || n == StringName("shape_radius") || n == StringName("reset_shape_now")) {
+			n == StringName("also_block_scatter") || n == StringName("affect_all_layers") || n == StringName("affected_layers") || n == StringName("shape_radius") || n == StringName("reset_shape_now")) {
 		p_property.usage = PROPERTY_USAGE_NONE;
 		return;
 	}

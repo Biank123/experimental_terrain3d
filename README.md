@@ -95,6 +95,9 @@ above it in the scene tree; set `scatter_node` to assign it to another node, or 
 - **`mode` Protect terrain:** no `TerrainScatter` changes the ground inside it (terrain changes, paths); `feather` fades
   the protection in over a few metres. It still scatters inside unless `also_block_scatter` is on.
 
+- **Only some layers:** a Hole or Protect terrain area affects every layer by default. Turn `affect_all_layers` off and
+  tick the layers it should affect: a Hole then removes only those, and Protect terrain holds back only their mounds and
+  ground paint (with `also_block_scatter`, it also removes only those). Paths are always kept out of Protect terrain.
 - **`mode` Sculpt:** shapes and paints the terrain, see [Sculpting](#sculpting).
 
 Only cells under a volume are processed, so cost follows the volume's area, not the terrain's. Moving or reshaping a
