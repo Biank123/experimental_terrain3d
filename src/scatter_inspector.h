@@ -12,6 +12,7 @@
 #include <godot_cpp/classes/label.hpp>
 #include <godot_cpp/classes/line_edit.hpp>
 #include <godot_cpp/classes/menu_button.hpp>
+#include <godot_cpp/classes/style_box_flat.hpp>
 #include <godot_cpp/classes/v_box_container.hpp>
 #include <godot_cpp/variant/packed_int32_array.hpp>
 #include <godot_cpp/variant/string.hpp>
@@ -39,6 +40,7 @@ std::vector<ScatterWarning> scatter_rule_warnings(const ScatterRule *p_rule);
 // The Terrain3DAssets of the terrain the editor is working on: the selected TerrainScatter's terrain, otherwise the
 // first Terrain3D in the edited scene. Null if there is none.
 Object *scatter_find_terrain_assets();
+Ref<StyleBoxFlat> scatter_selected_style(); // a picked thumbnail
 
 class ScatterAssetPicker : public EditorProperty {
 	GDCLASS(ScatterAssetPicker, EditorProperty);

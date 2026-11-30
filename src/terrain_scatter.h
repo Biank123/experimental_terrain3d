@@ -75,6 +75,7 @@ private:
 		struct SculptCell {
 			std::vector<float> delta;
 			std::vector<uint32_t> mask, bits; // control map fields (empty = none)
+			std::vector<uint8_t> over_path; // areas after paths: their texture replaces the path's (empty = nowhere)
 			std::vector<uint8_t> color_on; // colour map (empty = none)
 			std::vector<uint32_t> color;
 		};
@@ -325,6 +326,12 @@ private:
 	// tells the later nodes of the stack which cells changed under them.
 	void flush_heights(Object *p_terrain, bool p_live = false);
 	void finish_heights(Object *p_terrain, const std::set<std::pair<int, int>> &p_regions); // height range and collision
+	struct AutoShade { // the terrain material's autoshader
+		bool on = true;
+		float slope = 1.f, reduction = 0.1f;
+		int base = 0, over = 1;
+	};
+	static AutoShade get_autoshade(Object *p_terrain);
 	// D5: masks of the enabled protect-terrain volumes of every node on this terrain.
 	// r_all / r_some (optional): the same areas split by affect_all_layers, r_some with the names of this node's layers.
 	std::vector<std::shared_ptr<const sc::Mask>> collect_protect_masks(Object *p_terrain, std::vector<std::shared_ptr<const sc::Mask>> *r_all = nullptr, std::vector<Snapshot::LayerMask> *r_some = nullptr) const;
@@ -470,6 +477,8 @@ public:
 	std::vector<TerrainScatter *> get_stack() const;
 	// Editor: the ground at the centre of the 3D view, or below the camera when it looks past the terrain.
 	bool get_camera_ground(Vector3 &r_pos) const;
+	// Whether one of this node's paths paints its flat part at p_pos.
+	bool is_on_path(const Vector3 &p_pos) const;
 	// Whether an area or this node uses the profile.
 	bool uses_profile(const ScatterProfile *p_profile) const;
 	// Layers an area can be limited to, in placement order: this node's by name, and with p_other_nodes those of the

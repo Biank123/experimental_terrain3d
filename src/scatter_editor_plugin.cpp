@@ -831,7 +831,8 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 		step_mode->set_disabled(sm < 0);
 		if (sm >= 0 && step_mode->get_selected_id() != sm) step_mode->select(step_mode->get_item_index(sm));
 		for (int k = 0; k < 3; k++) { // a Fall point: its height and pool
-			step_value_box[k]->set_visible(sm == ScatterPath::STEP_MODE_FALL);
+			step_value_label[k]->set_visible(sm == ScatterPath::STEP_MODE_FALL); // the box follows them (refresh_outline_sections)
+			step_value[k]->set_visible(sm == ScatterPath::STEP_MODE_FALL);
 			if (sm != ScatterPath::STEP_MODE_FALL || step_value[k]->get_line_edit()->has_focus()) continue;
 			step_value[k]->set_value_no_signal(std::round(outline->get_selected_step_value(k) * 100.0) / 100.0);
 		}

@@ -314,7 +314,7 @@ void ScatterAssetPicker::apply(const PackedInt32Array &p_value) {
 }
 
 // Selected look: a thick border and a tint in the editor's accent colour; unselected buttons are dimmed.
-static Ref<StyleBoxFlat> selected_style() {
+Ref<StyleBoxFlat> scatter_selected_style() {
 	Color accent(0.44f, 0.73f, 0.98f);
 	if (EditorInterface *ei = EditorInterface::get_singleton()) {
 		Ref<Theme> th = ei->get_editor_theme();
@@ -341,7 +341,7 @@ void ScatterAssetPicker::rebuild_buttons(Object *p_assets, int p_count) {
 	for (Button *b : buttons) b->queue_free();
 	buttons.clear();
 	const bool mesh = kind == KIND_MESH;
-	const Ref<StyleBoxFlat> sel = selected_style();
+	const Ref<StyleBoxFlat> sel = scatter_selected_style();
 	for (int id = 0; id < p_count; id++) {
 		const Ref<Resource> a = asset_at(p_assets, kind, id);
 		const String name = asset_name(a, kind, id);

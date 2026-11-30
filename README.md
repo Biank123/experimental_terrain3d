@@ -73,7 +73,7 @@ Existing scenes are never reconfigured. To start over on an existing node, press
 | `TerrainScatter` | The scatter node. Links a Terrain3D node to a profile, runs the generator, owns undo and the scatter record. |
 | `ScatterProfile` | A list of `ScatterLayer`s, in placement order. |
 | `ScatterLayer` | One kind of object: meshes, density, filters, transform variation, overlap rules, terrain influence, collision. |
-| `TerrainArea` | A closed outline: scatters inside, cuts a hole, protects the terrain, or is sculpted (called `ScatterVolume` in older versions). |
+| `TerrainArea` | A closed outline: scatters inside, cuts a hole, protects the terrain, or is sculpted and painted (called `ScatterVolume` in older versions). |
 | `ScatterPath` | A road or river: carves and paints the terrain, keeps objects away, builds a road or water mesh. |
 | `ScatterCollider` | Streams physics collision for instances around the player. |
 
@@ -99,7 +99,7 @@ above it in the scene tree; set `scatter_node` to assign it to another node, or 
 - **Only some layers:** a Hole or Protect terrain area affects every layer by default. Turn `affect_all_layers` off and
   tick the layers it should affect: a Hole then removes only those, and Protect terrain holds back only their mounds and
   ground paint (with `also_block_scatter`, it also removes only those). Paths are always kept out of Protect terrain.
-- **`mode` Sculpt:** shapes and paints the terrain, see [Sculpting](#sculpting).
+- **`mode` Paint** (called Sculpt in 0.3.0): shapes and paints the terrain, see [Painting](#painting).
 
 Only cells under a volume are processed, so cost follows the volume's area, not the terrain's. Moving or reshaping a
 volume re-scatters only its old and new footprint. Overlapping volumes are merged per cell and may share mesh IDs.
@@ -108,7 +108,7 @@ Overlap rules apply within one profile, not between volumes with different profi
 ### Editing the outline
 
 Select a volume to edit its outline in the 3D viewport. The outline is drawn on the terrain: green for scatter, red
-for holes, blue for protect, orange for sculpt, grey when disabled. A live instance estimate is shown under the shape.
+for holes, blue for protect, orange for paint, grey when disabled. A live instance estimate is shown under the shape.
 
 | Action | How |
 |---|---|
@@ -248,12 +248,12 @@ In the **Terrain changes** group of the `TerrainScatter` node:
 
 Terrain changes are made in the editor only; a running game uses the terrain as saved.
 
-## Sculpting
+## Painting
 
-Set an area's `mode` to **Sculpt** and paint inside it with Terrain3D's tools and brushes. Nothing is written into your
+Set an area's `mode` to **Paint** and paint inside it with Terrain3D's tools and brushes. Nothing is written into your
 terrain for good: the area stores its brush strokes and replays them on the ground under it. Use this instead of
 Terrain3D's own sculpting near roads and rivers. Hand sculpting over a path is measured against the carved ground and
-leaves a ridge or dent when the path goes; a sculpt area lies under the paths, so removing either leaves the other intact.
+leaves a ridge or dent when the path goes; a paint area lies under the paths, so removing either leaves the other intact.
 
 - **Tools** (top of the area's inspector): Raise, Lower, Smooth, Height, Slope, Paint texture, Spray texture, Autoshader,
   Color, Wetness, Holes, Navigation. Brushes are the images in `addons/terrain_3d/brushes`, plus those of your own folder
@@ -272,7 +272,8 @@ leaves a ridge or dent when the path goes; a sculpt area lies under the paths, s
 - **Amount** (-2 to 2) scales everything the area does to the heights: 0.5 half, 0 off, -1 upside down.
 - **Slope:** pick point A and B and paint between them, or turn on **Draw** and drag from end to end.
 - **Fill:** one operation over the whole outline without painting, optionally shaped by a brush image.
-- **`apply_order`:** Before paths (default), or After paths to shape what a path carved.
+- **`apply_order`:** Before paths (default): paths carve the area's ground and their textures cover its paint. After paths:
+  the area shapes what a path carved, and its textures cover the path's. (A road or water **mesh** still lies on top.)
 - **`clip_to_outline`, `feather`:** keep strokes inside the outline with a soft edge. Moving the node, or the outline by
   its centre handle, moves the strokes too. The **Painting** button switches the mouse to outline editing and back.
 - **Fit outline** draws the outline around the strokes. **Collapse strokes** turns them into one stored layer: quick to
@@ -281,7 +282,7 @@ leaves a ridge or dent when the path goes; a sculpt area lies under the paths, s
 - Protect areas do not block sculpting unless `respect_protect` is on. `terrain_changes` off hides all of it, and
   **Bake terrain changes** makes it permanent.
 
-Within a node the order is: sculpt areas (Scene dock order), paths, sculpt areas set to After paths, objects and mounds.
+Within a node the order is: paint areas (Scene dock order), paths, paint areas set to After paths, objects and mounds.
 
 ## Roads and rivers
 
@@ -564,7 +565,7 @@ Inspector tooltips and help pages are generated from `doc_classes/*.xml` at buil
 | Path | Contents |
 |---|---|
 | `src/terrain_scatter.*` | The `TerrainScatter` node: snapshots, threading, Terrain3D write-back, terrain changes |
-| `src/terrain_sculpt.cpp`, `src/sculpt_editor.*`, `src/sculpt_brushes.*` | Sculpt areas: evaluation, viewport painting and panel, brush images |
+| `src/terrain_sculpt.cpp`, `src/sculpt_editor.*`, `src/sculpt_brushes.*` | Paint areas: evaluation, viewport painting and panel, brush images |
 | `src/terrain_area.*`, `src/scatter_path.*` | Areas, paths, mesh building, simulation driver |
 | `src/scatter_resources.*`, `src/scatter_presets.cpp` | Profiles, layers, rules and presets |
 | `src/scatter_collider.*` | Streaming collision |

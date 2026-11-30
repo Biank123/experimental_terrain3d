@@ -1588,6 +1588,16 @@ int main() {
 		CHECK(a.control[40 * W + 40] & sctl::HOLE, "E1: Holes cuts a hole");
 		ho.subtract = true; a.apply(ho, 0, id, *flat);
 		CHECK(!(a.control[40 * W + 40] & sctl::HOLE), "E1: Holes closes it again");
+		{ // base 1 under overlay 2: spraying 5 goes from 2 to 5, base 1 never shows
+			SculptStroke s5 = stroke(SCULPT_SPRAY, 10.f, 1.f); s5.texture = 5;
+			uint32_t c = (1u << 27) | (2u << 22) | (220u << 14);
+			bool ok = true;
+			for (int k = 0; k < 8; k++) {
+				c = SculptField::paint_control(s5, c, 1.f, 1.f);
+				ok = ok && (c >> 27) == 2 && ((c >> 22) & 31) == 5;
+			}
+			CHECK(ok && ((c >> 14) & 255) == 255, "E1: spraying over an overlay shows no third texture");
+		}
 		SculptStroke sp = stroke(SCULPT_SPRAY, 10.f, 1.f); sp.texture = 12; for (int k = 0; k < 10; k++) sp.stamps.push_back({ 40, 40, 0 });
 		a.apply(sp, 0, id, *flat);
 		CHECK(((a.control[40 * W + 40] >> 22) & 31) == 12 && ((a.control[40 * W + 40] >> 14) & 255) == 255, "E1: Spray builds up its overlay texture");

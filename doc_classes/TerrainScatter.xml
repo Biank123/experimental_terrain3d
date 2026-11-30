@@ -125,14 +125,14 @@
 		<method name="remove_empty_added_regions">
 			<return type="int" />
 			<description>
-				Removes the Terrain3D regions that sculpt areas added ([member TerrainArea.add_regions]) and that hold nothing: flat at height 0, unpainted, without instances. Returns how many. Cannot be undone.
+				Removes the Terrain3D regions that paint areas added ([member TerrainArea.add_regions]) and that hold nothing: flat at height 0, unpainted, without instances. Returns how many. Cannot be undone.
 			</description>
 		</method>
 		<method name="get_base_height">
 			<return type="float" />
 			<param index="0" name="global_position" type="Vector3" />
 			<description>
-				The terrain height that this node's paths start from: without its carves and mounds, with its sculpt areas (those applied before paths). NaN off the terrain.
+				The terrain height that this node's paths start from: without its carves and mounds, with its paint areas (those applied before paths). NaN off the terrain.
 			</description>
 		</method>
 	</methods>
@@ -205,7 +205,7 @@
 			Press to remove everything the scatter placed (all mesh IDs used by any layer). Instances of other mesh IDs, such as hand-painted ones, stay.
 		</member>
 		<member name="added_regions" type="Array" setter="set_added_regions" getter="get_added_regions" default="[]">
-			Regions that sculpt areas of this node added.
+			Regions that paint areas of this node added.
 		</member>
 	</members>
 	<signals>

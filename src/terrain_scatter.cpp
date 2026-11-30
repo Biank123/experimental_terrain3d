@@ -550,6 +550,19 @@ static void profiles_of(const TerrainScatter *p_ts, std::vector<Ref<ScatterProfi
 	}
 }
 
+bool TerrainScatter::is_on_path(const Vector3 &p_pos) const {
+	for (ScatterPath *pth : find_paths()) {
+		if (!pth->get_enabled()) continue;
+		PackedVector3Array l, r;
+		pth->get_draped_edges(2.f, l, r);
+		for (int i = 0; i < l.size() && i < r.size(); i++) {
+			const Vector2 a(l[i].x, l[i].z), b(r[i].x, r[i].z);
+			if (Vector2(p_pos.x, p_pos.z).distance_to((a + b) * 0.5f) <= std::max(1.f, 0.5f * (float)a.distance_to(b))) return true;
+		}
+	}
+	return false;
+}
+
 bool TerrainScatter::uses_profile(const ScatterProfile *p_profile) const {
 	if (profile.ptr() == p_profile) return true;
 	for (TerrainArea *v : find_volumes())
@@ -1730,7 +1743,7 @@ void TerrainScatter::scatter_all_impl(bool p_confirmed) {
 		int positive = 0;
 		for (TerrainArea *v : vols) {
 			AABB b = v->get_bounds();
-			UtilityFunctions::print("TerrainScatter: volume '", v->get_name(), "' ", v->get_enabled() ? "enabled" : "DISABLED", ", ", v->is_sculpt() ? "SCULPT" : v->is_protect() ? (v->is_hole() ? "PROTECT TERRAIN + hole" : "PROTECT TERRAIN (still scatters, no terrain changes)") : (v->is_hole() ? "HOLE" : "positive (scatters inside)"),
+			UtilityFunctions::print("TerrainScatter: volume '", v->get_name(), "' ", v->get_enabled() ? "enabled" : "DISABLED", ", ", v->is_sculpt() ? "PAINT" : v->is_protect() ? (v->is_hole() ? "PROTECT TERRAIN + hole" : "PROTECT TERRAIN (still scatters, no terrain changes)") : (v->is_hole() ? "HOLE" : "positive (scatters inside)"),
 					", ", v->get_polygon_xz().size(), " outline points, x ", b.position.x, "..", b.position.x + b.size.x, " z ", b.position.z, "..", b.position.z + b.size.z);
 			if (v->get_enabled() && (v->is_scatter() || v->is_sculpt())) positive++;
 		}
@@ -2182,6 +2195,7 @@ void TerrainScatter::run_job(int p_index) {
 		if (pathc) { // D3: the path carve comes first (objects already stand on it); object paint wins where it is stronger
 			for (int k = 0; k < sc::DeltaStore::PIXELS; k++) {
 				out.delta[k] += pathc->delta[k];
+				if (sculptc && !sculptc->over_path.empty() && sculptc->over_path[k]) continue;
 				if (pathc->tex[k] >= 0 && (out.tex[k] < 0 || out.blend[k] < pathc->blend[k])) {
 					out.tex[k] = pathc->tex[k];
 					out.blend[k] = pathc->blend[k];
@@ -3121,6 +3135,22 @@ void TerrainScatter::queue_paint_cell(int p_cx, int p_cz, const int *p_tex, cons
 	paint_jobs[{ sc::TerrainView::floor_div(p_cx, per), sc::TerrainView::floor_div(p_cz, per) }].push_back(std::move(j));
 }
 
+TerrainScatter::AutoShade TerrainScatter::get_autoshade(Object *p_terrain) {
+	AutoShade r;
+	Object *mat = p_terrain->call("get_material");
+	if (!mat) return r;
+	if (mat->has_method("get_auto_shader_enabled")) r.on = mat->call("get_auto_shader_enabled");
+	else if (mat->has_method("get_auto_shader")) r.on = mat->call("get_auto_shader");
+	if (!mat->has_method("get_shader_param")) return r;
+	const Variant a = mat->call("get_shader_param", "auto_slope"), b = mat->call("get_shader_param", "auto_height_reduction");
+	const Variant c = mat->call("get_shader_param", "auto_base_texture"), d = mat->call("get_shader_param", "auto_overlay_texture");
+	if (a.get_type() == Variant::FLOAT || a.get_type() == Variant::INT) r.slope = (float)(double)a;
+	if (b.get_type() == Variant::FLOAT || b.get_type() == Variant::INT) r.reduction = (float)(double)b;
+	if (c.get_type() == Variant::INT || c.get_type() == Variant::FLOAT) r.base = (int)(int64_t)c;
+	if (d.get_type() == Variant::INT || d.get_type() == Variant::FLOAT) r.over = (int)(int64_t)d;
+	return r;
+}
+
 void TerrainScatter::flush_controls(Object *p_terrain) {
 	if (paint_jobs.empty() || !p_terrain) return;
 	Object *data = get_data(p_terrain);
@@ -3134,24 +3164,7 @@ void TerrainScatter::flush_controls(Object *p_terrain) {
 	const float vs = (float)(double)p_terrain->call("get_vertex_spacing");
 	// D2: painted pixels leave the autoshader (it would hide the paint). Their base becomes the autoshader texture that
 	// dominates there, worked out like Terrain3D's shader, so the ground around the paint looks the same.
-	bool autoshade = true;
-	float auto_slope = 1.f, auto_red = 0.1f;
-	int auto_base = 0, auto_over = 1;
-	{
-		Object *mat = p_terrain->call("get_material");
-		if (mat) {
-			if (mat->has_method("get_auto_shader_enabled")) autoshade = mat->call("get_auto_shader_enabled");
-			else if (mat->has_method("get_auto_shader")) autoshade = mat->call("get_auto_shader");
-			if (mat->has_method("get_shader_param")) {
-				const Variant a = mat->call("get_shader_param", "auto_slope"), b = mat->call("get_shader_param", "auto_height_reduction");
-				const Variant c = mat->call("get_shader_param", "auto_base_texture"), d = mat->call("get_shader_param", "auto_overlay_texture");
-				if (a.get_type() == Variant::FLOAT || a.get_type() == Variant::INT) auto_slope = (float)(double)a;
-				if (b.get_type() == Variant::FLOAT || b.get_type() == Variant::INT) auto_red = (float)(double)b;
-				if (c.get_type() == Variant::INT || c.get_type() == Variant::FLOAT) auto_base = (int)(int64_t)c;
-				if (d.get_type() == Variant::INT || d.get_type() == Variant::FLOAT) auto_over = (int)(int64_t)d;
-			}
-		}
-	}
+	const AutoShade as = get_autoshade(p_terrain);
 	std::vector<Vector2i> hole_regions;
 	std::vector<Ref<Resource>> edited;
 	for (auto &kv : paint_jobs) {
@@ -3182,7 +3195,7 @@ void TerrainScatter::flush_controls(Object *p_terrain) {
 			int abase[sc::PaintStore::PIXELS];
 			bool use_auto = false;
 			std::fill(abase, abase + sc::PaintStore::PIXELS, -1);
-			if (autoshade && !j.tex.empty()) {
+			if (as.on && !j.tex.empty()) {
 				for (int k = 0; k < sc::PaintStore::PIXELS; k++) {
 					// the ground under the paint: a repaint goes over the original word, which may still be autoshaded
 					if (j.tex[k] < 0) continue;
@@ -3205,7 +3218,7 @@ void TerrainScatter::flush_controls(Object *p_terrain) {
 					const float h = H(px, pz);
 					const float gx = (H(px + 1, pz) - H(px - 1, pz)) / (2.f * vs), gz = (H(px, pz + 1) - H(px, pz - 1)) / (2.f * vs);
 					const float ny = 1.f / std::sqrt(1.f + gx * gx + gz * gz);
-					abase[k] = sc::ctl::auto_dominant(ny, h, auto_slope, auto_red, auto_base, auto_over);
+					abase[k] = sc::ctl::auto_dominant(ny, h, as.slope, as.reduction, as.base, as.over);
 					use_auto = true;
 				}
 			}

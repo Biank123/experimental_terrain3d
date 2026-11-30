@@ -14,6 +14,8 @@
 #include <string>
 #include <vector>
 
+#include "terrain_paint.h"
+
 namespace sc {
 
 // A brush image: one float per pixel, 0..1.
@@ -250,6 +252,9 @@ struct SculptField {
 	std::vector<float> base, cur; // NaN = no terrain
 	std::vector<uint32_t> control_base, control; // empty when no stroke paints the control map
 	std::vector<uint32_t> color_base, color; // RGBA8, empty when no stroke paints colour or wetness
+	bool auto_on = false; // the terrain's autoshader: a sprayed pixel leaves it looking the same
+	float auto_slope = 1.f, auto_reduction = 0.1f;
+	int auto_base = 0, auto_over = 1;
 
 	size_t index(int vx, int vz) const { return (size_t)(vz - rect.z0) * w + (vx - rect.x0); }
 	void setup(const SculptRect &p_rect, float p_vs) {
@@ -332,7 +337,11 @@ struct SculptField {
 					if (s.gamma != 1.f) a = std::pow(a, s.gamma);
 					const size_t i = index(vx, vz);
 					const float as = std::min(1.f, a * s.strength);
-					if (is_ctl) control[i] = paint_control(s, control[i], a, as);
+					if (is_ctl) {
+						uint32_t word = control[i];
+						if (s.tool == SCULPT_SPRAY && auto_on && ctl::is_auto(word) && spray_add(as) > 0) word = ctl::deauto(word, auto_texture(vx - rect.x0, vz - rect.z0));
+						control[i] = paint_control(s, word, a, as);
+					}
 					else if (is_col) color[i] = paint_color(s, color[i], as);
 					else {
 						float &v = cur[i];
@@ -426,6 +435,18 @@ private:
 		b = (float)((xy * zz - zy * xz) / det);
 		c = (float)((zy * xx - xy * xz) / det);
 	}
+	static int spray_add(float as) { return (int)std::lround(std::min(0.5f, as * 0.25f) * 255.f); }
+	// the texture the autoshader shows most at a vertex
+	int auto_texture(int x, int z) const {
+		const float c = cur[(size_t)z * w + x];
+		auto H = [&](int i, int j) {
+			const float v = cur[(size_t)std::min(h - 1, std::max(0, j)) * w + std::min(w - 1, std::max(0, i))];
+			return std::isnan(v) ? c : v;
+		};
+		const float gx = (H(x + 1, z) - H(x - 1, z)) / (2.f * vs), gz = (H(x, z + 1) - H(x, z - 1)) / (2.f * vs);
+		return ctl::auto_dominant(1.f / std::sqrt(1.f + gx * gx + gz * gz), c, auto_slope, auto_reduction, auto_base, auto_over);
+	}
+public:
 	static uint32_t paint_control(const SculptStroke &s, uint32_t c, float a, float as) {
 		using namespace sctl;
 		const bool hit = a > 0.5f;
@@ -435,14 +456,14 @@ private:
 				c = set(c, BASE, 27, (uint32_t)s.texture);
 				return c & ~(BLEND | AUTO);
 			case SCULPT_SPRAY: {
-				const int add = (int)std::lround(std::min(0.5f, as * 0.25f) * 255.f);
+				const int add = spray_add(as);
 				if (add <= 0) return c;
 				const int base = (int)(c >> 27), over = (int)((c & OVER) >> 22);
 				int bl = (int)((c & BLEND) >> 14);
 				if (base == s.texture) bl = std::max(0, bl - add); // spraying the base texture clears what covers it
 				else if (over == s.texture) bl = std::min(255, bl + add);
-				else if (bl > add) bl -= add; // the old overlay fades out first
-				else {
+				else { // a pixel holds two textures: the one that shows most stays under the new one
+					if (bl >= 128) c = set(c, BASE, 27, (uint32_t)over);
 					c = set(c, OVER, 22, (uint32_t)s.texture);
 					bl = add;
 				}

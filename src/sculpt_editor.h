@@ -121,12 +121,17 @@ private:
 	TextureRect *preview = nullptr;
 	Label *preview_name = nullptr, *info = nullptr;
 	EditorSpinSlider *size = nullptr, *strength = nullptr, *gamma = nullptr, *height = nullptr, *spin = nullptr, *wetness = nullptr, *amount = nullptr;
-	OptionButton *spin_mode = nullptr, *texture = nullptr, *order = nullptr;
+	OptionButton *spin_mode = nullptr, *order = nullptr;
+	VBoxContainer *texture_box = nullptr; // the chosen texture's name over a grid of thumbnails
+	Label *texture_name = nullptr;
+	HFlowContainer *texture_grid = nullptr;
+	std::vector<Button *> textures;
+	PackedStringArray texture_names;
+	String texture_signature;
 	ColorPickerButton *color = nullptr;
 	CheckBox *slope_draw = nullptr, *clip = nullptr;
 	ConfirmationDialog *collapse_dialog = nullptr;
 	float timer = 0.f;
-	int texture_count = -1;
 	bool syncing = false;
 
 	ScatterSculptEditor *ed() const;
@@ -139,6 +144,8 @@ private:
 	void on_brush_hover(int p_index);
 	void on_value(double p_value);
 	void on_option(int p_index);
+	void on_texture(int p_id);
+	void sync_textures(TerrainArea *p_area);
 	void on_color(const Color &p_color);
 	void on_check(bool p_on);
 	void on_pick(int p_what);

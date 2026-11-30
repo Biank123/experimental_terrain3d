@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8" ?>
 <class name="TerrainArea" inherits="Node3D" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
 	<brief_description>
-		A closed outline on the terrain: where a [TerrainScatter] scatters, a hole, a protected area, or a sculpt area.
+		A closed outline on the terrain: where a [TerrainScatter] scatters, a hole, a protected area, or a paint area.
 	</brief_description>
 	<description>
 		Add as a child of a [TerrainScatter] node. A volume elsewhere in the scene also works: it is used by the first [TerrainScatter] in the scene, and a warning icon says so. With no [TerrainScatter] in the scene it does nothing and shows a warning. The curve is always treated as closed and is evaluated in world X and Z; its height does not matter. What it does is set by [member mode]. (This class was called ScatterVolume; that name still loads.) A new volume starts as a smooth 10 m circle. You need at least 3 curve points.
@@ -62,13 +62,13 @@
 			<param index="1" name="points" type="PackedVector3Array" />
 			<param index="2" name="settings" type="Dictionary" default="{}" />
 			<description>
-				Adds a sculpt stroke with one stamp per world position in [param points]. [param tool]: 0 Raise, 1 Lower, 2 Smooth, 3 Height, 4 Slope, 5 Paint texture, 6 Spray texture, 7 Autoshader, 8 Color, 9 Wetness, 10 Holes, 11 Navigation. [param settings] keys (all optional): [code]size[/code], [code]strength[/code] (1 = 100 %, may be higher), [code]gamma[/code], [code]brush[/code] (file name), [code]rotation[/code], [code]height[/code], [code]subtract[/code], [code]texture[/code], [code]color[/code], [code]wetness[/code] (-1 to 1), [code]slope_from[/code], [code]slope_to[/code]. Not an undo step by itself.
+				Adds a paint stroke with one stamp per world position in [param points]. [param tool]: 0 Raise, 1 Lower, 2 Smooth, 3 Height, 4 Slope, 5 Paint texture, 6 Spray texture, 7 Autoshader, 8 Color, 9 Wetness, 10 Holes, 11 Navigation. [param settings] keys (all optional): [code]size[/code], [code]strength[/code] (1 = 100 %, may be higher), [code]gamma[/code], [code]brush[/code] (file name), [code]rotation[/code], [code]height[/code], [code]subtract[/code], [code]texture[/code], [code]color[/code], [code]wetness[/code] (-1 to 1), [code]slope_from[/code], [code]slope_to[/code]. Not an undo step by itself.
 			</description>
 		</method>
 		<method name="clear_strokes">
 			<return type="void" />
 			<description>
-				Removes every sculpt stroke. Not an undo step by itself.
+				Removes every stroke. Not an undo step by itself.
 			</description>
 		</method>
 		<method name="push_stroke">
@@ -87,7 +87,7 @@
 		<method name="get_stroke_count" qualifiers="const">
 			<return type="int" />
 			<description>
-				The number of sculpt strokes.
+				The number of strokes.
 			</description>
 		</method>
 		<method name="get_stamp_count" qualifiers="const">
@@ -124,11 +124,11 @@
 			[b]Scatter[/b] (0): the layers of its profile are scattered inside.
 			[b]Hole[/b] (1): nothing is scattered inside (paths, clearings, buildings). Holes have a hard edge and only apply together with a Scatter volume.
 			[b]Protect terrain[/b] (2): no TerrainScatter on this terrain changes the terrain inside (mounds, dips, and later paths and paint), wherever this volume sits in the scene. Use it to guard terrain you sculpted by hand. Scattering still happens inside unless [member also_block_scatter] is on. Drawn in blue.
-			[b]Sculpt[/b] (3): shapes and paints the terrain with brush strokes that are stored in this node and replayed on the ground under it, so they can be moved, scaled ([member amount]) or deleted at any time, and paths over them come and go cleanly. Nothing is scattered. Drawn in orange.
+			[b]Paint[/b] (3, called Sculpt in 0.3.0): shapes and paints the terrain with brush strokes that are stored in this node and replayed on the ground under it, so they can be moved, scaled ([member amount]) or deleted at any time, and paths over them come and go cleanly. Nothing is scattered. Drawn in orange.
 			The inspector shows only the settings of the chosen mode.
 		</member>
 		<member name="feather" type="float" setter="set_feather" getter="get_feather" default="4.0">
-			Protect terrain and Sculpt. Sculpt: metres inside the outline over which the sculpting fades in. Protect terrain: metres over which the protection fades in, so a change that runs into the area fades out instead of ending in a step.
+			Protect terrain and Paint. Paint: metres inside the outline over which the sculpting fades in. Protect terrain: metres over which the protection fades in, so a change that runs into the area fades out instead of ending in a step.
 		</member>
 		<member name="also_block_scatter" type="bool" setter="set_also_block_scatter" getter="get_also_block_scatter" default="false">
 			Protect terrain only. Also acts as a Hole: nothing is scattered inside.
@@ -137,7 +137,7 @@
 			Hole and Protect terrain. On: the area affects every layer. Off: only the layers ticked in [member affected_layers].
 		</member>
 		<member name="affected_layers" type="PackedStringArray" setter="set_affected_layers" getter="get_affected_layers" default="PackedStringArray()">
-			The layers this area affects when [member affect_all_layers] is off, by name. A Hole removes only these layers. Protect terrain holds back only the mounds, dips and ground paint of these layers, and with [member also_block_scatter] removes only these layers; paths (and sculpt areas with [member respect_protect]) are always held back. A Protect terrain area can also list layers of other TerrainScatter nodes on the terrain, as [code]&lt;node&gt;/&lt;layer&gt;[/code]. Renaming a layer in the layer list updates this; renaming a TerrainScatter does not.
+			The layers this area affects when [member affect_all_layers] is off, by name. A Hole removes only these layers. Protect terrain holds back only the mounds, dips and ground paint of these layers, and with [member also_block_scatter] removes only these layers; paths (and paint areas with [member respect_protect]) are always held back. A Protect terrain area can also list layers of other TerrainScatter nodes on the terrain, as [code]&lt;node&gt;/&lt;layer&gt;[/code]. Renaming a layer in the layer list updates this; renaming a TerrainScatter does not.
 		</member>
 		<member name="negative" type="bool" setter="set_negative" getter="get_negative" default="false">
 			Deprecated, use [member mode]. [code]true[/code] = Hole. Scenes saved before [member mode] existed load with it, then save [member mode] instead.
@@ -167,7 +167,7 @@
 			Scales what this area does to the heights: 1 as painted, 0.5 half, 0 off, -1 upside down (hills become pits), up to 2. Paint strokes are not scaled.
 		</member>
 		<member name="apply_order" type="int" setter="set_apply_order" getter="get_apply_order" default="0">
-			[b]Before paths[/b]: roads and rivers are carved into the sculpted ground. [b]After paths[/b]: the area works on top of what the paths carved.
+			[b]Before paths[/b]: roads and rivers are carved into the area's ground and their textures cover its paint. [b]After paths[/b]: the area works on top of what the paths carved, and its textures cover theirs.
 		</member>
 		<member name="clip_to_outline" type="bool" setter="set_clip_to_outline" getter="get_clip_to_outline" default="true">
 			Only inside the outline, fading over [member feather]. Off: strokes may reach past the outline (a fill never does).
@@ -200,7 +200,7 @@
 			How far the strokes were moved with the outline's centre handle (local X and Z).
 		</member>
 		<member name="strokes" type="Array" setter="set_strokes" getter="get_strokes" default="[]">
-			The sculpt strokes, one [PackedByteArray] each. Edit them by painting or with [method add_stroke].
+			The strokes, one [PackedByteArray] each. Edit them by painting or with [method add_stroke].
 		</member>
 	</members>
 	<signals>

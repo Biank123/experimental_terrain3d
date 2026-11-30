@@ -1701,7 +1701,7 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera, bool p_h
 				label = String(names[std::min(2, std::max(0, pth->get_path_mode()))]) + String::utf8("  ·  ") + String::num_int64((int64_t)std::lround(pth->get_length())) + " m";
 			}
 			else if (v->is_protect()) label = v->get_also_block_scatter() ? "protect terrain + hole" : "protect terrain";
-			else if (v->is_sculpt()) label = "sculpt";
+			else if (v->is_sculpt()) label = "paint";
 			else if (v->is_hole()) label = "hole";
 			else label = String("~") + with_commas((int64_t)std::llround(v->estimate_instance_count())) + " instances";
 			if (v->get_enabled() && v->picks_layers()) label += String::utf8("  ·  ") + String::num_int64(v->get_affected_layers().size()) + (v->get_affected_layers().size() == 1 ? " layer" : " layers");

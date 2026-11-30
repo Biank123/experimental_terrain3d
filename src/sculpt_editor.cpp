@@ -1,4 +1,5 @@
 #include "sculpt_editor.h"
+#include "scatter_inspector.h"
 
 #include <cmath>
 #include <cstring>
@@ -51,7 +52,7 @@ static const ToolInfo TOOLS[sc::SCULPT_TOOL_COUNT] = {
 	{ "Navigation", "navigation", "Paint the navigable area. Ctrl: take it off." },
 };
 
-const char *ScatterSculptEditor::tool_name(int p_tool) { return p_tool >= 0 && p_tool < sc::SCULPT_TOOL_COUNT ? TOOLS[p_tool].name : "Sculpt"; }
+const char *ScatterSculptEditor::tool_name(int p_tool) { return p_tool >= 0 && p_tool < sc::SCULPT_TOOL_COUNT ? TOOLS[p_tool].name : "Paint"; }
 
 TerrainArea *ScatterSculptEditor::get_area() const {
 	TerrainArea *a = area_id ? Object::cast_to<TerrainArea>(UtilityFunctions::instance_from_id((int64_t)area_id)) : nullptr;
@@ -227,6 +228,9 @@ bool ScatterSculptEditor::begin_stroke(const Vector3 &p_hit, bool p_invert, bool
 		set_message("This area cannot be painted: it needs an outline of at least 3 points, on a terrain");
 		return false;
 	}
+	if (a->get_apply_order() == 0 && (tool == sc::SCULPT_PAINT || tool == sc::SCULPT_SPRAY || tool == sc::SCULPT_AUTOSHADER) && ts->is_on_path(on)) {
+		set_message("The path's texture covers this paint: set the area to After paths to paint over it");
+	}
 	painting = true;
 	hold = 0.f;
 	stroke_angle = 0.f;
@@ -299,7 +303,7 @@ void ScatterSculptEditor::end_stroke(bool p_keep) {
 		PackedByteArray bytes;
 		bytes.resize((int64_t)raw.size());
 		memcpy(bytes.ptrw(), raw.data(), raw.size());
-		ur->create_action(String("Sculpt: ") + tool_name(stroke.tool), UndoRedo::MERGE_DISABLE, a);
+		ur->create_action(String("Paint: ") + tool_name(stroke.tool), UndoRedo::MERGE_DISABLE, a);
 		ur->add_do_method(a, "push_stroke", bytes);
 		ur->add_undo_method(a, "pop_stroke");
 		ur->commit_action();
@@ -491,7 +495,7 @@ void ScatterSculptEditor::undo_stroke() {
 	EditorUndoRedoManager *ur = plugin ? plugin->get_undo_redo_manager() : nullptr;
 	if (!a || !ur || a->get_stroke_count() == 0) return;
 	const Array s = a->get_strokes();
-	ur->create_action("Remove last sculpt stroke", UndoRedo::MERGE_DISABLE, a);
+	ur->create_action("Remove last stroke", UndoRedo::MERGE_DISABLE, a);
 	ur->add_do_method(a, "pop_stroke");
 	ur->add_undo_method(a, "push_stroke", s[s.size() - 1]);
 	ur->commit_action();
@@ -502,7 +506,7 @@ void ScatterSculptEditor::clear_strokes() {
 	TerrainArea *a = get_area();
 	EditorUndoRedoManager *ur = plugin ? plugin->get_undo_redo_manager() : nullptr;
 	if (!a || !ur || a->get_stroke_count() == 0) return;
-	ur->create_action("Clear sculpt strokes", UndoRedo::MERGE_DISABLE, a);
+	ur->create_action("Clear strokes", UndoRedo::MERGE_DISABLE, a);
 	ur->add_do_method(a, "set_strokes", Array());
 	ur->add_undo_method(a, "set_strokes", a->get_strokes().duplicate());
 	ur->commit_action();
@@ -525,7 +529,7 @@ void ScatterSculptEditor::collapse_strokes() {
 	const auto &parsed = a->get_parsed_strokes();
 	for (int i = 0; i < old.size(); i++)
 		if (!sc::sculpt_is_height(parsed[i]->tool)) next.push_back(old[i]); // paint strokes do not depend on the heights
-	ur->create_action("Collapse sculpt strokes", UndoRedo::MERGE_DISABLE, a);
+	ur->create_action("Collapse strokes", UndoRedo::MERGE_DISABLE, a);
 	ur->add_do_method(a, "set_strokes", next);
 	ur->add_do_method(a, "set_fill_tool", 0);
 	ur->add_undo_method(a, "set_fill_tool", a->get_fill_tool());
@@ -566,7 +570,7 @@ EditorSpinSlider *SculptPanel::add_slider(Control *p_parent, const char *p_label
 	s->set_step(p_step);
 	s->set_tooltip_text(p_tip);
 	s->set_h_size_flags(Control::SIZE_EXPAND_FILL);
-	s->set_custom_minimum_size(Vector2(130, 0));
+	s->set_custom_minimum_size(Vector2(105, 0));
 	p_parent->add_child(s);
 	return s;
 }
@@ -577,7 +581,7 @@ void SculptPanel::setup(TerrainArea *p_area) {
 	paint_toggle = memnew(Button);
 	paint_toggle->set_toggle_mode(true);
 	paint_toggle->set_text("Paint");
-	paint_toggle->set_tooltip_text("On: left-drag in the viewport paints with the tool below.\nOff: the mouse edits the area's outline.\nCtrl reverses, Shift smooths, Alt+click picks, [ and ] change the size, R / H / S pick Raise / Height / Slope, Esc or right-click drops the running stroke.");
+	paint_toggle->set_tooltip_text("On (Painting): left-drag in the viewport paints with the tool below.\nOff: the mouse edits the area's outline. Click to switch.\nCtrl reverses, Shift smooths, Alt+click picks, [ and ] change the size, R / H / S pick Raise / Height / Slope, Esc or right-click drops the running stroke.");
 	paint_toggle->connect("toggled", callable_mp(this, &SculptPanel::on_paint_toggled));
 	add_child(paint_toggle);
 
@@ -657,6 +661,17 @@ void SculptPanel::setup(TerrainArea *p_area) {
 		grid->add_child(l);
 	}
 
+	texture_box = memnew(VBoxContainer);
+	texture_name = memnew(Label);
+	texture_name->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_ELLIPSIS);
+	texture_name->set_clip_text(true);
+	texture_box->add_child(texture_name);
+	texture_grid = memnew(HFlowContainer);
+	texture_grid->add_theme_constant_override("h_separation", 3);
+	texture_grid->add_theme_constant_override("v_separation", 3);
+	texture_box->add_child(texture_grid);
+	add_child(texture_box);
+
 	HFlowContainer *f = memnew(HFlowContainer);
 	add_child(f);
 	size = add_slider(f, "Size", "m", 0.1, 200.0, 0.1, "Brush size in metres. [ and ] change it too. Type a value for more than 200 m.");
@@ -673,6 +688,7 @@ void SculptPanel::setup(TerrainArea *p_area) {
 	spin_mode->add_item("Fixed spin");
 	spin_mode->add_item("Random spin");
 	spin_mode->add_item("Along the stroke");
+	spin_mode->set_fit_to_longest_item(false);
 	spin_mode->connect("item_selected", callable_mp(this, &SculptPanel::on_option));
 	f->add_child(spin_mode);
 	height = add_slider(f, "Height", "m", -500.0, 500.0, 0.01, "The height this tool levels to (world Y).");
@@ -681,11 +697,6 @@ void SculptPanel::setup(TerrainArea *p_area) {
 	height->connect("value_changed", callable_mp(this, &SculptPanel::on_value));
 	wetness = add_slider(f, "Wetness", "%", -100.0, 100.0, 1.0, "Above 0 wetter and shinier, below 0 rougher.");
 	wetness->connect("value_changed", callable_mp(this, &SculptPanel::on_value));
-	texture = memnew(OptionButton);
-	texture->set_tooltip_text("The texture to paint.");
-	texture->set_custom_minimum_size(Vector2(150, 0));
-	texture->connect("item_selected", callable_mp(this, &SculptPanel::on_option));
-	f->add_child(texture);
 	color = memnew(ColorPickerButton);
 	color->set_edit_alpha(false);
 	color->set_custom_minimum_size(Vector2(80, 28));
@@ -717,7 +728,8 @@ void SculptPanel::setup(TerrainArea *p_area) {
 	order = memnew(OptionButton);
 	order->add_item("Before paths");
 	order->add_item("After paths");
-	order->set_tooltip_text("Before paths: roads and rivers are carved into the sculpted ground.\nAfter paths: this area sits on top of what the paths carved.");
+	order->set_fit_to_longest_item(false);
+	order->set_tooltip_text("Before paths: roads and rivers are carved into this area's ground, and their textures cover its paint.\nAfter paths: this area sits on top of what the paths carved, and its paint covers their textures.");
 	order->connect("item_selected", callable_mp(this, &SculptPanel::on_order));
 	g->add_child(order);
 	clip = memnew(CheckBox);
@@ -738,6 +750,7 @@ void SculptPanel::setup(TerrainArea *p_area) {
 	info = memnew(Label);
 	info->set_modulate(Color(1, 1, 1, 0.6f));
 	info->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	info->set_custom_minimum_size(Vector2(50, 0));
 	add_child(info);
 	add_child(memnew(HSeparator));
 	collapse_dialog = memnew(ConfirmationDialog);
@@ -764,7 +777,7 @@ void SculptPanel::sync() {
 	syncing = true;
 	const ScatterSculptEditor::Settings &s = e->settings;
 	paint_toggle->set_pressed_no_signal(e->get_paint_mode_setting());
-	paint_toggle->set_text(e->get_paint_mode_setting() ? "Painting (click to edit the outline)" : "Paint");
+	paint_toggle->set_text(e->get_paint_mode_setting() ? "Painting" : "Paint");
 	for (int i = 0; i < (int)tools.size(); i++) tools[i]->set_pressed_no_signal(i == s.tool);
 	int cur = -1;
 	for (int i = 0; i < (int)brushes.size(); i++) {
@@ -786,7 +799,7 @@ void SculptPanel::sync() {
 	spin->set_visible(s.spin_mode != 1);
 	height->set_visible(s.tool == sc::SCULPT_HEIGHT);
 	wetness->set_visible(s.tool == sc::SCULPT_WETNESS);
-	texture->set_visible(tex);
+	texture_box->set_visible(tex);
 	color->set_visible(s.tool == sc::SCULPT_COLOR);
 	pick_button->set_visible(tex || s.tool == sc::SCULPT_HEIGHT || s.tool == sc::SCULPT_COLOR || s.tool == sc::SCULPT_WETNESS);
 	pick_a->set_visible(slope && !s.slope_draw);
@@ -796,27 +809,7 @@ void SculptPanel::sync() {
 	pick_button->set_pressed_no_signal(e->get_pick() == ScatterSculptEditor::PICK_VALUE);
 	pick_a->set_pressed_no_signal(e->get_pick() == ScatterSculptEditor::PICK_SLOPE_A);
 	pick_b->set_pressed_no_signal(e->get_pick() == ScatterSculptEditor::PICK_SLOPE_B);
-	if (tex) {
-		TerrainScatter *ts = a->get_scatter();
-		Object *terrain = ts ? ts->get_terrain_object() : nullptr;
-		Object *assets = terrain ? (Object *)terrain->call("get_assets") : nullptr;
-		const int n = assets && assets->has_method("get_texture_count") ? (int)(int64_t)assets->call("get_texture_count") : 0;
-		if (n != texture_count) {
-			texture_count = n;
-			texture->clear();
-			for (int i = 0; i < n; i++) {
-				const Ref<Resource> t = assets->call("get_texture_asset", i);
-				String name = t.is_valid() ? String(t->call("get_name")) : String();
-				texture->add_item(String::num_int64(i) + " " + name, i);
-				if (t.is_valid() && t->has_method("get_thumbnail")) {
-					const Ref<Texture2D> th = t->call("get_thumbnail");
-					if (th.is_valid()) texture->set_item_icon(i, th);
-				}
-			}
-			texture->add_theme_constant_override("icon_max_width", 24);
-		}
-		if (s.texture < n && texture->get_selected() != s.texture) texture->select(s.texture);
-	}
+	if (tex) sync_textures(a);
 	amount->set_value_no_signal(a->get_amount());
 	if (order->get_selected() != a->get_apply_order()) order->select(a->get_apply_order());
 	clip->set_pressed_no_signal(a->get_clip_to_outline());
@@ -824,6 +817,62 @@ void SculptPanel::sync() {
 	if (!e->get_message().is_empty()) t = e->get_message();
 	if (info->get_text() != t) info->set_text(t);
 	syncing = false;
+}
+
+void SculptPanel::sync_textures(TerrainArea *p_area) {
+	ScatterSculptEditor *e = ed();
+	TerrainScatter *ts = p_area->get_scatter();
+	Object *terrain = ts ? ts->get_terrain_object() : nullptr;
+	Object *assets = terrain ? (Object *)terrain->call("get_assets") : nullptr;
+	const int n = assets && assets->has_method("get_texture_count") ? (int)(int64_t)assets->call("get_texture_count") : 0;
+	std::vector<Ref<Texture2D>> icons;
+	PackedStringArray names;
+	String sig = String::num_int64(n);
+	for (int i = 0; i < n; i++) {
+		const Ref<Resource> t = assets->call("get_texture_asset", i);
+		Ref<Texture2D> th;
+		if (t.is_valid() && t->has_method("get_thumbnail")) th = t->call("get_thumbnail");
+		if (th.is_null() && t.is_valid() && t->has_method("get_albedo_texture")) th = t->call("get_albedo_texture");
+		icons.push_back(th);
+		names.push_back((String::num_int64(i) + " " + (t.is_valid() ? String(t->get("name")) : String())).strip_edges());
+		sig += String("|") + names[i] + ":" + String::num_int64(th.is_valid() ? (int64_t)th->get_instance_id() : 0);
+	}
+	if (sig != texture_signature) {
+		texture_signature = sig;
+		texture_names = names;
+		for (Button *b : textures) b->queue_free();
+		textures.clear();
+		const Ref<StyleBoxFlat> sel = scatter_selected_style();
+		for (int i = 0; i < n; i++) {
+			Button *b = memnew(Button);
+			b->set_toggle_mode(true);
+			b->set_custom_minimum_size(Vector2(52, 52));
+			b->set_tooltip_text(names[i]);
+			if (icons[i].is_valid()) {
+				b->set_button_icon(icons[i]);
+				b->set_expand_icon(true);
+				b->set_icon_alignment(HORIZONTAL_ALIGNMENT_CENTER);
+			} else {
+				b->set_text(String::num_int64(i));
+			}
+			b->add_theme_stylebox_override("pressed", sel);
+			b->add_theme_stylebox_override("hover_pressed", sel);
+			b->connect("pressed", callable_mp(this, &SculptPanel::on_texture).bind(i));
+			texture_grid->add_child(b);
+			textures.push_back(b);
+		}
+	}
+	for (int i = 0; i < (int)textures.size(); i++) {
+		textures[i]->set_pressed_no_signal(i == e->settings.texture);
+		textures[i]->set_modulate(i == e->settings.texture ? Color(1, 1, 1) : Color(0.75f, 0.75f, 0.75f));
+	}
+	const int t = e->settings.texture;
+	texture_name->set_text(n == 0 ? String("No textures: add them in the Terrain3D asset dock.") : t >= 0 && t < n ? String("Texture: ") + texture_names[t] : String("Pick a texture"));
+}
+
+void SculptPanel::on_texture(int p_id) {
+	if (ScatterSculptEditor *e = ed()) e->settings.texture = p_id;
+	sync();
 }
 
 void SculptPanel::on_paint_toggled(bool p_on) {
@@ -871,7 +920,6 @@ void SculptPanel::on_option(int) {
 	ScatterSculptEditor *e = ed();
 	if (syncing || !e) return;
 	e->settings.spin_mode = spin_mode->get_selected();
-	if (texture->is_visible() && texture->get_selected() >= 0) e->settings.texture = texture->get_selected_id();
 	sync();
 }
 

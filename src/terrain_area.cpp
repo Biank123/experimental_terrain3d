@@ -157,7 +157,7 @@ PackedStringArray TerrainArea::_get_configuration_warnings() const {
 		}
 	}
 	if (is_sculpt()) {
-		if (ts && !ts->get_terrain_changes()) w.push_back(String("'") + String(ts->get_name()) + "' has terrain_changes off, so this sculpt area has no effect.");
+		if (ts && !ts->get_terrain_changes()) w.push_back(String("'") + String(ts->get_name()) + "' has terrain_changes off, so this paint area has no effect.");
 		PackedStringArray missing;
 		auto check = [&](const String &p_name) {
 			if (!p_name.is_empty() && !SculptBrushes::exists(p_name) && !missing.has(p_name)) missing.push_back(p_name);
@@ -410,7 +410,7 @@ void TerrainArea::_validate_property(PropertyInfo &p_property) const {
 void TerrainArea::append_parsed(const PackedByteArray &p_bytes) {
 	auto s = std::make_shared<sc::SculptStroke>();
 	if (!sc::SculptStroke::parse(std::string(reinterpret_cast<const char *>(p_bytes.ptr()), (size_t)p_bytes.size()), *s)) {
-		UtilityFunctions::push_warning("TerrainArea '", get_name(), "': a sculpt stroke could not be read and is ignored.");
+		UtilityFunctions::push_warning("TerrainArea '", get_name(), "': a paint stroke could not be read and is ignored.");
 		s->tool = sc::SCULPT_RAISE; // keeps the list in step with `strokes`, does nothing
 		s->stamps.clear();
 	}
@@ -634,7 +634,7 @@ void TerrainArea::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_bounds"), &TerrainArea::get_bounds);
 
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "enabled"), "set_enabled", "get_enabled");
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "mode", PROPERTY_HINT_ENUM, "Scatter,Hole,Protect terrain,Sculpt"), "set_mode", "get_mode");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "mode", PROPERTY_HINT_ENUM, "Scatter,Hole,Protect terrain,Paint"), "set_mode", "get_mode");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "negative", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_negative", "get_negative"); // pre-D5 scenes
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "feather", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"), "set_feather", "get_feather");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "also_block_scatter"), "set_also_block_scatter", "get_also_block_scatter");

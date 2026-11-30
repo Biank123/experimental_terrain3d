@@ -136,13 +136,19 @@ std::shared_ptr<SculptCache> TerrainScatter::ensure_sculpt(TerrainArea *p_area, 
 	std::shared_ptr<SculptCache> cache = p_area->sculpt_cache;
 	if (cache && cache->valid && cache->field.vs == vs && cache->field.rect.contains(rect)) rect = cache->field.rect; // no churn
 	if ((int64_t)(rect.x1 - rect.x0) * (rect.z1 - rect.z0) > MAX_FIELD_VERTICES) {
-		UtilityFunctions::push_warning("TerrainArea '", p_area->get_name(), "': its strokes and outline span too large an area to sculpt. Use several areas.");
+		UtilityFunctions::push_warning("TerrainArea '", p_area->get_name(), "': its strokes and outline span too large an area to paint. Use several areas.");
 		return nullptr;
 	}
 
 	// what is under the area
 	sc::SculptField f;
 	f.setup(rect, vs);
+	const AutoShade as = get_autoshade(get_terrain());
+	f.auto_on = as.on;
+	f.auto_slope = as.slope;
+	f.auto_reduction = as.reduction;
+	f.auto_base = as.base;
+	f.auto_over = as.over;
 	const size_t n = (size_t)f.w * f.h;
 	f.base.assign(n, NAN);
 	if (want_control) f.control_base.assign(n, 0);
@@ -165,11 +171,45 @@ std::shared_ptr<SculptCache> TerrainScatter::ensure_sculpt(TerrainArea *p_area, 
 			}
 		}
 
+	std::vector<uint32_t> under;
+	if (want_control && p_area->get_apply_order() == 1 && !r_snap.path_cells.empty()) { // on top of the paths' paint
+		const int N = sc::DeltaStore::N;
+		auto H = [&](int x, int z, float p_else) {
+			x = std::min(f.w - 1, std::max(0, x));
+			z = std::min(f.h - 1, std::max(0, z));
+			const float v = f.base[(size_t)z * f.w + x];
+			return std::isnan(v) ? p_else : v;
+		};
+		for (const auto &kv : r_snap.path_cells) {
+			const Snapshot::PathCell &pc = kv.second;
+			const int ox = kv.first.first * N - rect.x0, oz = kv.first.second * N - rect.z0;
+			if (!pc.painted || ox + N <= 0 || oz + N <= 0 || ox >= f.w || oz >= f.h) continue;
+			const auto scit = r_snap.sculpt_cells.find(kv.first);
+			const std::vector<uint8_t> *done = scit != r_snap.sculpt_cells.end() && !scit->second.over_path.empty() ? &scit->second.over_path : nullptr;
+			for (int k = 0; k < N * N; k++) {
+				const int x = ox + k % N, z = oz + k / N;
+				if (pc.tex[k] < 0 || x < 0 || z < 0 || x >= f.w || z >= f.h || (done && (*done)[k])) continue; // an earlier area is already over it
+				if (under.empty()) under = f.control_base;
+				const size_t q = (size_t)z * f.w + x;
+				uint32_t w = f.control_base[q];
+				if (as.on && sc::ctl::is_auto(w) && !std::isnan(f.base[q])) {
+					const float h = f.base[q];
+					const float gx = (H(x + 1, z, h) - H(x - 1, z, h)) / (2.f * vs), gz = (H(x, z + 1, h) - H(x, z - 1, h)) / (2.f * vs);
+					w = sc::ctl::deauto(w, sc::ctl::auto_dominant(1.f / std::sqrt(1.f + gx * gx + gz * gz), h, as.slope, as.reduction, as.base, as.over));
+				}
+				f.control_base[q] = sc::ctl::compose(w, pc.tex[k], pc.blend[k]);
+			}
+		}
+	}
+
 	sc::SculptFill fill;
 	static const int FILL_TOOLS[] = { -1, sc::SCULPT_RAISE, sc::SCULPT_HEIGHT, sc::SCULPT_SMOOTH, sc::SCULPT_SLOPE };
 	fill.tool = FILL_TOOLS[p_area->get_fill_tool()];
 	uint64_t key = hash_value(1469598103934665603ull, xf);
 	key = hash_value(key, vs);
+	if (want_control) {
+		for (float v : { (float)as.on, as.slope, as.reduction, (float)as.base, (float)as.over }) key = hash_value(key, v);
+	}
 	if (fill.tool >= 0) {
 		fill.height = p_area->get_fill_height();
 		fill.strength = p_area->get_fill_strength();
@@ -206,6 +246,7 @@ std::shared_ptr<SculptCache> TerrainScatter::ensure_sculpt(TerrainArea *p_area, 
 		cache = std::make_shared<SculptCache>();
 		p_area->sculpt_cache = cache;
 	}
+	cache->under = std::move(under);
 	if (cache->weight_key != wkey || cache->weight.size() != n) {
 		outline_weights(poly, p_area->get_feather(), rect, vs, cache->weight);
 		cache->weight_key = wkey;
@@ -269,8 +310,8 @@ void TerrainScatter::build_sculpt(Snapshot &r_snap, const std::vector<TerrainAre
 				auto colit = r_snap.sculpt_colors.find({ rx, rz });
 				float d[sc::DeltaStore::PIXELS] = {};
 				uint32_t m[sc::DeltaStore::PIXELS] = {}, bits[sc::DeltaStore::PIXELS] = {}, col[sc::DeltaStore::PIXELS] = {};
-				uint8_t on[sc::DeltaStore::PIXELS] = {};
-				bool any_d = false, any_m = false, any_c = false;
+				uint8_t on[sc::DeltaStore::PIXELS] = {}, over[sc::DeltaStore::PIXELS] = {};
+				bool any_d = false, any_m = false, any_c = false, any_o = false;
 				for (int j = 0; j < N; j++)
 					for (int i = 0; i < N; i++) {
 						const int vx = cx * N + i, vz = cz * N + j, k = j * N + i;
@@ -288,6 +329,11 @@ void TerrainScatter::build_sculpt(Snapshot &r_snap, const std::vector<TerrainAre
 						}
 						if (!f.control.empty() && w >= 0.5f && f.control[q] != f.control_base[q]) {
 							m[k] = sc::sctl::changed_fields(f.control_base[q], f.control[q]);
+							if (p_after && (m[k] & (sc::sctl::BASE | sc::sctl::OVER | sc::sctl::BLEND | sc::sctl::AUTO))) {
+								over[k] = 1;
+								any_o = true;
+								if (!cache->under.empty()) m[k] = sc::sctl::changed_fields(cache->under[q], f.control[q]); // the path's paint is not under it any more
+							}
 							bits[k] = f.control[q] & m[k];
 							any_m = true;
 							if (kit != r_controls.end()) kit->second[px] = (kit->second[px] & ~m[k]) | bits[k];
@@ -312,6 +358,10 @@ void TerrainScatter::build_sculpt(Snapshot &r_snap, const std::vector<TerrainAre
 						sc_.bits[k] = (sc_.bits[k] & ~m[k]) | bits[k];
 						sc_.mask[k] |= m[k];
 					}
+				}
+				if (any_o) {
+					if (sc_.over_path.empty()) sc_.over_path.assign(sc::DeltaStore::PIXELS, 0);
+					for (int k = 0; k < sc::DeltaStore::PIXELS; k++) sc_.over_path[k] |= over[k];
 				}
 				if (any_c) {
 					if (sc_.color_on.empty()) {
@@ -700,7 +750,7 @@ int TerrainScatter::remove_empty_added_regions() {
 		removed++;
 	}
 	added_regions = keep;
-	UtilityFunctions::print("TerrainScatter: removed ", removed, " empty region(s) that sculpt areas had added, ", (int64_t)keep.size(), " still in use.");
+	UtilityFunctions::print("TerrainScatter: removed ", removed, " empty region(s) that paint areas had added, ", (int64_t)keep.size(), " still in use.");
 	return removed;
 }
 
@@ -724,7 +774,7 @@ void TerrainScatter::load_color() {
 	if (path.is_empty() || !FileAccess::file_exists(path)) return;
 	const PackedByteArray bytes = FileAccess::get_file_as_bytes(path);
 	if (!sc::PaintStore::parse(std::string(reinterpret_cast<const char *>(bytes.ptr()), (size_t)bytes.size()), color)) {
-		UtilityFunctions::push_warning(String("TerrainScatter: could not read the colour record '") + path + "'. Colour and wetness painted earlier by sculpt areas stay in the terrain but can no longer be removed automatically.");
+		UtilityFunctions::push_warning(String("TerrainScatter: could not read the colour record '") + path + "'. Colour and wetness painted earlier by paint areas stay in the terrain but can no longer be removed automatically.");
 		color = sc::PaintStore();
 	}
 }
