@@ -88,6 +88,7 @@ the inspector and an entry in Godot's built-in help.
 Add `TerrainArea` nodes as children of the `TerrainScatter` node. A volume belongs to the nearest `TerrainScatter`
 above it in the scene tree; set `scatter_node` to assign it to another node, or to keep it elsewhere in the scene.
 
+- **New areas and paths** are placed where the 3D view looks at the terrain (below the camera when it looks past it).
 - **No volumes:** nothing is scattered. To scatter the whole terrain, enable `whole_terrain_without_volumes`.
 - **`mode` Scatter:** scatter only inside the outline. A volume can have its own `profile`; empty uses the node's
   profile. `edge_falloff` (metres) thins density toward the border.

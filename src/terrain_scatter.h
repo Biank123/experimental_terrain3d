@@ -468,6 +468,8 @@ public:
 	void clear_area(const AABB &p_area);
 	// D7: the TerrainScatter nodes on this node's terrain, in stack order (scene-tree order, top first).
 	std::vector<TerrainScatter *> get_stack() const;
+	// Editor: the ground at the centre of the 3D view, or below the camera when it looks past the terrain.
+	bool get_camera_ground(Vector3 &r_pos) const;
 	// Whether an area or this node uses the profile.
 	bool uses_profile(const ScatterProfile *p_profile) const;
 	// Layers an area can be limited to, in placement order: this node's by name, and with p_other_nodes those of the

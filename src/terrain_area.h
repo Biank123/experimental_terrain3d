@@ -85,6 +85,7 @@ private:
 	void append_parsed(const PackedByteArray &p_bytes);
 
 	void on_curve_changed();
+	void place_at_camera();
 
 protected:
 	void notify_changed();

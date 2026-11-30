@@ -249,6 +249,22 @@ static bool camera_look_at_terrain(Object *p_terrain, Object *p_data, Vector3 &r
 	return true;
 }
 
+bool TerrainScatter::get_camera_ground(Vector3 &r_pos) const {
+	Object *terrain = get_terrain();
+	Object *data = get_data(terrain);
+	if (!data) return false;
+	if (camera_look_at_terrain(terrain, data, r_pos)) return true;
+	EditorInterface *ei = EditorInterface::get_singleton();
+	SubViewport *sv = ei ? ei->get_editor_viewport_3d(0) : nullptr;
+	Camera3D *cam = sv ? sv->get_camera_3d() : nullptr;
+	if (!cam) return false;
+	const Vector3 c = cam->get_global_position();
+	const Variant gh = data->call("get_height", c);
+	if (gh.get_type() != Variant::FLOAT || std::isnan((double)gh)) return false;
+	r_pos = Vector3(c.x, (float)(double)gh, c.z);
+	return true;
+}
+
 void TerrainScatter::select_in_editor(uint64_t p_node_id) {
 	EditorInterface *ei = EditorInterface::get_singleton();
 	Node *n = Object::cast_to<Node>(UtilityFunctions::instance_from_id((int64_t)p_node_id));

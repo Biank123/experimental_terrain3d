@@ -51,6 +51,8 @@ void TerrainArea::_ready() {
 	add_to_group(sc_groups::volumes); // lets a TerrainScatter find this volume even when it is not a child of it
 	set_notify_transform(true);
 	if (get_curve().is_null()) {
+		// just added by the user: the editor sets the owner after this, and a saved, copied or undone node has a curve
+		if (Engine::get_singleton()->is_editor_hint() && get_owner() == nullptr) callable_mp(this, &TerrainArea::place_at_camera).call_deferred();
 		reset_to_circle(shape_radius); // new node: smooth closed circle (a path: a straight line) you can drag
 	} else if (get_curve()->is_closed() == path_node) {
 		get_curve()->set_closed(!path_node);
@@ -58,6 +60,15 @@ void TerrainArea::_ready() {
 	// terrain data may not be ready during the first _ready; drape once it is (also lifts volumes from older builds)
 	if (Engine::get_singleton()->is_editor_hint()) call_deferred("drape_on_terrain");
 	refresh_warnings();
+}
+
+void TerrainArea::place_at_camera() {
+	if (!is_inside_tree() || get_transform() != Transform3D()) return; // a script already placed it
+	Node *root = get_tree()->get_edited_scene_root();
+	if (!root || get_owner() != root) return;
+	TerrainScatter *ts = get_scatter();
+	Vector3 pos;
+	if (ts && ts->get_camera_ground(pos)) set_global_position(pos);
 }
 
 float TerrainArea::draped_height(float p_x, float p_z, float p_fallback) const {
