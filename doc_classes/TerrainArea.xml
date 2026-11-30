@@ -62,7 +62,7 @@
 			<param index="1" name="points" type="PackedVector3Array" />
 			<param index="2" name="settings" type="Dictionary" default="{}" />
 			<description>
-				Adds a sculpt stroke with one stamp per world position in [param points]. [param tool]: 0 Raise, 1 Lower, 2 Smooth, 3 Height, 4 Slope, 5 Paint texture, 6 Spray texture, 7 Autoshader, 8 Color, 9 Wetness, 10 Holes, 11 Navigation. [param settings] keys (all optional): [code]size[/code], [code]strength[/code] (0-1), [code]gamma[/code], [code]brush[/code] (file name), [code]rotation[/code], [code]height[/code], [code]subtract[/code], [code]texture[/code], [code]color[/code], [code]wetness[/code] (-1 to 1), [code]slope_from[/code], [code]slope_to[/code]. Not an undo step by itself.
+				Adds a sculpt stroke with one stamp per world position in [param points]. [param tool]: 0 Raise, 1 Lower, 2 Smooth, 3 Height, 4 Slope, 5 Paint texture, 6 Spray texture, 7 Autoshader, 8 Color, 9 Wetness, 10 Holes, 11 Navigation. [param settings] keys (all optional): [code]size[/code], [code]strength[/code] (1 = 100 %, may be higher), [code]gamma[/code], [code]brush[/code] (file name), [code]rotation[/code], [code]height[/code], [code]subtract[/code], [code]texture[/code], [code]color[/code], [code]wetness[/code] (-1 to 1), [code]slope_from[/code], [code]slope_to[/code]. Not an undo step by itself.
 			</description>
 		</method>
 		<method name="clear_strokes">

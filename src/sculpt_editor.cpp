@@ -347,7 +347,7 @@ int32_t ScatterSculptEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent>
 		if (Input::get_singleton()->is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)) return PASS; // freelook keys
 		switch (k) {
 			case KEY_BRACKETLEFT: settings.size = std::max(0.1f, settings.size * 0.9f); break;
-			case KEY_BRACKETRIGHT: settings.size = std::min(1000.f, settings.size * 1.1f); break;
+			case KEY_BRACKETRIGHT: settings.size = std::min(std::max(1000.f, settings.size), settings.size * 1.1f); break;
 			case KEY_R: set_tool(sc::SCULPT_RAISE); break;
 			case KEY_H: set_tool(sc::SCULPT_HEIGHT); break;
 			case KEY_S: set_tool(sc::SCULPT_SLOPE); break;
@@ -659,11 +659,15 @@ void SculptPanel::setup(TerrainArea *p_area) {
 
 	HFlowContainer *f = memnew(HFlowContainer);
 	add_child(f);
-	size = add_slider(f, "Size", "m", 0.1, 200.0, 0.1, "Brush size in metres. [ and ] change it too.");
+	size = add_slider(f, "Size", "m", 0.1, 200.0, 0.1, "Brush size in metres. [ and ] change it too. Type a value for more than 200 m.");
 	size->set_allow_greater(true);
-	strength = add_slider(f, "Strength", "%", 1.0, 100.0, 1.0, "How much one stamp does.");
-	gamma = add_slider(f, "Gamma", "", 0.1, 4.0, 0.01, "Above 1 the brush gets pointier, below 1 fuller.");
-	spin = add_slider(f, "Spin", "°", 0.0, 360.0, 1.0, "The brush's rotation.");
+	strength = add_slider(f, "Strength", "%", 0.1, 100.0, 0.1, "How much one stamp does. Type a value for more than 100 %.");
+	strength->set_allow_greater(true);
+	gamma = add_slider(f, "Gamma", "", 0.01, 4.0, 0.01, "Above 1 the brush gets pointier, below 1 fuller. Type a value for more than 4.");
+	gamma->set_allow_greater(true);
+	spin = add_slider(f, "Spin", "°", 0.0, 360.0, 0.1, "The brush's rotation. Type a value below 0 or above 360 to go further round.");
+	spin->set_allow_greater(true);
+	spin->set_allow_lesser(true);
 	for (EditorSpinSlider *s : { size, strength, gamma, spin }) s->connect("value_changed", callable_mp(this, &SculptPanel::on_value));
 	spin_mode = memnew(OptionButton);
 	spin_mode->add_item("Fixed spin");
