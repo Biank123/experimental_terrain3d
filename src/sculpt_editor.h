@@ -117,7 +117,7 @@ private:
 	std::vector<Button *> tools, brushes;
 	PackedStringArray brush_names;
 	std::vector<Ref<Texture2D>> thumbs;
-	Button *paint_toggle = nullptr, *pick_button = nullptr, *pick_a = nullptr, *pick_b = nullptr;
+	Button *paint_button = nullptr, *edit_button = nullptr, *pick_button = nullptr, *pick_a = nullptr, *pick_b = nullptr;
 	TextureRect *preview = nullptr;
 	Label *preview_name = nullptr, *info = nullptr;
 	EditorSpinSlider *size = nullptr, *strength = nullptr, *gamma = nullptr, *height = nullptr, *spin = nullptr, *wetness = nullptr, *amount = nullptr;
@@ -138,7 +138,8 @@ private:
 	TerrainArea *area() const;
 	EditorSpinSlider *add_slider(Control *p_parent, const char *p_label, const char *p_suffix, double p_min, double p_max, double p_step, const char *p_tip);
 	void sync();
-	void on_paint_toggled(bool p_on);
+	void on_mode(bool p_paint);
+	Label *mode_hint = nullptr;
 	void on_tool(int p_tool);
 	void on_brush(int p_index);
 	void on_brush_hover(int p_index);

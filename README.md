@@ -265,6 +265,7 @@ leaves a ridge or dent when the path goes; a paint area lies under the paths, so
 | `[` `]` | Brush size |
 | R / H / S | Raise / Height / Slope |
 | Esc, right-click | Drop the running stroke |
+| Esc, with no stroke running | Leave paint mode |
 
 - **Amount** (-2 to 2) scales everything the area does to the heights: 0.5 half, 0 off, -1 upside down.
 - **Slope:** pick point A and B and paint between them, or turn on **Draw** and drag from end to end.
@@ -272,7 +273,8 @@ leaves a ridge or dent when the path goes; a paint area lies under the paths, so
 - **`apply_order`:** Before paths (default): paths carve the area's ground and their textures cover its paint. After paths:
   the area shapes what a path carved, and its textures cover the path's. (A road or water **mesh** still lies on top.)
 - **`clip_to_outline`, `feather`:** keep strokes inside the outline with a soft edge. Moving the node, or the outline by
-  its centre handle, moves the strokes too. The **Painting** button switches the mouse to outline editing and back.
+  its centre handle, moves the strokes too. **Paint terrain** and **Edit outline** at the top of the inspector switch
+  the mouse between painting and outline editing.
 - **Fit outline** draws the outline around the strokes. **Collapse strokes** turns them into one stored layer: quick to
   update, but it no longer follows changes under it.
 - **`add_regions`** adds missing Terrain3D regions; **Remove empty added regions** on the TerrainScatter removes unused ones.

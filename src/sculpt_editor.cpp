@@ -347,6 +347,11 @@ int32_t ScatterSculptEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent>
 			redraw();
 			return STOP;
 		}
+		if (k == KEY_ESCAPE && !key->is_echo() && !painting) { // nothing running: leave paint mode
+			set_painting_mode(false);
+			if (plugin) plugin->update_overlays();
+			return STOP;
+		}
 		if (key->is_command_or_control_pressed() || key->is_alt_pressed() || key->is_shift_pressed() || painting) return PASS;
 		if (Input::get_singleton()->is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)) return PASS; // freelook keys
 		switch (k) {
@@ -486,6 +491,7 @@ void ScatterSculptEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 	else if (pick == PICK_SLOPE_A) t = "Click the slope's first point (A)";
 	else if (pick == PICK_SLOPE_B) t = "Click the slope's second point (B)";
 	text(Vector2(12.f, 64.f + fsize), message.is_empty() ? t : message, message.is_empty() ? Color(1, 1, 1) : Color(1.f, 0.7f, 0.35f));
+	text(Vector2(12.f, 70.f + 2 * fsize), "PAINT MODE  -  Esc: stop painting", Color(1.f, 0.75f, 0.4f));
 }
 
 // ------------------------------------------------------------------ panel actions
@@ -578,12 +584,39 @@ EditorSpinSlider *SculptPanel::add_slider(Control *p_parent, const char *p_label
 void SculptPanel::setup(TerrainArea *p_area) {
 	area_id = p_area->get_instance_id();
 	add_theme_constant_override("separation", 4);
-	paint_toggle = memnew(Button);
-	paint_toggle->set_toggle_mode(true);
-	paint_toggle->set_text("Paint");
-	paint_toggle->set_tooltip_text("On (Painting): left-drag in the viewport paints with the tool below.\nOff: the mouse edits the area's outline. Click to switch.\nCtrl reverses, Shift smooths, Alt+click picks, [ and ] change the size, R / H / S pick Raise / Height / Slope, Esc or right-click drops the running stroke.");
-	paint_toggle->connect("toggled", callable_mp(this, &SculptPanel::on_paint_toggled));
-	add_child(paint_toggle);
+	{ // the mode, as two buttons side by side: the active one is filled
+		HBoxContainer *modes = memnew(HBoxContainer);
+		modes->add_theme_constant_override("separation", 2);
+		add_child(modes);
+		Ref<ButtonGroup> mgroup;
+		mgroup.instantiate();
+		const Ref<StyleBoxFlat> on = scatter_selected_style();
+		auto mode_button = [&](const char *p_text, const char *p_tip, bool p_paint) {
+			Button *b = memnew(Button);
+			b->set_text(p_text);
+			b->set_tooltip_text(p_tip);
+			b->set_toggle_mode(true);
+			b->set_button_group(mgroup);
+			b->set_clip_text(true);
+			b->set_h_size_flags(Control::SIZE_EXPAND_FILL);
+			b->set_custom_minimum_size(Vector2(60, 32));
+			b->add_theme_stylebox_override("pressed", on);
+			b->add_theme_stylebox_override("hover_pressed", on);
+			b->add_theme_color_override("font_color", Color(0.6f, 0.6f, 0.6f));
+			b->add_theme_color_override("font_pressed_color", Color(1, 1, 1));
+			b->add_theme_color_override("font_hover_pressed_color", Color(1, 1, 1));
+			b->connect("pressed", callable_mp(this, &SculptPanel::on_mode).bind(p_paint));
+			modes->add_child(b);
+			return b;
+		};
+		paint_button = mode_button("Paint terrain", "Left-drag in the viewport paints with the tool below.\nCtrl reverses, Shift smooths, Alt+click picks, [ and ] change the size, R / H / S pick Raise / Height / Slope.\nEsc or right-click drops the running stroke.", true);
+		edit_button = mode_button("Edit outline", "Stop painting: the mouse selects as usual and edits the area's outline.\nPressing Esc in the viewport does the same.", false);
+	}
+	mode_hint = memnew(Label);
+	mode_hint->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	mode_hint->set_custom_minimum_size(Vector2(50, 0));
+	mode_hint->set_modulate(Color(1, 1, 1, 0.6f));
+	add_child(mode_hint);
 
 	HFlowContainer *row = memnew(HFlowContainer);
 	add_child(row);
@@ -773,11 +806,14 @@ void SculptPanel::_notification(int p_what) {
 void SculptPanel::sync() {
 	ScatterSculptEditor *e = ed();
 	TerrainArea *a = area();
-	if (!e || !a || !paint_toggle) return;
+	if (!e || !a || !paint_button) return;
 	syncing = true;
 	const ScatterSculptEditor::Settings &s = e->settings;
-	paint_toggle->set_pressed_no_signal(e->get_paint_mode_setting());
-	paint_toggle->set_text(e->get_paint_mode_setting() ? "Painting" : "Paint");
+	const bool on = e->get_paint_mode_setting();
+	paint_button->set_pressed_no_signal(on);
+	edit_button->set_pressed_no_signal(!on);
+	const String hint = on ? "Painting. To stop, press Esc in the viewport or click Edit outline." : "Not painting. Click Paint terrain, or a tool, to paint.";
+	if (mode_hint->get_text() != hint) mode_hint->set_text(hint);
 	for (int i = 0; i < (int)tools.size(); i++) tools[i]->set_pressed_no_signal(i == s.tool);
 	int cur = -1;
 	for (int i = 0; i < (int)brushes.size(); i++) {
@@ -875,8 +911,10 @@ void SculptPanel::on_texture(int p_id) {
 	sync();
 }
 
-void SculptPanel::on_paint_toggled(bool p_on) {
-	if (ScatterSculptEditor *e = ed()) e->set_painting_mode(p_on);
+void SculptPanel::on_mode(bool p_paint) {
+	if (ScatterSculptEditor *e = ed()) {
+		if (e->get_paint_mode_setting() != p_paint) e->set_painting_mode(p_paint);
+	}
 	if (ScatterEditorPlugin *p = ScatterEditorPlugin::get_singleton()) p->update_overlays();
 	sync();
 }
