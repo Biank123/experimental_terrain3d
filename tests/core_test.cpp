@@ -1283,6 +1283,35 @@ int main() {
 		}
 		std::vector<int> nearest;
 		std::vector<float> dist;
+		{ // a plain cliff (grade 3) without side walls: the fall keeps about its lip's width
+			RiverSim f;
+			f.cell = 0.5f;
+			f.manning = 0.05f;
+			f.resize(120, 80);
+			for (int z = 0; z < 80; z++)
+				for (int x = 0; x < 120; x++) {
+					const int i = f.idx(x, z);
+					const float xm = x * 0.5f, zm = std::fabs(z * 0.5f - 20.f);
+					f.b[i] = xm < 20.f ? 30.f - xm * 0.02f + (zm > 3.f ? std::min(3.f, (zm - 3.f) * 2.f) : 0.f) : xm < 28.f ? 29.6f - (xm - 20.f) * 3.f : 5.6f - (xm - 28.f) * 0.05f;
+					f.kind[i] = RiverSim::WATER;
+					if (x < 3 && zm <= 3.f) f.kind[i] = RiverSim::SOURCE;
+					if (x > 116) {
+						f.kind[i] = RiverSim::OUTLET;
+						f.outlet_level[i] = -100.f;
+					}
+				}
+			f.inflow = 4.f;
+			f.finish_setup();
+			for (int k = 0; k < 20000 && f.time < 120.0; k++) f.step(f.stable_dt(0.1f));
+			double total = 0.0, inside = 0.0;
+			for (int z = 0; z < 80; z++) { // two thirds down the face
+				const double q = f.qx[f.idx(51, z)];
+				total += q;
+				if (std::fabs(z * 0.5f - 20.f) <= 5.f) inside += q;
+			}
+			printf("      river sim, plain cliff: %.1f %% of the fall within 5 m of its line\n", 100.0 * inside / total);
+			CHECK(inside > 0.97 * total, "river sim: water falls down a cliff instead of spreading along it");
+		}
 		RiverSim m;
 		m.cell = 1.f;
 		m.resize(20, 20);

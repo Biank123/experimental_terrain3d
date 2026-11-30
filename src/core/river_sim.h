@@ -8,7 +8,8 @@
 //     any cell size;
 //   - the flow depth at a face is max(surface) - max(ground), so water pours over a step's lip with the depth it has
 //     there, not with the height of the drop;
-//   - a Froude limit (|q| <= Fr h sqrt(g h), Fr = 1): at a fall's lip the flow is critical, as at a real free overfall,
+//   - a Froude limit (|q| <= Fr h sqrt(g h), Fr = 1) on the whole flow, x and z together, so water that falls does not
+//     also run sideways along the face: at a fall's lip the flow is critical, as at a real free overfall,
 //     and on steep reaches the water can't race into a mm-thin sheet (the local inertial form is unstable there);
 //   - a little diffusion of the old flux with its neighbours (theta, de Almeida et al. 2012) against checkerboarding;
 //   - a volume limit: a cell never sends more water than it holds, so depths stay >= 0 and water is conserved.
@@ -105,36 +106,78 @@ struct RiverSim {
 		const float area = cell * cell;
 		const float g = gravity, n2 = manning * manning;
 		auto active = [&](int i) { return kind[i] != INACTIVE; };
-		// 1. face fluxes (local inertial, Manning friction, Froude limit)
-		auto face = [&](int a, int c, float q_old) {
+		// 1. face fluxes (local inertial, Manning friction, Froude limit). The friction and the limit act on the whole flow,
+		// not on x and z apart: on a fall the water has all its speed downhill and almost none left to spread sideways.
+		hx.assign(qx.size(), 0.f);
+		hz.assign(qz.size(), 0.f);
+		nqx.assign(qx.size(), 0.f);
+		nqz.assign(qz.size(), 0.f);
+		auto depth = [&](int a, int c) {
 			const bool aa = active(a), ac = active(c);
 			if (!aa && !ac) return 0.f;
 			const float ea = b[a] + (aa ? d[a] : 0.f), ec = b[c] + (ac ? d[c] : 0.f);
-			const float hf = std::max(ea, ec) - std::max(b[a], b[c]);
-			if (hf < 1e-4f) return 0.f;
-			const float slope = (ec - ea) / cell;
-			float q = (q_old - g * hf * p_dt * slope) / (1.f + g * p_dt * n2 * std::fabs(q_old) / std::pow(hf, 7.f / 3.f));
-			const float qmax = froude_max * hf * std::sqrt(g * hf);
-			q = std::min(qmax, std::max(-qmax, q));
-			if (!aa) q = std::min(q, 0.f); // dry ground outside the corridor sends nothing back
-			if (!ac) q = std::max(q, 0.f);
-			return q;
+			return std::max(0.f, std::max(ea, ec) - std::max(b[a], b[c]));
 		};
 		auto smoothed = [&](const std::vector<float> &f, int i, int step_, bool has_prev, bool has_next) {
 			if (theta >= 1.f || !has_prev || !has_next) return f[i];
 			return theta * f[i] + 0.5f * (1.f - theta) * (f[i - step_] + f[i + step_]);
 		};
-		nqx.assign(qx.size(), 0.f);
-		nqz.assign(qz.size(), 0.f);
+		// the flux after gravity, before friction and the limit
+		auto pushed = [&](int a, int c, float hf, float q_old) {
+			const float ea = b[a] + (active(a) ? d[a] : 0.f), ec = b[c] + (active(c) ? d[c] : 0.f);
+			float q = q_old - g * hf * p_dt * (ec - ea) / cell;
+			if (!active(a)) q = std::min(q, 0.f); // dry ground outside the corridor sends nothing back
+			if (!active(c)) q = std::max(q, 0.f);
+			return q;
+		};
 		for (int i : cells) {
 			const int x = i % nx, z = i / nx;
-			if (x + 1 < nx) nqx[i] = face(i, i + 1, smoothed(qx, i, 1, x > 0, x + 2 < nx));
-			if (z + 1 < nz) nqz[i] = face(i, i + nx, smoothed(qz, i, nx, z > 0, z + 2 < nz));
-			if (x > 0 && !active(i - 1)) nqx[i - 1] = face(i - 1, i, 0.f); // the face to an inactive neighbour isn't visited from it
-			if (z > 0 && !active(i - nx)) nqz[i - nx] = face(i - nx, i, 0.f);
+			if (x + 1 < nx && (hx[i] = depth(i, i + 1)) >= 1e-4f) nqx[i] = pushed(i, i + 1, hx[i], smoothed(qx, i, 1, x > 0, x + 2 < nx));
+			if (z + 1 < nz && (hz[i] = depth(i, i + nx)) >= 1e-4f) nqz[i] = pushed(i, i + nx, hz[i], smoothed(qz, i, nx, z > 0, z + 2 < nz));
+			// the face to an inactive neighbour isn't visited from it
+			if (x > 0 && !active(i - 1) && (hx[i - 1] = depth(i - 1, i)) >= 1e-4f) nqx[i - 1] = pushed(i - 1, i, hx[i - 1], 0.f);
+			if (z > 0 && !active(i - nx) && (hz[i - nx] = depth(i - nx, i)) >= 1e-4f) nqz[i - nx] = pushed(i - nx, i, hz[i - nx], 0.f);
 		}
-		qx.swap(nqx);
-		qz.swap(nqz);
+		// speed across a face: the mean of the two faces, running the other way, of the cell the water comes from
+		auto mean_speed = [&](const std::vector<float> &q, const std::vector<float> &h, int k0, int k1) {
+			float sq = 0.f, sh = 0.f;
+			for (int k : { k0, k1 })
+				if (k >= 0 && h[k] >= 1e-4f) {
+					sq += q[k];
+					sh += h[k];
+				}
+			return sh > 0.f ? sq / sh : 0.f;
+		};
+		auto limited = [&](float q, float hf, float cross, float cross_old, float q_old) {
+			const float w_old = q_old / hf;
+			const float mag_old = std::sqrt(w_old * w_old + cross_old * cross_old);
+			q /= 1.f + g * p_dt * n2 * mag_old / std::pow(hf, 4.f / 3.f);
+			const float w = q / hf, mag = std::sqrt(w * w + cross * cross), wmax = froude_max * std::sqrt(g * hf);
+			return mag > wmax ? q * (wmax / mag) : q;
+		};
+		lx.assign(qx.size(), 0.f);
+		lz.assign(qz.size(), 0.f);
+		auto do_x = [&](int i) { // between i and i + 1
+			const int z = i / nx;
+			if (hx[i] < 1e-4f) return;
+			const int from = nqx[i] >= 0.f ? i : i + 1, k0 = z > 0 ? from - nx : -1, k1 = z + 1 < nz ? from : -1;
+			lx[i] = limited(nqx[i], hx[i], mean_speed(nqz, hz, k0, k1), mean_speed(qz, hz, k0, k1), qx[i]);
+		};
+		auto do_z = [&](int i) { // between i and i + nx
+			const int x = i % nx;
+			if (hz[i] < 1e-4f) return;
+			const int from = nqz[i] >= 0.f ? i : i + nx, k0 = x > 0 ? from - 1 : -1, k1 = x + 1 < nx ? from : -1;
+			lz[i] = limited(nqz[i], hz[i], mean_speed(nqx, hx, k0, k1), mean_speed(qx, hx, k0, k1), qz[i]);
+		};
+		for (int i : cells) {
+			const int x = i % nx, z = i / nx;
+			if (x + 1 < nx) do_x(i);
+			if (z + 1 < nz) do_z(i);
+			if (x > 0 && !active(i - 1)) do_x(i - 1);
+			if (z > 0 && !active(i - nx)) do_z(i - nx);
+		}
+		qx.swap(lx);
+		qz.swap(lz);
 		// 2. a cell never sends more than it holds: scale its outgoing faces
 		scale.assign(d.size(), 1.f);
 		for (int i : cells) {
@@ -230,7 +273,7 @@ struct RiverSim {
 	float spill_share() const { return added > 0.0 ? (float)(spilled / added) : 0.f; }
 
 private:
-	std::vector<float> nqx, nqz, scale; // scratch, kept between steps
+	std::vector<float> nqx, nqz, lx, lz, hx, hz, scale; // scratch, kept between steps
 };
 
 // Marks the cells within p_radius[i] of the polyline (p_x, p_z per sample) as WATER and stores, per cell, the nearest

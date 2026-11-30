@@ -1886,10 +1886,10 @@ void ScatterPath::build_sim_mesh(const sc::RiverSim &S, const std::vector<int> *
 		const float down = bed_at((float)x + S.u[i] / sp, (float)z + S.v[i] / sp, S.b[i]);
 		drop[i] = std::max(0.f, (S.b[i] - down) / S.cell);
 	}
-	// on a fall the water is a few mm thick: keep it (it's shown at least MIN_SHOWN deep); a film that thin anywhere
-	// else is water creeping up a bank, which would draw the bank's stair-stepped grid outline
+	// a fall's sheet can be thin (it's shown at least MIN_SHOWN deep), but the film beside it is not drawn as a fall;
+	// thin water anywhere else is creeping up a bank, which would draw the bank's stair-stepped grid outline
 	for (int i : S.cells)
-		if (S.d[i] > 0.025f || (S.d[i] > 0.004f && drop[i] > 0.25f)) wet[i] = 1;
+		if (S.d[i] > 0.025f || (S.d[i] > 0.012f && drop[i] > 0.25f)) wet[i] = 1;
 	// surface: thin sheets (rapids) lifted to at least MIN_SHOWN above the ground, so the water and the terrain don't
 	// flicker through each other; then smoothed twice over the wet 3x3 (the grid's steps would show), never below that
 	const float MIN_SHOWN = 0.06f;

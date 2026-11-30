@@ -387,7 +387,7 @@ refraction, reflectivity, caustics and shore softness.
 Press **Simulate river** (or `sim_simulate_now`) to run a 2D shallow-water simulation of the carved channel in the
 background. It uses the local inertial scheme (as in LISFLOOD-FP) with Manning bed friction (`sim_roughness`, n =
 0.05 by default: a stony stream). Steady water settles at Manning's normal depth for the channel, and the result
-does not depend on `sim_resolution`. A Froude limit keeps the flow critical at a fall's lip, like a real overfall,
+does not depend on `sim_resolution`. A Froude limit keeps the flow critical at a fall's lip, like a real overfall, and the limit counts the whole flow, so water falls instead of spreading sideways along the face,
 so water on steep stretches stays a sheet instead of a film a few millimetres thick. The water mesh is then built from the result: pools in wide or flat stretches, fast shallow water on
 slopes, slower water at the banks, whitewater where the flow nears critical (falls, chutes, lips) rather than wherever
 it is fast, and waves that follow the current.
