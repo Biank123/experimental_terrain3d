@@ -1,115 +1,19 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<class name="ScatterVolume" inherits="Node3D" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+<class name="ScatterVolume" inherits="TerrainArea" deprecated="Use [TerrainArea] instead." xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
 	<brief_description>
-		A closed outline that limits where a [TerrainScatter] places things.
+		The old name of [TerrainArea], kept so older scenes load.
 	</brief_description>
 	<description>
-		Add as a child of a [TerrainScatter] node. A volume elsewhere in the scene also works: it is used by the first [TerrainScatter] in the scene, and a warning icon says so. With no [TerrainScatter] in the scene it does nothing and shows a warning. The curve is always treated as closed and is evaluated in world X and Z; its height does not matter. Positive volumes scatter inside the shape, negative volumes cut holes. A new volume starts as a smooth 10 m circle. You need at least 3 curve points.
-		[b]Editing in the viewport:[/b] select the volume and edit its outline with the mouse. Drag a point to move it (it follows the terrain surface), Shift+click to add a point on the nearest edge, Alt+click a point to delete it (refused below 3 points), double-click a point to switch between smooth and sharp, drag the centre cross to move the whole shape, and drag the diamond or use Ctrl+wheel over the shape to resize it. Every edit can be undone. The Outline tools at the top of the inspector have Edit outline (turn the editor off), Make smooth/sharp, Delete point and Reset to circle. Select a smooth point to see its two yellow tangent knobs; drag one to bend the curve there (the other side mirrors it).
-		[b]On the terrain:[/b] points and the outline sit [member surface_offset] above the ground. They are put back on it automatically when you sculpt underneath or move the volume (or its parent), so nothing ends up buried. Unselected volumes show a thin outline in their colour; click it to select the volume.
+		Works exactly like [TerrainArea]. Convert a node with the button in its inspector, or all of a scene's nodes with Convert to TerrainArea in the Scatter toolbar. Both can be undone.
 	</description>
 	<tutorials>
 	</tutorials>
 	<methods>
-		<method name="drape_on_terrain">
-			<return type="bool" />
-			<description>
-			Moves every curve point onto the terrain surface (plus a small lift), keeping its X and Z. Returns [code]false[/code] if any point could not be placed (no terrain, outside every region, over a hole) or the node is tilted. Does not trigger a re-scatter.
-			</description>
-		</method>
-		<method name="reset_to_circle">
+		<method name="convert_to_area">
 			<return type="void" />
-			<param index="0" name="radius" type="float" />
-			<param index="1" name="points" type="int" />
 			<description>
-			Replaces the outline with a smooth closed circle of [param radius] metres made of [param points] points (default 8), placed on the terrain surface when the terrain is known.
-			</description>
-		</method>
-		<method name="get_polygon_xz">
-			<return type="PackedVector2Array" />
-			<description>
-			Returns the outline in world X and Z (curve tessellated and transformed by this node's global transform). Empty if the curve has fewer than 3 points.
-			</description>
-		</method>
-		<method name="get_bounds">
-			<return type="AABB" />
-			<description>
-			Returns the bounding box of the outline in world space. Only X and Z are meaningful; empty if the curve has fewer than 3 points.
-			</description>
-		</method>
-		<method name="get_curve_data" qualifiers="const">
-			<return type="Array" />
-			<description>
-				The curve's points as [code][positions, in handles, out handles][/code], three [PackedVector3Array]s in this node's local space. The viewport editor stores this before and after each edit for undo and redo.
-			</description>
-		</method>
-		<method name="set_curve_data">
-			<return type="void" />
-			<param index="0" name="data" type="Array" />
-			<description>
-				Replaces the curve's points with data from [method get_curve_data]. The curve stays closed, and the scatter updates once, not once per point.
-			</description>
-		</method>
-		<method name="estimate_instance_count" qualifiers="const">
-			<return type="float" />
-			<description>
-				A rough number of instances this volume will hold: its area times the summed density of the enabled layers (that have mesh IDs) of its profile, or of the [TerrainScatter]'s profile. Filters, noise, edge falloff and overlap rules are ignored, so the real count is usually lower. 0 for negative or disabled volumes. Shown under the shape in the viewport.
+				Replaces this node by a [TerrainArea] with the same settings, children and name, as one undo step (editor only).
 			</description>
 		</method>
 	</methods>
-	<members>
-		<member name="curve" type="Curve3D" setter="set_curve" getter="get_curve">
-			The closed outline. Edit it in the viewport rather than here. (ScatterVolume used to be a Path3D; this is the same property, so scenes saved before load unchanged.)
-		</member>
-		<member name="surface_offset" type="float" setter="set_surface_offset" getter="get_surface_offset" default="0.5">
-			How far above the terrain the points and the outline sit, in metres. The same everywhere along the outline, and kept when the terrain under the volume changes or the volume moves. Only affects how the volume is shown and edited; scattering uses the outline in X/Z only.
-		</member>
-		<member name="enabled" type="bool" setter="set_enabled" getter="get_enabled" default="true">
-			Turn this area on or off. Turning it off clears what it scattered.
-		</member>
-		<member name="mode" type="int" setter="set_mode" getter="get_mode" default="0">
-			What the shape does:
-			[b]Scatter[/b] (0): the layers of its profile are scattered inside.
-			[b]Hole[/b] (1): nothing is scattered inside (paths, clearings, buildings). Holes have a hard edge and only apply together with a Scatter volume.
-			[b]Protect terrain[/b] (2): no TerrainScatter on this terrain changes the terrain inside (mounds, dips, and later paths and paint), wherever this volume sits in the scene. Use it to guard terrain you sculpted by hand. Scattering still happens inside unless [member also_block_scatter] is on. Drawn in blue.
-			The inspector shows only the settings of the chosen mode.
-		</member>
-		<member name="feather" type="float" setter="set_feather" getter="get_feather" default="4.0">
-			Protect terrain only. Metres inside the outline over which the protection fades in, so a change that runs into the area fades out instead of ending in a step.
-		</member>
-		<member name="also_block_scatter" type="bool" setter="set_also_block_scatter" getter="get_also_block_scatter" default="false">
-			Protect terrain only. Also acts as a Hole: nothing is scattered inside.
-		</member>
-		<member name="negative" type="bool" setter="set_negative" getter="get_negative" default="false">
-			Deprecated, use [member mode]. [code]true[/code] = Hole. Scenes saved before [member mode] existed load with it, then save [member mode] instead.
-		</member>
-		<member name="edge_falloff" type="float" setter="set_edge_falloff" getter="get_edge_falloff" default="3.0">
-			Distance in metres over which density fades to zero toward the edge. 0 = hard edge.
-		</member>
-		<member name="profile" type="ScatterProfile" setter="set_profile" getter="get_profile" default="null">
-			The layers used inside this shape. Leave empty to use the [TerrainScatter]'s profile.
-		</member>
-		<member name="scatter_node" type="NodePath" setter="set_scatter_node" getter="get_scatter_node" default="NodePath(&quot;&quot;)">
-			The [TerrainScatter] this volume belongs to. Empty = the nearest TerrainScatter above it in the scene tree (the usual case). Set it to keep a volume elsewhere in the scene, or to give a volume that sits under one TerrainScatter to another one.
-		</member>
-		<member name="shape_radius" type="float" setter="set_shape_radius" getter="get_shape_radius" default="10.0">
-			Radius in metres used when you reset the shape to a circle.
-		</member>
-		<member name="reset_shape_now" type="Callable" setter="" getter="get_btn_reset_shape">
-			Press to rebuild the outline as a circle of [member shape_radius]. It replaces the current points. The new points are placed on the terrain surface.
-		</member>
-		<member name="drape_now" type="Callable" setter="" getter="get_btn_drape">
-			Press to move every curve point onto the terrain surface (keeping its X and Z) so the outline and handles are visible on top of the ground. Run it again after sculpting the terrain; the outline does not follow the terrain by itself. Does not change which area is scattered.
-		</member>
-		<member name="baked_bounds" type="AABB" setter="set_baked_bounds" getter="get_baked_bounds" default="AABB(0, 0, 0, 0, 0, 0)">
-			Internal. The footprint this volume last scattered, so moving or shrinking it can clear what it left behind.
-		</member>
-	</members>
-	<signals>
-		<signal name="volume_changed">
-			<description>
-			Emitted when the shape, transform, [member enabled], [member negative], [member edge_falloff] or [member profile] changes.
-			</description>
-		</signal>
-	</signals>
 </class>

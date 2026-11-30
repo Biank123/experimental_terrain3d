@@ -6,6 +6,7 @@
 #include <godot_cpp/classes/scene_tree.hpp>
 #include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/classes/line_edit.hpp>
+#include <algorithm>
 #include <cmath>
 #include <godot_cpp/classes/v_separator.hpp>
 #include <godot_cpp/classes/h_separator.hpp>
@@ -15,12 +16,15 @@
 
 #include "scatter_inspector.h"
 #include "scatter_outline_editor.h"
+#include "sculpt_brushes.h"
+#include "sculpt_editor.h"
+#include <godot_cpp/classes/editor_settings.hpp>
 #include "scatter_status.h"
 #include <godot_cpp/classes/font.hpp>
 #include <godot_cpp/classes/style_box_flat.hpp>
 #include <godot_cpp/classes/input_event_mouse_button.hpp>
 #include "scatter_path.h"
-#include "scatter_volume.h"
+#include "terrain_area.h"
 #include "terrain_scatter.h"
 
 using namespace godot;
@@ -42,6 +46,8 @@ void ScatterEditorPlugin::_bind_methods() {}
 ScatterEditorPlugin::~ScatterEditorPlugin() {
 	delete outline;
 	outline = nullptr;
+	delete sculpt;
+	sculpt = nullptr;
 }
 
 TerrainScatter *ScatterEditorPlugin::get_target() const {
@@ -102,8 +108,27 @@ void ScatterEditorPlugin::_enter_tree() {
 	warnings_label->set_v_size_flags(Control::SIZE_SHRINK_CENTER);
 	toolbar->add_child(warnings_label);
 
-	// B2: outline editing, only while a ScatterVolume is selected (its tools are in the inspector, see create_outline_panel)
+	// B2: outline editing, only while a TerrainArea is selected (its tools are in the inspector, see create_outline_panel)
 	outline = new ScatterOutlineEditor(this);
+	sculpt = new ScatterSculptEditor(this); // E1
+	convert_button = memnew(Button);
+	convert_button->set_text("Convert to TerrainArea");
+	convert_button->set_tooltip_text("ScatterVolume is now called TerrainArea. Replaces every ScatterVolume of this scene by a TerrainArea with the same settings, children and name (one undo step). Not required: the old nodes keep working.");
+	convert_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_convert_pressed));
+	convert_button->hide();
+	toolbar->add_child(convert_button);
+	if (EditorInterface *ei = EditorInterface::get_singleton()) {
+		Ref<EditorSettings> es = ei->get_editor_settings();
+		if (es.is_valid() && !es->has_setting(SculptBrushes::EXTRA_SETTING)) es->set_setting(SculptBrushes::EXTRA_SETTING, String());
+		if (es.is_valid()) {
+			es->set_initial_value(SculptBrushes::EXTRA_SETTING, String(), false);
+			Dictionary info;
+			info["name"] = SculptBrushes::EXTRA_SETTING;
+			info["type"] = Variant::STRING;
+			info["hint"] = PROPERTY_HINT_GLOBAL_DIR;
+			es->add_property_info(info);
+		}
+	}
 
 	overwrite_dialog = memnew(ConfirmationDialog);
 	overwrite_dialog->set_title("Overwrite hand-painted instances?");
@@ -118,7 +143,7 @@ void ScatterEditorPlugin::_enter_tree() {
 	gizmo_plugin = Ref<EditorNode3DGizmoPlugin>(memnew(ScatterGizmoPlugin));
 	add_node_3d_gizmo_plugin(gizmo_plugin);
 
-	toolbar->hide(); // shown by _make_visible when a TerrainScatter or ScatterVolume is selected
+	toolbar->hide(); // shown by _make_visible when a TerrainScatter or TerrainArea is selected
 	add_control_to_container(CONTAINER_SPATIAL_EDITOR_BOTTOM, toolbar);
 	set_process(true);
 	set_force_draw_over_forwarding_enabled(); // P6: the paths' progress rings show in every 3D view
@@ -151,6 +176,9 @@ void ScatterEditorPlugin::_exit_tree() {
 	outline_panel_volume_id = 0;
 	outline_sections.clear();
 	if (outline) outline->set_volume(nullptr);
+	if (sculpt) sculpt->set_area(nullptr);
+	SculptBrushes::clear();
+	convert_button = nullptr;
 	edited_volume_id = 0;
 	if (overwrite_dialog) {
 		overwrite_dialog->queue_free();
@@ -162,19 +190,20 @@ void ScatterEditorPlugin::_exit_tree() {
 }
 
 bool ScatterEditorPlugin::_handles(Object *p_object) const {
-	return Object::cast_to<TerrainScatter>(p_object) || Object::cast_to<ScatterVolume>(p_object);
+	return Object::cast_to<TerrainScatter>(p_object) || Object::cast_to<TerrainArea>(p_object);
 }
 
 void ScatterEditorPlugin::_edit(Object *p_object) {
-	target_id = 0;
-	ScatterVolume *vol = Object::cast_to<ScatterVolume>(p_object);
+	TerrainArea *vol = Object::cast_to<TerrainArea>(p_object);
 	edited_volume_id = vol ? vol->get_instance_id() : 0;
+	if (sculpt) sculpt->set_area(vol && !vol->is_path() ? vol : nullptr); // ends a running stroke while its node is still the target
 	if (outline) outline->set_volume(vol);
 	if (vol && outline_panel_id && UtilityFunctions::instance_from_id((int64_t)outline_panel_id)) circle_radius->set_value(vol->get_shape_radius());
 	refresh_outline_toolbar();
+	target_id = 0;
 	if (TerrainScatter *ts = Object::cast_to<TerrainScatter>(p_object)) {
 		target_id = ts->get_instance_id();
-	} else if (ScatterVolume *v = Object::cast_to<ScatterVolume>(p_object)) {
+	} else if (TerrainArea *v = Object::cast_to<TerrainArea>(p_object)) {
 		// a volume is controlled by the TerrainScatter that uses it (may be null: the toolbar then says so)
 		if (TerrainScatter *ts = v->get_scatter()) target_id = ts->get_instance_id();
 	}
@@ -185,6 +214,7 @@ void ScatterEditorPlugin::_make_visible(bool p_visible) {
 	if (toolbar) toolbar->set_visible(p_visible);
 	if (!p_visible) {
 		edited_volume_id = 0;
+		if (sculpt) sculpt->set_area(nullptr);
 		if (outline) outline->set_volume(nullptr);
 		refresh_outline_toolbar();
 	}
@@ -192,7 +222,7 @@ void ScatterEditorPlugin::_make_visible(bool p_visible) {
 }
 
 // ------------------------------------------------------------------ B2 outline editor
-Control *ScatterEditorPlugin::create_outline_panel(ScatterVolume *p_volume) {
+Control *ScatterEditorPlugin::create_outline_panel(TerrainArea *p_volume) {
 	// Grouped rows, each with a dim heading on the left; a row's buttons wrap under its own heading
 	outline_sections.clear();
 	outline_box = memnew(VBoxContainer);
@@ -411,6 +441,7 @@ int32_t ScatterEditorPlugin::_forward_3d_gui_input(Camera3D *p_viewport_camera, 
 		}
 	}
 	if (!outline || edited_volume_id == 0) return AFTER_GUI_INPUT_PASS;
+	if (sculpt && sculpt->is_painting_mode()) return sculpt->gui_input(p_viewport_camera, p_event); // E1
 	const int32_t r = outline->gui_input(p_viewport_camera, p_event);
 	if (r == AFTER_GUI_INPUT_STOP) refresh_outline_toolbar();
 	return r;
@@ -486,7 +517,9 @@ void ScatterEditorPlugin::_forward_3d_force_draw_over_viewport(Control *p_overla
 
 void ScatterEditorPlugin::_forward_3d_draw_over_viewport(Control *p_viewport_control) {
 	Camera3D *cam = camera_for_overlay(p_viewport_control);
-	if (outline && edited_volume_id != 0) outline->draw(p_viewport_control, cam);
+	const bool painting = sculpt && sculpt->is_painting_mode(); // E1
+	if (outline && edited_volume_id != 0) outline->draw(p_viewport_control, cam, !painting);
+	if (painting) sculpt->draw(p_viewport_control, cam);
 	draw_progress_overlay(p_viewport_control, cam);
 }
 
@@ -815,6 +848,29 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 	refresh_outline_sections();
 }
 
+std::vector<ScatterVolume *> ScatterEditorPlugin::old_volumes() const {
+	std::vector<ScatterVolume *> out;
+	EditorInterface *ei = EditorInterface::get_singleton();
+	Node *root = ei ? ei->get_edited_scene_root() : nullptr;
+	if (!root || !root->get_tree()) return out;
+	TypedArray<Node> nodes = root->get_tree()->get_nodes_in_group(sc_groups::volumes);
+	for (int i = 0; i < nodes.size(); i++) {
+		ScatterVolume *v = Object::cast_to<ScatterVolume>((Object *)nodes[i]);
+		// only this scene's own nodes: one inside an instanced scene is converted in that scene
+		if (v && (v == root || v->get_owner() == root)) out.push_back(v);
+	}
+	return out;
+}
+
+void ScatterEditorPlugin::on_convert_pressed() {
+	std::vector<ScatterVolume *> v = old_volumes();
+	EditorInterface *ei = EditorInterface::get_singleton();
+	v.erase(std::remove(v.begin(), v.end(), Object::cast_to<ScatterVolume>(ei->get_edited_scene_root())), v.end()); // the scene root cannot be swapped
+	const int n = ScatterVolume::convert_nodes(v);
+	UtilityFunctions::print("TerrainScatter: converted ", n, " ScatterVolume node(s) to TerrainArea. Ctrl+Z undoes it.");
+	if (convert_button) convert_button->hide();
+}
+
 void ScatterEditorPlugin::on_pause_toggled(bool p_pressed) {
 	if (TerrainScatter *t = get_target()) t->set_pause_updates(p_pressed);
 	refresh_toolbar(true);
@@ -918,6 +974,7 @@ void ScatterEditorPlugin::_process(double p_delta) {
 	if (!toolbar || !toolbar->is_visible()) return;
 	if (outline && edited_volume_id != 0) {
 		outline->tick(p_delta);
+		if (sculpt) sculpt->tick(p_delta);
 		// keep the overlay glued to the terrain while the camera moves
 		if (EditorInterface *ei = EditorInterface::get_singleton()) {
 			bool moved = false;
@@ -942,6 +999,7 @@ void ScatterEditorPlugin::_process(double p_delta) {
 	if (warnings_timer <= 0.f) {
 		warnings_timer = 0.5f;
 		refresh_warnings_label();
+		if (convert_button) convert_button->set_visible(!old_volumes().empty());
 	}
 	TerrainScatter *t = get_target();
 	const bool busy = t && t->is_busy();

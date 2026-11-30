@@ -15,7 +15,7 @@
 #include "scatter_editor_plugin.h"
 #include "scatter_inspector.h"
 #include "scatter_resources.h"
-#include "scatter_volume.h"
+#include "terrain_area.h"
 #include "terrain_scatter.h"
 #include <godot_cpp/variant/transform3d.hpp>
 
@@ -48,9 +48,9 @@ PackedStringArray scatter_collect_warnings(TerrainScatter *p_scatter) {
 		}
 	};
 	add_profile(p_scatter->get_profile());
-	TypedArray<Node> vols = p_scatter->find_children("*", "ScatterVolume", true, false);
+	TypedArray<Node> vols = p_scatter->find_children("*", "TerrainArea", true, false);
 	for (int i = 0; i < vols.size(); i++) {
-		ScatterVolume *v = Object::cast_to<ScatterVolume>((Object *)vols[i]);
+		TerrainArea *v = Object::cast_to<TerrainArea>((Object *)vols[i]);
 		if (!v) continue;
 		const PackedStringArray vw = v->_get_configuration_warnings();
 		for (int k = 0; k < vw.size(); k++) add(String("Volume '") + String(v->get_name()) + "': " + vw[k]);
@@ -61,16 +61,17 @@ PackedStringArray scatter_collect_warnings(TerrainScatter *p_scatter) {
 
 // ------------------------------------------------------------------ gizmo
 bool ScatterGizmoPlugin::_has_gizmo(Node3D *p_node) const {
-	return Object::cast_to<TerrainScatter>(p_node) != nullptr || Object::cast_to<ScatterVolume>(p_node) != nullptr;
+	return Object::cast_to<TerrainScatter>(p_node) != nullptr || Object::cast_to<TerrainArea>(p_node) != nullptr;
 }
 
 void ScatterGizmoPlugin::_redraw(const Ref<EditorNode3DGizmo> &p_gizmo) {
 	p_gizmo->clear();
-	if (ScatterVolume *v = Object::cast_to<ScatterVolume>(p_gizmo->get_node_3d())) {
+	if (TerrainArea *v = Object::cast_to<TerrainArea>(p_gizmo->get_node_3d())) {
 		if (!volume_materials_ready) {
 			create_material("volume_scatter", Color(0.35f, 0.88f, 0.45f));
 			create_material("volume_hole", Color(0.95f, 0.33f, 0.28f));
 			create_material("volume_off", Color(0.62f, 0.62f, 0.62f));
+			create_material("volume_sculpt", Color(1.f, 0.6f, 0.2f));
 			create_material("volume_protect", Color(0.35f, 0.6f, 1.f));
 			create_material("path_road", Color(0.95f, 0.72f, 0.3f));
 			create_material("path_river", Color(0.3f, 0.8f, 0.95f));
@@ -106,7 +107,7 @@ void ScatterGizmoPlugin::_redraw(const Ref<EditorNode3DGizmo> &p_gizmo) {
 			w[i * 2] = inv.xform(world[i]);
 			w[i * 2 + 1] = inv.xform(world[(i + 1) % world.size()]);
 		}
-		const char *mat = !v->get_enabled() ? "volume_off" : (v->is_protect() ? "volume_protect" : (v->is_hole() ? "volume_hole" : "volume_scatter"));
+		const char *mat = !v->get_enabled() ? "volume_off" : (v->is_sculpt() ? "volume_sculpt" : v->is_protect() ? "volume_protect" : (v->is_hole() ? "volume_hole" : "volume_scatter"));
 		p_gizmo->add_lines(lines, get_material(mat, p_gizmo));
 		p_gizmo->add_collision_segments(lines); // click the outline to select the volume
 		return;

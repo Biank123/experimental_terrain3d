@@ -22,7 +22,7 @@
 #include "core/scatter_record.h"
 #include "scatter_resources.h"
 #include "scatter_path.h"
-#include "scatter_volume.h"
+#include "terrain_area.h"
 
 using namespace godot;
 
@@ -65,6 +65,16 @@ private:
 			bool painted = false;
 		};
 		std::map<std::pair<int, int>, PathCell> path_cells;
+		// E1: what this node's sculpt areas change, per cell
+		struct SculptCell {
+			std::vector<float> delta;
+			std::vector<uint32_t> mask, bits; // control map fields (empty = none)
+			std::vector<uint8_t> color_on; // colour map (empty = none)
+			std::vector<uint32_t> color;
+		};
+		std::map<std::pair<int, int>, SculptCell> sculpt_cells;
+		std::map<std::pair<int, int>, std::vector<uint32_t>> sculpt_colors; // region -> colour words without this node's changes
+		bool own_sculpt = false;
 		bool own_paths = false; // this node has paths (cells without a PathCell then get none)
 		std::shared_ptr<const sc::PathField> scatter_paths; // paths the layers react to (this and earlier nodes)
 		sc::Scene ground_scene; // terrain + protect only: finishes the ground of a cell when no volume scene exists
@@ -83,6 +93,9 @@ private:
 		bool has_paint = false; // D2: tex / blend hold this node's paint for the cell (tex -1 = none)
 		std::vector<int> tex;
 		std::vector<float> blend;
+		std::vector<uint32_t> mask, bits; // E1: control map fields of sculpt areas (empty = none)
+		std::vector<uint8_t> color_on; // E1: their colour map pixels (empty = none)
+		std::vector<uint32_t> color;
 	};
 	struct Batch {
 		std::shared_ptr<Snapshot> snap;
@@ -171,6 +184,7 @@ private:
 		std::map<sc::CellKey, UndoEntry> entries;
 		DeltaCells delta_before, delta_after; // F1
 		PaintCells paint_before, paint_after; // D2
+		PaintCells color_before, color_after; // E1
 		int64_t instances = 0; // instances held in the before-images (memory estimate)
 	};
 	struct Recorder {
@@ -180,6 +194,7 @@ private:
 		std::map<sc::CellKey, UndoEntry> entries;
 		DeltaCells delta_before; // F1: terrain-change cells as they were before the run
 		PaintCells paint_before; // D2
+		PaintCells color_before; // E1
 		int64_t instances = 0;
 	};
 	Recorder recorder;
@@ -247,19 +262,53 @@ private:
 		int cx = 0, cz = 0;
 		std::vector<int> tex;
 		std::vector<float> blend;
+		std::vector<uint32_t> mask, bits; // E1
 	};
 	std::map<std::pair<int, int>, std::vector<PaintJob>> paint_jobs; // region -> cells waiting to be painted
 	String get_paint_path() const;
 	void load_paint();
 	void save_paint();
-	void queue_paint_cell(int p_cx, int p_cz, const int *p_tex, const float *p_blend, int p_region_size);
+	void queue_paint_cell(int p_cx, int p_cz, const int *p_tex, const float *p_blend, int p_region_size, const std::vector<uint32_t> *p_mask = nullptr, const std::vector<uint32_t> *p_bits = nullptr);
+	// E1: the colour map of sculpt areas (paint tools Color and Wetness), kept like the paint (scatter_terrain_color_<uid>.dat)
+	sc::PaintStore color;
+	bool color_loaded = false, color_dirty = false, color_warned = false;
+	String color_loaded_path;
+	struct ColorJob {
+		int cx = 0, cz = 0;
+		std::vector<uint8_t> on, touch; // touch empty = the whole cell
+		std::vector<uint32_t> val;
+	};
+	std::map<std::pair<int, int>, std::vector<ColorJob>> color_jobs;
+	String get_color_path() const;
+	void load_color();
+	void save_color();
+	void queue_color_cell(int p_cx, int p_cz, const std::vector<uint8_t> &p_on, const std::vector<uint32_t> &p_val, int p_region_size);
+	void flush_colors(Object *p_terrain);
+	// E1 sculpt areas (terrain_sculpt.cpp)
+	struct LivePaint { // a cell being painted right now: only touched pixels change
+		std::vector<uint8_t> touch;
+		std::vector<uint32_t> mask, bits;
+	};
+	sc::DeltaStore sculpt_before; // what the areas before the paths add, for get_base_height
+	bool sculpt_before_valid = false;
+	uint64_t sculpt_live_id = 0; // the area being painted (updates wait until the stroke ends)
+	std::set<std::pair<int, int>> sculpt_live_cells; // cells the running stroke changed
+	std::set<std::pair<int, int>> sculpt_live_regions; // regions it changed (collision and height range follow at its end)
+	Array added_regions; // regions sculpt areas added (Vector2i)
+	std::vector<TerrainArea *> find_sculpts() const; // enabled, in scene-tree order
+	std::shared_ptr<SculptCache> ensure_sculpt(TerrainArea *p_area, Snapshot &r_snap, Object *p_data);
+	float sculpt_weight(const TerrainArea *p_area, const SculptCache &p_cache, size_t p_index, float p_x, float p_z, const std::vector<std::shared_ptr<const sc::Mask>> &p_protect) const;
+	void build_sculpt(Snapshot &r_snap, const std::vector<TerrainArea *> &p_areas, bool p_after, std::map<std::pair<int, int>, float *> &r_heights, std::map<std::pair<int, int>, uint32_t *> &r_controls, Object *p_data);
+	void mark_dependents(const AABB &p_area); // paths and sculpt areas over changed ground are redone as a whole
+	const std::vector<uint32_t> *sculpt_region_colors(Snapshot &r_snap, Object *p_data, int p_rx, int p_rz);
+	void sculpt_live_write(TerrainArea *p_area, const sc::SculptRect &p_rect, const std::vector<float> &p_before, const std::vector<uint32_t> &p_control_before, const std::vector<uint32_t> &p_color_before);
 	void flush_controls(Object *p_terrain);
 	// heights, then paint, then the stack cascade
 	void flush_ground(Object *p_terrain);
 	void cascade_ground_changes();
 	// D2 undo: reads / writes the control words of cells (grouped per region)
-	void read_control_cells(Object *p_terrain, const std::vector<std::pair<int, int>> &p_cells, std::map<std::pair<int, int>, std::vector<uint32_t>> &r_out) const;
-	void write_control_cells(Object *p_terrain, const std::map<std::pair<int, int>, const std::vector<uint32_t> *> &p_cells);
+	void read_control_cells(Object *p_terrain, const std::vector<std::pair<int, int>> &p_cells, std::map<std::pair<int, int>, std::vector<uint32_t>> &r_out, bool p_color = false) const;
+	void write_control_cells(Object *p_terrain, const std::map<std::pair<int, int>, const std::vector<uint32_t> *> &p_cells, bool p_color = false);
 	String get_delta_path() const;
 	void load_delta();
 	void save_delta();
@@ -268,7 +317,8 @@ private:
 	void write_delta_cell(int p_cx, int p_cz, const float *p_new, int p_region_size);
 	// Writes the queued height differences into Terrain3D (one pass per region), updates its maps and collision, and
 	// tells the later nodes of the stack which cells changed under them.
-	void flush_heights(Object *p_terrain);
+	void flush_heights(Object *p_terrain, bool p_live = false);
+	void finish_heights(Object *p_terrain, const std::set<std::pair<int, int>> &p_regions); // height range and collision
 	// D5: masks of the enabled protect-terrain volumes of every node on this terrain.
 	std::vector<std::shared_ptr<const sc::Mask>> collect_protect_masks(Object *p_terrain) const;
 	// D5: a protect area changed: every other node on the terrain redoes those cells.
@@ -291,8 +341,8 @@ private:
 	// D3: path fields for the layers, and this node's path carve / paint carved into the snapshot's heights
 	void build_paths(Snapshot &r_snap, const std::vector<ScatterPath *> &p_own, std::map<std::pair<int, int>, float *> &r_heights);
 	void queue_rect(float x0, float z0, float x1, float z1);
-	std::vector<ScatterVolume *> find_volumes() const; // areas only (no paths)
-	std::vector<ScatterVolume *> find_shapes() const; // volumes and paths (D3): everything whose changes are tracked
+	std::vector<TerrainArea *> find_volumes() const; // areas only (no paths)
+	std::vector<TerrainArea *> find_shapes() const; // volumes and paths (D3): everything whose changes are tracked
 public:
 	std::vector<ScatterPath *> find_paths() const; // D3, in scene-tree order
 private:
@@ -387,7 +437,7 @@ public:
 	void set_redraw_after_scatter(bool v) { redraw_after_scatter = v; }
 	bool get_redraw_after_scatter() const { return redraw_after_scatter; }
 
-	// Inspector buttons: tool-button properties (a Callable the inspector calls), see ScatterVolume for why not bools
+	// Inspector buttons: tool-button properties (a Callable the inspector calls), see TerrainArea for why not bools
 	Callable get_btn_scatter_all() const { return Callable(const_cast<TerrainScatter *>(this), "scatter_all"); }
 	Callable get_btn_clear_all() const { return Callable(const_cast<TerrainScatter *>(this), "clear_all"); }
 
@@ -427,8 +477,8 @@ public:
 	// B5b: names of the isolated layers in this node's profile and its volumes' profiles (empty = none isolated).
 	PackedStringArray get_isolated_layer_names() const;
 	// A volume or path leaves the tree (deleted, cut, moved): everything it covered is redone at once, so its terrain
-	// changes, paint and instances go with it. Called by ScatterVolume.
-	void on_shape_exit(ScatterVolume *p_shape);
+	// changes, paint and instances go with it. Called by TerrainArea.
+	void on_shape_exit(TerrainArea *p_shape);
 	// F1: terrain changes (mounds and dips of layers with a terrain_influence; later: paths, flatten). Editor only.
 	void set_terrain_changes(bool v);
 	bool get_terrain_changes() const { return terrain_changes; }
@@ -440,6 +490,26 @@ public:
 	// F1: this node's delta (loaded on first use). Later nodes read it to rebuild their starting terrain.
 	const sc::DeltaStore &terrain_delta();
 	const sc::PaintStore &terrain_paint(); // D2
+	const sc::PaintStore &terrain_color(); // E1
+	void _set_color_data(const PackedByteArray &p_data);
+	PackedByteArray _get_color_data() const;
+	// E1: painting a stroke into a sculpt area, live. begin: true when the area can be painted. stamps: applies the stamps
+	// from p_from on and shows them at once. end: the stroke was committed (p_keep, with its bytes' hash) or dropped.
+	bool sculpt_live_begin(TerrainArea *p_area, int p_tool);
+	void sculpt_live_stamps(TerrainArea *p_area, const sc::SculptStroke &p_stroke, size_t p_from);
+	void sculpt_live_end(TerrainArea *p_area, bool p_keep, uint64_t p_hash);
+	bool is_sculpting() const { return sculpt_live_id != 0; }
+	// The strokes (and fill) of an area as one stored height stroke, for Collapse strokes. Empty when there is nothing.
+	PackedByteArray sculpt_collapse(TerrainArea *p_area);
+	// Adds the regions missing under p_area (world X/Z). Returns how many.
+	int sculpt_add_regions(const AABB &p_area);
+	void sculpt_add_regions_for(const TerrainArea *p_area);
+	void set_added_regions(const Array &v) { added_regions = v; }
+	Array get_added_regions() const { return added_regions; }
+	// Removes the regions sculpt areas added that hold nothing (flat, unpainted, no instances). Returns how many.
+	int remove_empty_added_regions();
+	void _remove_added_regions_pressed() { remove_empty_added_regions(); }
+	Callable get_btn_remove_regions() const { return Callable(const_cast<TerrainScatter *>(this), "_remove_added_regions_pressed"); }
 	void _set_paint_data(const PackedByteArray &p_data);
 	PackedByteArray _get_paint_data() const;
 	// F1 internal (undo of Bake): replaces the stored delta without touching the terrain.

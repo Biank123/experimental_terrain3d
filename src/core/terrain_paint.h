@@ -81,13 +81,16 @@ struct PaintStore {
 
 	// Applies new paint to one cell. r_cur: the cell's 32 x 32 control words as they are now (changed in place).
 	// p_tex: texture per pixel (-1 = no paint), p_blend 0..1. p_auto_base (may be null): per pixel, the texture an
-	// autoshaded pixel gets as its base when it is painted (-1 = leave it). Returns true when a word changed.
-	bool apply_cell(int cx, int cz, uint32_t *r_cur, const int *p_tex, const float *p_blend, const int *p_auto_base = nullptr) {
+	// autoshaded pixel gets as its base when it is painted (-1 = leave it). p_mask / p_bits (may be null, E1): per pixel,
+	// fields a sculpt area sets under that paint. Returns true when a word changed.
+	bool apply_cell(int cx, int cz, uint32_t *r_cur, const int *p_tex, const float *p_blend, const int *p_auto_base = nullptr,
+			const uint32_t *p_mask = nullptr, const uint32_t *p_bits = nullptr) {
 		auto it = cells.find({ cx, cz });
 		PaintCell *c = it == cells.end() ? nullptr : &it->second;
 		bool changed = false;
 		for (int k = 0; k < PIXELS; k++) {
-			const bool want = p_tex && p_tex[k] >= 0;
+			const bool tex = p_tex && p_tex[k] >= 0;
+			const bool want = tex || (p_mask && p_mask[k]);
 			bool had = c && c->on[k];
 			uint32_t base = r_cur[k];
 			if (had) {
@@ -98,9 +101,9 @@ struct PaintStore {
 				}
 			}
 			if (want) {
-				uint32_t under = base;
-				if (p_auto_base && ctl::is_auto(base) && p_auto_base[k] >= 0) under = ctl::deauto(base, p_auto_base[k]);
-				const uint32_t v = ctl::compose(under, p_tex[k], p_blend[k]);
+				uint32_t under = p_mask ? (base & ~p_mask[k]) | (p_bits[k] & p_mask[k]) : base;
+				if (tex && p_auto_base && ctl::is_auto(under) && p_auto_base[k] >= 0) under = ctl::deauto(under, p_auto_base[k]);
+				const uint32_t v = tex ? ctl::compose(under, p_tex[k], p_blend[k]) : under;
 				if (!c) {
 					c = &cells[{ cx, cz }];
 				}
@@ -117,6 +120,35 @@ struct PaintStore {
 					r_cur[k] = base;
 					changed = true;
 				}
+			}
+		}
+		if (c && !c->any()) cells.erase({ cx, cz });
+		return changed;
+	}
+
+	// E1: whole words per pixel (the colour map of sculpt areas). p_on[k] = 0: no change here, what was written before is
+	// taken back. p_touch (may be null): only pixels with a non-zero entry are looked at (live painting).
+	bool apply_values(int cx, int cz, uint32_t *r_cur, const uint8_t *p_on, const uint32_t *p_val, const uint8_t *p_touch = nullptr) {
+		auto it = cells.find({ cx, cz });
+		PaintCell *c = it == cells.end() ? nullptr : &it->second;
+		bool changed = false;
+		for (int k = 0; k < PIXELS; k++) {
+			if (p_touch && !p_touch[k]) continue;
+			const bool had = c && c->on[k] && r_cur[k] == c->written[k];
+			const uint32_t base = had ? c->orig[k] : r_cur[k];
+			uint32_t v = base;
+			if (p_on && p_on[k]) {
+				v = p_val[k];
+				if (!c) c = &cells[{ cx, cz }];
+				c->orig[k] = base;
+				c->written[k] = v;
+				c->on[k] = 1;
+			} else if (c) {
+				c->on[k] = 0;
+			}
+			if (r_cur[k] != v) {
+				r_cur[k] = v;
+				changed = true;
 			}
 		}
 		if (c && !c->any()) cells.erase({ cx, cz });

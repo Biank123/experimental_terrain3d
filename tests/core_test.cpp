@@ -1,3 +1,4 @@
+#include "../src/core/terrain_sculpt.h"
 #include "../src/core/scatter_core.h"
 #include "../src/core/scatter_record.h"
 #include "../src/core/collision_stream.h"
@@ -1454,6 +1455,133 @@ int main() {
 		}
 		ps.apply_cell(0, 0, cur.data(), none.data(), bl.data(), ab.data());
 		CHECK(repaint_ok && cur[0] == autow, "D2/D3: changing the paint texture on autoshaded ground shows every time, removing it brings the autoshader back");
+	}
+
+	// ---------------------------------------------------------------- E1 sculpt areas
+	{
+		const int W = 96;
+		auto make = [&](SculptField &f, float slope) {
+			SculptRect r; r.x0 = 0; r.z0 = 0; r.x1 = W; r.z1 = W;
+			f.setup(r, 1.f);
+			f.base.resize(W * W);
+			for (int z = 0; z < W; z++) for (int x = 0; x < W; x++) f.base[z * W + x] = 5.f + slope * x + 0.7f * std::sin(x * 0.9f) * std::cos(z * 0.8f);
+			f.reset();
+		};
+		auto flat = std::make_shared<Brush>(); flat->w = flat->h = 1; flat->a = { 1.f };
+		auto soft = Brush::round(32);
+		SculptXform id;
+		auto stroke = [](int tool, float size, float strength) { SculptStroke s; s.tool = tool; s.size = size; s.strength = strength; return s; };
+
+		SculptStroke s = stroke(SCULPT_HEIGHT, 20.f, 1.f);
+		s.height = 12.f; s.stamps.push_back({ 48.f, 48.f, 0.f }); s.brush = "circle0.exr"; s.ax = 3.f; s.texture = 7; s.color[1] = 0.25f;
+		SculptStroke p;
+		CHECK(SculptStroke::parse(s.serialize(), p) && p.serialize() == s.serialize() && p.brush == "circle0.exr" && p.stamps.size() == 1 && p.texture == 7, "E1: a stroke survives saving and loading");
+		std::string cut = s.serialize();
+		bool bad_ok = true;
+		for (size_t n = 0; n < cut.size(); n++) bad_ok = bad_ok && !SculptStroke::parse(cut.substr(0, n), p);
+		CHECK(bad_ok && !SculptStroke::parse(cut + "x", p), "E1: a truncated or overlong stroke is refused");
+
+		SculptField a, b;
+		make(a, 0.1f); make(b, 0.4f);
+		a.apply(s, 0, id, *flat); b.apply(s, 0, id, *flat);
+		CHECK(a.cur[48 * W + 48] == 12.f && b.cur[48 * W + 48] == 12.f, "E1: Height reaches its target whatever the ground under it");
+		CHECK(a.cur[10 * W + 10] == a.base[10 * W + 10], "E1: nothing changes outside the brush");
+
+		make(a, 0.f); make(b, 0.f);
+		SculptStroke up = stroke(SCULPT_RAISE, 16.f, 0.5f), dn = stroke(SCULPT_LOWER, 16.f, 0.5f);
+		for (int k = 0; k < 10; k++) up.stamps.push_back({ 30.f + 2 * k, 40.f, 0.1f * k });
+		dn.stamps = up.stamps;
+		a.apply(up, 0, id, *soft);
+		CHECK(a.cur[40 * W + 40] > a.base[40 * W + 40] + 0.3f, "E1: Raise raises");
+		a.apply(dn, 0, id, *soft);
+		float worst = 0.f;
+		for (int i = 0; i < W * W; i++) worst = std::max(worst, std::fabs(a.cur[i] - a.base[i]));
+		CHECK(worst < 1e-4f, "E1: Lower undoes the same Raise");
+
+		// live painting (a few stamps at a time) equals replaying the stroke
+		SculptStroke sm = stroke(SCULPT_SMOOTH, 18.f, 0.6f);
+		for (int k = 0; k < 24; k++) sm.stamps.push_back({ 20.f + 2 * k, 50.f, 0.2f * k });
+		make(a, 0.2f); make(b, 0.2f);
+		a.apply(up, 0, id, *soft); a.apply(sm, 0, id, *soft);
+		b.apply(up, 0, id, *soft);
+		SculptStroke part = sm; part.stamps.clear();
+		for (const SculptStamp &st : sm.stamps) { part.stamps.push_back(st); b.apply(part, part.stamps.size() - 1, id, *soft); }
+		CHECK(a.cur == b.cur, "E1: stamps applied one by one give the same heights as a replay");
+		float ra = 0.f, rb = 0.f;
+		for (int x = 30; x < 60; x++) { ra += std::fabs(a.base[50 * W + x + 1] - 2 * a.base[50 * W + x] + a.base[50 * W + x - 1]); rb += std::fabs(a.cur[50 * W + x + 1] - 2 * a.cur[50 * W + x] + a.cur[50 * W + x - 1]); }
+		CHECK(rb < 0.6f * ra, "E1: Smooth smooths");
+
+		// a bigger field (the area grew) does not change the result
+		SculptField big; { SculptRect r; r.x0 = -20; r.z0 = -20; r.x1 = W + 20; r.z1 = W + 20; big.setup(r, 1.f); }
+		for (int z = -20; z < W + 20; z++) for (int x = -20; x < W + 20; x++) big.base.push_back(5.f + 0.2f * x + 0.7f * std::sin(x * 0.9f) * std::cos(z * 0.8f));
+		big.reset(); big.apply(up, 0, id, *soft); big.apply(sm, 0, id, *soft);
+		bool same = true;
+		for (int z = 2; z < W - 2; z++) for (int x = 2; x < W - 2; x++) same = same && big.cur[big.index(x, z)] == a.cur[z * W + x];
+		CHECK(same, "E1: the result does not depend on how large the evaluated field is");
+
+		// moved area: the strokes move with it
+		SculptXform mv; mv.ox = 10.f; mv.oz = 5.f;
+		make(a, 0.f); for (float &v : a.base) v = 1.f; a.reset(); b = a;
+		a.apply(up, 0, id, *soft); b.apply(up, 0, mv, *soft);
+		CHECK(std::fabs(a.cur[40 * W + 40] - b.cur[45 * W + 50]) < 1e-4f, "E1: strokes follow the area when it moves");
+
+		SculptStroke sl = stroke(SCULPT_SLOPE, 60.f, 1.f);
+		sl.ax = 20; sl.az = 48; sl.ah = 0; sl.bx = 70; sl.bz = 48; sl.bh = 10; sl.stamps.push_back({ 45, 48, 0 });
+		a.apply(sl, 0, id, *flat);
+		CHECK(std::fabs(a.cur[48 * W + 45] - 5.f) < 1e-3f && std::fabs(a.cur[48 * W + 30] - 2.f) < 1e-3f, "E1: Slope makes an even ramp between its points");
+
+		a.base[48 * W + 48] = NAN; a.reset(); a.apply(s, 0, id, *flat); a.apply(sm, 0, id, *soft);
+		CHECK(std::isnan(a.cur[48 * W + 48]) && !std::isnan(a.cur[48 * W + 49]), "E1: pixels without terrain stay empty and do not spread");
+
+		// collapsed strokes
+		SculptStroke ras; ras.tool = SCULPT_RASTER; ras.rx = 10; ras.rz = 10; ras.rw = ras.rh = 4; ras.raster.assign(16, 2.f);
+		make(a, 0.f); a.apply(ras, 0, id, *flat);
+		CHECK(std::fabs(a.cur[11 * W + 11] - a.base[11 * W + 11] - 2.f) < 1e-5f && a.cur[30 * W + 30] == a.base[30 * W + 30], "E1: a collapsed layer adds its stored heights");
+
+		// fill
+		make(a, 0.3f);
+		SculptFill f; f.tool = SCULPT_HEIGHT; f.height = 3.f;
+		a.fill(f, [](float x, float z) { return x < 50.f ? 1.f : 0.f; });
+		CHECK(a.cur[20 * W + 20] == 3.f && a.cur[20 * W + 60] == a.base[20 * W + 60], "E1: Fill Height levels the outline only");
+		make(a, 0.3f);
+		f = SculptFill(); f.tool = SCULPT_SLOPE;
+		a.fill(f, [](float, float) { return 1.f; });
+		CHECK(std::fabs((a.cur[50 * W + 80] - a.cur[50 * W + 10]) - 0.3f * 70) < 1.f, "E1: Fill Slope without points fits the ground");
+
+		// paint words
+		make(a, 0.f); a.control_base.assign(W * W, (2u << 27) | (3u << 22) | 1u); a.color_base.assign(W * W, 0x80FFFFFFu); a.reset();
+		SculptStroke pt = stroke(SCULPT_PAINT, 10.f, 1.f); pt.texture = 9; pt.stamps.push_back({ 40, 40, 0 });
+		a.apply(pt, 0, id, *flat);
+		uint32_t cw = a.control[40 * W + 40];
+		CHECK((cw >> 27) == 9 && !(cw & 1u) && ((cw >> 22) & 31) == 3, "E1: Paint sets the base texture and leaves the autoshader");
+		CHECK(sctl::changed_fields(a.control_base[40 * W + 40], cw) == (sctl::BASE | sctl::AUTO), "E1: only the changed fields are patched");
+		SculptStroke ho = stroke(SCULPT_HOLES, 10.f, 1.f); ho.stamps = pt.stamps; a.apply(ho, 0, id, *flat);
+		CHECK(a.control[40 * W + 40] & sctl::HOLE, "E1: Holes cuts a hole");
+		ho.subtract = true; a.apply(ho, 0, id, *flat);
+		CHECK(!(a.control[40 * W + 40] & sctl::HOLE), "E1: Holes closes it again");
+		SculptStroke sp = stroke(SCULPT_SPRAY, 10.f, 1.f); sp.texture = 12; for (int k = 0; k < 10; k++) sp.stamps.push_back({ 40, 40, 0 });
+		a.apply(sp, 0, id, *flat);
+		CHECK(((a.control[40 * W + 40] >> 22) & 31) == 12 && ((a.control[40 * W + 40] >> 14) & 255) == 255, "E1: Spray builds up its overlay texture");
+		SculptStroke co = stroke(SCULPT_COLOR, 10.f, 1.f); co.color[0] = 1; co.color[1] = 0; co.color[2] = 0; co.stamps = pt.stamps; a.apply(co, 0, id, *flat);
+		CHECK(a.color[40 * W + 40] == 0x800000FFu, "E1: Color keeps the wetness");
+		SculptStroke we = stroke(SCULPT_WETNESS, 10.f, 1.f); we.wetness = 1.f; we.stamps = pt.stamps; a.apply(we, 0, id, *flat);
+		CHECK(a.color[40 * W + 40] == 0x000000FFu, "E1: Wetness keeps the colour");
+
+		// patches and values in the paint store
+		std::vector<uint32_t> cur(1024, 5u << 27), mask(1024, 0), bits(1024, 0);
+		mask[3] = sctl::HOLE; bits[3] = sctl::HOLE; mask[4] = sctl::BASE; bits[4] = 8u << 27;
+		std::vector<int> tx(1024, -1); std::vector<float> bl(1024, 0.f); tx[4] = 2; bl[4] = 1.f;
+		PaintStore ps;
+		ps.apply_cell(0, 0, cur.data(), tx.data(), bl.data(), nullptr, mask.data(), bits.data());
+		CHECK((cur[3] & sctl::HOLE) && (cur[4] >> 27) == 8 && ctl::overlay(cur[4]) == 2 && cur[5] == 5u << 27, "E1: path paint goes on top of sculpt paint");
+		ps.apply_cell(0, 0, cur.data(), nullptr, nullptr);
+		CHECK(cur[3] == 5u << 27 && cur[4] == 5u << 27 && ps.empty(), "E1: removing both restores the original words");
+		std::vector<uint8_t> on(1024, 0); on[7] = 1; std::vector<uint32_t> val(1024, 123u);
+		ps.apply_values(0, 0, cur.data(), on.data(), val.data());
+		val[7] = 456u; ps.apply_values(0, 0, cur.data(), on.data(), val.data());
+		const bool painted = cur[7] == 456u;
+		ps.apply_values(0, 0, cur.data(), nullptr, nullptr);
+		CHECK(painted && cur[7] == 5u << 27 && ps.empty(), "E1: colour values are repainted and taken back exactly");
 	}
 
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);

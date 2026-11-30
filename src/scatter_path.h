@@ -12,7 +12,7 @@
 #include <godot_cpp/variant/packed_vector3_array.hpp>
 #include <memory>
 
-#include "scatter_volume.h"
+#include "terrain_area.h"
 
 using namespace godot;
 
@@ -21,12 +21,12 @@ struct RiverSim;
 struct StepMark;
 }
 
-// D3: a road or river. An open centre line, edited in the viewport like a ScatterVolume (same editor, same draping);
+// D3: a road or river. An open centre line, edited in the viewport like a TerrainArea (same editor, same draping);
 // child of a TerrainScatter, which carves and paints it through its terrain changes (F1): moving or deleting the path
 // heals the old trench. Paths are applied in scene-tree order; where two overlap, the later one wins (road over river
 // = a ford). Layers react to paths with ScatterLayer.path_rule.
-class ScatterPath : public ScatterVolume {
-	GDCLASS(ScatterPath, ScatterVolume);
+class ScatterPath : public TerrainArea {
+	GDCLASS(ScatterPath, TerrainArea);
 
 private:
 	int path_mode = 0; // 0 Road, 1 River, 2 Custom
@@ -312,7 +312,7 @@ public:
 	SP_SIM_PROP(PackedFloat32Array, sim_levels)
 	SP_SIM_PROP(bool, sim_in_master)
 #undef SP_SIM_PROP
-	// inspector buttons (tool-button properties, see ScatterVolume)
+	// inspector buttons (tool-button properties, see TerrainArea)
 	Callable get_btn_simulate() const { return Callable(const_cast<ScatterPath *>(this), "start_simulation"); }
 	Callable get_btn_cancel_sim() const { return Callable(const_cast<ScatterPath *>(this), "cancel_simulation"); }
 	Callable get_btn_clear_sim() const { return Callable(const_cast<ScatterPath *>(this), "clear_simulation"); }

@@ -21,7 +21,7 @@
 
 #include "core/outline_edit.h"
 #include "scatter_editor_plugin.h"
-#include "scatter_volume.h"
+#include "terrain_area.h"
 #include "terrain_scatter.h"
 
 using namespace godot;
@@ -61,7 +61,7 @@ static Vector3 bezier(const Vector3 &p0, const Vector3 &p1, const Vector3 &p2, c
 }
 
 // ------------------------------------------------------------------ state
-void ScatterOutlineEditor::set_volume(ScatterVolume *p_volume) {
+void ScatterOutlineEditor::set_volume(TerrainArea *p_volume) {
 	const uint64_t id = p_volume ? p_volume->get_instance_id() : 0;
 	if (id == volume_id) return;
 	if (dragging) end_drag(true);
@@ -72,9 +72,9 @@ void ScatterOutlineEditor::set_volume(ScatterVolume *p_volume) {
 	redraw();
 }
 
-ScatterVolume *ScatterOutlineEditor::get_volume() const {
+TerrainArea *ScatterOutlineEditor::get_volume() const {
 	if (volume_id == 0) return nullptr;
-	return Object::cast_to<ScatterVolume>(UtilityFunctions::instance_from_id((int64_t)volume_id));
+	return Object::cast_to<TerrainArea>(UtilityFunctions::instance_from_id((int64_t)volume_id));
 }
 
 void ScatterOutlineEditor::set_enabled(bool p_enabled) {
@@ -106,12 +106,12 @@ void ScatterOutlineEditor::tick(double p_delta) {
 
 // ------------------------------------------------------------------ geometry
 float ScatterOutlineEditor::draped_y(float p_x, float p_z, float p_fallback) const {
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	return v ? v->draped_height(p_x, p_z, p_fallback) : p_fallback; // D1: the volume's surface_offset, same as its points
 }
 
 bool ScatterOutlineEditor::tangent_world(int p_index, bool p_out, Vector3 &r_world) const {
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	Ref<Curve3D> c = v ? v->get_curve() : Ref<Curve3D>();
 	if (c.is_null() || p_index < 0 || p_index >= c->get_point_count()) return false;
 	const Transform3D xf = v->get_global_transform();
@@ -157,7 +157,7 @@ void ScatterOutlineEditor::preview_path_mesh() {
 }
 
 bool ScatterOutlineEditor::is_path() const {
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	return v && v->is_path();
 }
 
@@ -167,7 +167,7 @@ bool ScatterOutlineEditor::keeps_heights() const {
 }
 
 bool ScatterOutlineEditor::height_knob_screen(Camera3D *p_camera, Vector2 &r_screen) const {
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	if (!v || !v->is_path() || !p_camera) return false;
 	Ref<Curve3D> c = v->get_curve();
 	if (c.is_null() || selected < 0 || selected >= c->get_point_count()) return false;
@@ -178,7 +178,7 @@ bool ScatterOutlineEditor::height_knob_screen(Camera3D *p_camera, Vector2 &r_scr
 }
 
 bool ScatterOutlineEditor::axis_arrow(Camera3D *p_camera, int p_code, Vector2 &r_base, Vector2 &r_tip, Vector3 *r_origin, float *r_px_per_m) const {
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	if (!v || !v->is_path() || !p_camera || p_code < 0 || p_code > 8) return false;
 	Ref<Curve3D> c = v->get_curve();
 	if (c.is_null() || selected < 0 || selected >= c->get_point_count()) return false;
@@ -214,7 +214,7 @@ bool ScatterOutlineEditor::width_knob_world(Vector3 &r_world) const {
 // Where the mouse ray meets the terrain. Off the terrain (or without one) it meets the horizontal plane at the
 // volume's average point height instead, so editing still works over holes and outside regions.
 bool ScatterOutlineEditor::ray_hit(Camera3D *p_camera, const Vector2 &p_mouse, Vector3 &r_hit) const {
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	if (!v || !p_camera) return false;
 	const Vector3 o = p_camera->project_ray_origin(p_mouse);
 	const Vector3 d = p_camera->project_ray_normal(p_mouse);
@@ -248,7 +248,7 @@ bool ScatterOutlineEditor::ray_hit(Camera3D *p_camera, const Vector2 &p_mouse, V
 void ScatterOutlineEditor::centre_and_radius(Vector2 &r_centre, float &r_radius) const {
 	r_centre = Vector2();
 	r_radius = 0.f;
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	if (!v) return;
 	const PackedVector2Array poly = v->get_polygon_xz();
 	std::vector<sc::P2> pts;
@@ -264,7 +264,7 @@ Vector3 ScatterOutlineEditor::centre_world() const {
 	Vector2 c;
 	float r;
 	centre_and_radius(c, r);
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	const float fallback = v ? v->get_global_position().y : 0.f;
 	return Vector3(c.x, draped_y(c.x, c.y, fallback), c.y);
 }
@@ -273,7 +273,7 @@ Vector3 ScatterOutlineEditor::radius_world() const {
 	Vector2 c;
 	float r;
 	centre_and_radius(c, r);
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	const float fallback = v ? v->get_global_position().y : 0.f;
 	// half-way between two points of the default 8-point circle (they sit at multiples of 45 degrees), toward +X/+Z
 	static const float dx = 0.92387953f, dz = 0.38268343f; // cos, sin 22.5 degrees
@@ -294,7 +294,7 @@ bool ScatterOutlineEditor::radius_knob_screen(Camera3D *p_camera, Vector2 &r_scr
 
 ScatterOutlineEditor::HitKind ScatterOutlineEditor::pick(Camera3D *p_camera, const Vector2 &p_mouse, int &r_index) const {
 	r_index = -1;
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	if (!v || !p_camera) return HIT_NONE;
 	Ref<Curve3D> c = v->get_curve();
 	if (c.is_null()) return HIT_NONE;
@@ -347,7 +347,7 @@ ScatterOutlineEditor::HitKind ScatterOutlineEditor::pick(Camera3D *p_camera, con
 }
 
 bool ScatterOutlineEditor::mouse_inside_shape(Camera3D *p_camera, const Vector2 &p_mouse) const {
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	Vector3 hit;
 	if (!v || !ray_hit(p_camera, p_mouse, hit)) return false;
 	const PackedVector2Array poly = v->get_polygon_xz();
@@ -366,7 +366,7 @@ bool ScatterOutlineEditor::mouse_inside_shape(Camera3D *p_camera, const Vector2 
 }
 
 bool ScatterOutlineEditor::point_is_smooth(int p_index) const {
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	Ref<Curve3D> c = v ? v->get_curve() : Ref<Curve3D>();
 	if (c.is_null() || p_index < 0 || p_index >= c->get_point_count()) return false;
 	return c->get_point_in(p_index).length_squared() > 1e-8f || c->get_point_out(p_index).length_squared() > 1e-8f;
@@ -378,7 +378,7 @@ bool ScatterOutlineEditor::selected_is_smooth() const {
 
 // ------------------------------------------------------------------ undo
 void ScatterOutlineEditor::commit(const String &p_name, const Array &p_before, const Array &p_after, UndoRedo::MergeMode p_merge) {
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	if (!v || p_before == p_after) return;
 	EditorUndoRedoManager *ur = plugin ? plugin->get_undo_redo_manager() : nullptr;
 	if (!ur) return; // the edit stays, it just cannot be undone
@@ -407,7 +407,7 @@ void ScatterOutlineEditor::commit_heights(const String &p_name, const Array &p_b
 
 // ------------------------------------------------------------------ edits
 void ScatterOutlineEditor::begin_drag(HitKind p_kind, int p_index, const Vector3 &p_hit) {
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	if (!v) return;
 	Ref<Curve3D> c = v->get_curve();
 	if (c.is_null()) return;
@@ -429,11 +429,12 @@ void ScatterOutlineEditor::begin_drag(HitKind p_kind, int p_index, const Vector3
 		drag_start_in.push_back(c->get_point_in(i));
 		drag_start_out.push_back(c->get_point_out(i));
 	}
+	drag_start_offset = v->get_stroke_offset();
 	centre_and_radius(drag_centre, drag_start_radius);
 }
 
 void ScatterOutlineEditor::update_drag(const Vector3 &p_hit) {
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	if (!v || !dragging) return;
 	const Transform3D inv = v->get_global_transform().affine_inverse();
 	const int n = (int)drag_start_world.size();
@@ -506,6 +507,10 @@ void ScatterOutlineEditor::update_drag(const Vector3 &p_hit) {
 	data.push_back(pos);
 	data.push_back(in);
 	data.push_back(out);
+	if (drag_kind == HIT_CENTER && v->is_sculpt()) { // E1: the strokes go with the shape
+		const Vector3 d = inv.basis.xform(Vector3(p_hit.x - drag_start_hit.x, 0.f, p_hit.z - drag_start_hit.z));
+		data.push_back(drag_start_offset + Vector2(d.x, d.z));
+	}
 	v->set_curve_data(data);
 	preview_path_mesh();
 	redraw();
@@ -513,7 +518,7 @@ void ScatterOutlineEditor::update_drag(const Vector3 &p_hit) {
 
 // D3: the height knob moves the point straight up or down, by the mouse's vertical movement at the point's distance.
 void ScatterOutlineEditor::update_height_drag(const Vector2 &p_mouse, bool p_fine) {
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	if (!v || !dragging || drag_index < 0 || drag_index >= (int)drag_start_world.size()) return;
 	drag_height += (drag_start_mouse.y - p_mouse.y) * drag_metres_per_px * (p_fine ? 0.1f : 1.f);
 	drag_start_mouse = p_mouse; // accumulated, so pressing or releasing Shift mid-drag does not jump
@@ -533,7 +538,7 @@ void ScatterOutlineEditor::end_drag(bool p_commit) {
 	if (!dragging) return;
 	dragging = false;
 	drag_axis = -1;
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	if (!v) return;
 	ScatterPath *pth = Object::cast_to<ScatterPath>(v);
 	const bool height = drag_kind == HIT_HEIGHT && pth && drag_old_height_mode >= 0;
@@ -842,7 +847,7 @@ void ScatterOutlineEditor::set_selected_width_offset(float p_offset) {
 }
 
 bool ScatterOutlineEditor::get_selected_height(float &r_height, float &r_ground) const {
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	if (!v || !v->is_path()) return false;
 	Ref<Curve3D> c = v->get_curve();
 	if (c.is_null() || selected < 0 || selected >= c->get_point_count()) return false;
@@ -854,7 +859,7 @@ bool ScatterOutlineEditor::get_selected_height(float &r_height, float &r_ground)
 }
 
 void ScatterOutlineEditor::set_selected_height(float p_height) {
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	if (!v || !v->is_path()) return;
 	set_point_height(selected, p_height + v->get_surface_offset(), "Set path point height", UndoRedo::MERGE_ENDS);
 }
@@ -870,7 +875,7 @@ void ScatterOutlineEditor::selected_to_ground() {
 }
 
 void ScatterOutlineEditor::insert_point(const Vector3 &p_hit) {
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	if (!v) return;
 	Ref<Curve3D> c = v->get_curve();
 	if (c.is_null()) return;
@@ -993,7 +998,7 @@ void ScatterOutlineEditor::insert_point(const Vector3 &p_hit) {
 }
 
 void ScatterOutlineEditor::delete_point(int p_index) {
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	if (!v) return;
 	const Array before = v->get_curve_data();
 	PackedVector3Array pos = before[0], in = before[1], out = before[2];
@@ -1042,7 +1047,7 @@ void ScatterOutlineEditor::delete_point(int p_index) {
 }
 
 void ScatterOutlineEditor::toggle_smooth(int p_index) {
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	if (!v) return;
 	const Array before = v->get_curve_data();
 	const PackedVector3Array pos = before[0];
@@ -1070,7 +1075,7 @@ void ScatterOutlineEditor::toggle_smooth(int p_index) {
 }
 
 void ScatterOutlineEditor::scale_about_centre(float p_factor) {
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	if (!v) return;
 	Vector2 ctr;
 	float r;
@@ -1112,7 +1117,7 @@ void ScatterOutlineEditor::delete_selected() {
 }
 
 void ScatterOutlineEditor::reset_to_circle(float p_radius) {
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	if (!v) return;
 	const Array before = v->get_curve_data();
 	const float old_radius = v->get_shape_radius();
@@ -1134,7 +1139,7 @@ void ScatterOutlineEditor::reset_to_circle(float p_radius) {
 
 // ------------------------------------------------------------------ input
 int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent> &p_event) {
-	ScatterVolume *v = get_volume();
+	TerrainArea *v = get_volume();
 	if (!enabled || !v || !p_camera || p_event.is_null()) return PASS;
 
 	Ref<InputEventKey> key = p_event;
@@ -1363,8 +1368,8 @@ struct Pen {
 };
 } // namespace
 
-void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
-	ScatterVolume *v = get_volume();
+void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera, bool p_handles) {
+	TerrainArea *v = get_volume();
 	if (!enabled || !v || !p_overlay || !p_camera || !v->is_inside_tree()) return;
 	Ref<Curve3D> c = v->get_curve();
 	if (c.is_null()) return;
@@ -1372,7 +1377,7 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 	const float fallback_y = xf.origin.y;
 	const Pen pen{ p_overlay, p_camera };
 
-	const Color base = !v->get_enabled() ? Color(0.62f, 0.62f, 0.62f) : (v->is_protect() ? Color(0.35f, 0.6f, 1.f) : (v->is_hole() ? Color(0.95f, 0.33f, 0.28f) : Color(0.35f, 0.88f, 0.45f)));
+	const Color base = !v->get_enabled() ? Color(0.62f, 0.62f, 0.62f) : (v->is_sculpt() ? Color(1.f, 0.6f, 0.2f) : v->is_protect() ? Color(0.35f, 0.6f, 1.f) : (v->is_hole() ? Color(0.95f, 0.33f, 0.28f) : Color(0.35f, 0.88f, 0.45f)));
 
 	// outline draped on the terrain, sampled about every metre
 	const PackedVector2Array poly = v->get_polygon_xz();
@@ -1462,7 +1467,7 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 		pen.closed_line(world, base, 3.f, true);
 
 		// where edge_falloff (scatter) or feather (protect, D5) begins
-		const float inset = v->is_scatter() ? v->get_edge_falloff() : (v->is_protect() ? v->get_feather() : 0.f);
+		const float inset = v->is_scatter() ? v->get_edge_falloff() : (v->is_protect() || (v->is_sculpt() && v->get_clip_to_outline()) ? v->get_feather() : 0.f);
 		if (inset > 0.f) {
 			TypedArray<PackedVector2Array> inner = Geometry2D::get_singleton()->offset_polygon(poly, -inset, Geometry2D::JOIN_ROUND);
 			for (int k = 0; k < inner.size(); k++) {
@@ -1476,6 +1481,7 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 		}
 	}
 
+	if (!p_handles) return; // E1
 	// P2: a path's neighbouring points show their handles faintly, so the shape of the curve around the selection reads
 	if (v->is_path() && selected >= 0 && selected < c->get_point_count()) {
 		for (int k = selected - 1; k <= selected + 1; k += 2) {
@@ -1695,6 +1701,7 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera) {
 				label = String(names[std::min(2, std::max(0, pth->get_path_mode()))]) + String::utf8("  ·  ") + String::num_int64((int64_t)std::lround(pth->get_length())) + " m";
 			}
 			else if (v->is_protect()) label = v->get_also_block_scatter() ? "protect terrain + hole" : "protect terrain";
+			else if (v->is_sculpt()) label = "sculpt";
 			else if (v->is_hole()) label = "hole";
 			else label = String("~") + with_commas((int64_t)std::llround(v->estimate_instance_count())) + " instances";
 			label += String::utf8("  ·  ") + String::num_int64(c->get_point_count()) + " points";

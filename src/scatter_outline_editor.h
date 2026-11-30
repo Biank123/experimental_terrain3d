@@ -14,10 +14,10 @@
 using namespace godot;
 
 class ScatterEditorPlugin;
-class ScatterVolume;
+class TerrainArea;
 
-// B2: mouse-only editor for a ScatterVolume's outline, drawn over the 3D viewport. Not a Godot class: it is owned by
-// ScatterEditorPlugin, which forwards viewport input and drawing to it while a ScatterVolume is selected.
+// B2: mouse-only editor for a TerrainArea's outline, drawn over the 3D viewport. Not a Godot class: it is owned by
+// ScatterEditorPlugin, which forwards viewport input and drawing to it while a TerrainArea is selected.
 //
 // Bindings (the volume is not a Path3D any more, D1, so this is the only editor acting on it):
 //   drag a point          move it; it follows the terrain surface under the mouse
@@ -41,14 +41,14 @@ public:
 
 	explicit ScatterOutlineEditor(ScatterEditorPlugin *p_plugin) : plugin(p_plugin) {}
 
-	void set_volume(ScatterVolume *p_volume);
-	ScatterVolume *get_volume() const;
+	void set_volume(TerrainArea *p_volume);
+	TerrainArea *get_volume() const;
 	void set_enabled(bool p_enabled);
 	bool is_enabled() const { return enabled; }
 
 	// Returns an EditorPlugin::AfterGUIInput value.
 	int32_t gui_input(Camera3D *p_camera, const Ref<InputEvent> &p_event);
-	void draw(Control *p_overlay, Camera3D *p_camera);
+	void draw(Control *p_overlay, Camera3D *p_camera, bool p_handles = true); // E1: without handles while painting
 	void tick(double p_delta);
 
 	int get_selected_point() const { return selected; }
@@ -107,6 +107,7 @@ private:
 	Vector3 drag_start_hit;
 	std::vector<Vector3> drag_start_world; // world positions of all points when the drag started
 	std::vector<Vector3> drag_start_in, drag_start_out; // local handles
+	Vector2 drag_start_offset; // E1: the strokes' offset when the drag started
 	Vector2 drag_centre; // world XZ
 	float drag_start_radius = 1.f;
 	Vector2 drag_start_mouse; // D3 height knob: screen position at the start

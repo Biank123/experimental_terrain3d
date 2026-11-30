@@ -25,13 +25,14 @@ using namespace godot;
 
 class TerrainScatter;
 class ScatterOutlineEditor;
+class ScatterSculptEditor;
 class ScatterInspectorPlugin;
-class ScatterVolume;
+class TerrainArea;
 
 // Phase 0: editor-side infrastructure. Registered at the EDITOR initialization level (see register_types.cpp), so it is
 // available as soon as the extension loads in the editor; there is nothing to enable in Project Settings > Plugins.
 // It tracks which TerrainScatter the user is working on (selected node, or the TerrainScatter that uses the selected
-// ScatterVolume) and shows a small toolbar under the 3D viewport while one is selected. (It used to sit in the 3D editor's
+// TerrainArea) and shows a small toolbar under the 3D viewport while one is selected. (It used to sit in the 3D editor's
 // menu bar, but that bar grows with its contents and pushed the docks aside whenever the status text changed length.)
 // Later items (A2 progress bar, B1 auto-setup, B2 curve editor, B5 inspector) hang off this class.
 class ScatterEditorPlugin : public EditorPlugin {
@@ -49,8 +50,13 @@ private:
 	ConfirmationDialog *overwrite_dialog = nullptr; // B6: "this would overwrite hand-painted instances"
 	uint64_t overwrite_target_id = 0;
 
-	// B2: outline editor for the selected ScatterVolume, and its part of the toolbar (only shown for a volume)
+	// B2: outline editor for the selected TerrainArea, and its part of the toolbar (only shown for a volume)
 	ScatterOutlineEditor *outline = nullptr;
+	ScatterSculptEditor *sculpt = nullptr; // E1: paints into the selected Sculpt area
+	Button *convert_button = nullptr; // E1: only while the scene has nodes of the old name
+	float convert_timer = 0.f;
+	void on_convert_pressed();
+	std::vector<class ScatterVolume *> old_volumes() const;
 	Ref<EditorInspectorPlugin> inspector_plugin; // B5b: mesh/texture pickers and inline warnings
 	Ref<EditorNode3DGizmoPlugin> gizmo_plugin; // A2: TerrainScatter icon, orange while busy
 	Label *warnings_label = nullptr; // A2: "3 warnings" in the toolbar (hover for the list)
@@ -146,8 +152,9 @@ protected:
 public:
 	static ScatterEditorPlugin *get_singleton() { return singleton; }
 	// A new set of outline / path tools for p_volume's inspector (owned by the caller).
-	Control *create_outline_panel(ScatterVolume *p_volume);
+	Control *create_outline_panel(TerrainArea *p_volume);
 
+	ScatterSculptEditor *get_sculpt() const { return sculpt; }
 	// The TerrainScatter the toolbar currently controls, or null.
 	TerrainScatter *get_target() const;
 	// A2: the status line for any TerrainScatter (same text as the toolbar): isolated layers, paused, progress, last result.

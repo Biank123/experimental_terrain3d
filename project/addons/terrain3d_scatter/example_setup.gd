@@ -61,9 +61,9 @@ func make_profile() -> ScatterProfile:
 	return profile
 
 
-## Volumes: add a ScatterVolume as a child of the TerrainScatter node, then edit its curve in the viewport.
-func add_forest_volume(scatter: Node, forest_profile: ScatterProfile) -> ScatterVolume:
-	var vol := ScatterVolume.new()
+## Volumes: add a TerrainArea as a child of the TerrainScatter node, then edit its curve in the viewport.
+func add_forest_volume(scatter: Node, forest_profile: ScatterProfile) -> TerrainArea:
+	var vol := TerrainArea.new()
 	vol.name = "Forest"
 	vol.profile = forest_profile      # or leave null to use the TerrainScatter's profile
 	vol.edge_falloff = 8.0

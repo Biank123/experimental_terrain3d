@@ -5,7 +5,7 @@
 	</brief_description>
 	<description>
 		Generates instances per 32 m cell on worker threads, straight from the terrain's height and control maps (no raycasts), and writes them into Terrain3D's own instancer storage. Results are culled, LOD'd and saved with the terrain.
-		Scatter only happens inside [ScatterVolume] nodes: children of this node, or volumes elsewhere in the scene when this is the first [TerrainScatter] in the scene. A warning icon in the scene tree explains what is missing. Mesh IDs used by a layer are owned by the scatter: their cells are rewritten on every scatter, so do not hand-paint them.
+		Scatter only happens inside [TerrainArea] nodes: children of this node, or volumes elsewhere in the scene when this is the first [TerrainScatter] in the scene. A warning icon in the scene tree explains what is missing. Mesh IDs used by a layer are owned by the scatter: their cells are rewritten on every scatter, so do not hand-paint them.
 	</description>
 	<tutorials>
 	</tutorials>
@@ -107,7 +107,7 @@
 			<return type="void" />
 			<param index="0" name="force" type="bool" />
 			<description>
-			Editor only. Fills in what a new node is missing as one undoable action: [member terrain_path] (first Terrain3D in the scene), a starter [member profile] (one layer using the first mesh asset the terrain has) and, if there is no volume and [member whole_terrain_without_volumes] is off, a 10 m circle [ScatterVolume] on the terrain. With [param force] it also overwrites [member terrain_path] and [member profile] and resets this node's settings to their defaults; existing volumes are never touched. Does nothing in a running game.
+			Editor only. Fills in what a new node is missing as one undoable action: [member terrain_path] (first Terrain3D in the scene), a starter [member profile] (one layer using the first mesh asset the terrain has) and, if there is no volume and [member whole_terrain_without_volumes] is off, a 10 m circle [TerrainArea] on the terrain. With [param force] it also overwrites [member terrain_path] and [member profile] and resets this node's settings to their defaults; existing volumes are never touched. Does nothing in a running game.
 			</description>
 		</method>
 		<method name="get_last_duration_ms">
@@ -122,13 +122,26 @@
 			Number of instances written by the last finished run.
 			</description>
 		</method>
+		<method name="remove_empty_added_regions">
+			<return type="int" />
+			<description>
+				Removes the Terrain3D regions that sculpt areas added ([member TerrainArea.add_regions]) and that hold nothing: flat at height 0, unpainted, without instances. Returns how many. Cannot be undone.
+			</description>
+		</method>
+		<method name="get_base_height">
+			<return type="float" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+				The terrain height that this node's paths start from: without its carves and mounds, with its sculpt areas (those applied before paths). NaN off the terrain.
+			</description>
+		</method>
 	</methods>
 	<members>
 		<member name="terrain_path" type="NodePath" setter="set_terrain_path" getter="get_terrain_path" default="NodePath(&quot;&quot;)">
 			The Terrain3D node to scatter on. A node you just added finds the first Terrain3D in the scene by itself; set it by hand if there are several.
 		</member>
 		<member name="profile" type="ScatterProfile" setter="set_profile" getter="get_profile" default="null">
-			The default set of layers (grass, rocks, trees...). Volumes without their own [member ScatterVolume.profile] use this one. Editing it re-scatters automatically when [member auto_update] is on.
+			The default set of layers (grass, rocks, trees...). Volumes without their own [member TerrainArea.profile] use this one. Editing it re-scatters automatically when [member auto_update] is on.
 		</member>
 		<member name="auto_update" type="bool" setter="set_auto_update" getter="get_auto_update" default="true">
 			Re-scatter automatically when you change settings, move or reshape a volume, or sculpt or paint the terrain.
@@ -137,7 +150,7 @@
 			Generate the scatter when the game starts instead of using the saved result. Slower to start; only for procedural worlds. Has no effect in the editor.
 		</member>
 		<member name="whole_terrain_without_volumes" type="bool" setter="set_whole_terrain_without_volumes" getter="get_whole_terrain_without_volumes" default="false">
-			If there is no positive [ScatterVolume], scatter over the entire terrain (minus any negative volumes). Off by default so that nothing is scattered everywhere by accident.
+			If there is no positive [TerrainArea], scatter over the entire terrain (minus any negative volumes). Off by default so that nothing is scattered everywhere by accident.
 		</member>
 		<member name="pause_updates" type="bool" setter="set_pause_updates" getter="get_pause_updates" default="false">
 			Hold all automatic re-scattering. Edits are remembered; when you turn this off, everything that changed is re-scattered once at full density. Work already queued finishes, and [code]scatter_all_now[/code] still works while paused. The node shows a warning icon while this is on so it is not forgotten.
@@ -174,7 +187,7 @@
 			- moving a volume or changing a layer puts the old change back before making the new one;
 			- what you sculpt by hand later stays (it becomes part of "your terrain");
 			- a TerrainScatter further down the Scene dock stands on the changes of the ones above it.
-			Off: this node's changes are taken back out. Terrain changes are made in the editor only; a running game uses the terrain as saved. Protect-terrain volumes ([member ScatterVolume.mode]) block them in an area.
+			Off: this node's changes are taken back out. Terrain changes are made in the editor only; a running game uses the terrain as saved. Protect-terrain volumes ([member TerrainArea.mode]) block them in an area.
 		</member>
 		<member name="bake_terrain_changes_now" type="Callable" setter="" getter="get_btn_bake_terrain">
 			Button. Keeps the terrain exactly as it is now, forgets this node's record of its changes and turns [member terrain_changes] off: the mounds become part of your terrain and are no longer moved or removed. One undo step.
@@ -190,6 +203,9 @@
 		</member>
 		<member name="clear_all_now" type="Callable" setter="" getter="get_btn_clear_all">
 			Press to remove everything the scatter placed (all mesh IDs used by any layer). Instances of other mesh IDs, such as hand-painted ones, stay.
+		</member>
+		<member name="added_regions" type="Array" setter="set_added_regions" getter="get_added_regions" default="[]">
+			Regions that sculpt areas of this node added.
 		</member>
 	</members>
 	<signals>

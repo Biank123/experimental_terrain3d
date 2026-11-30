@@ -9,11 +9,12 @@
 #include "scatter_collider.h"
 #include "scatter_editor_plugin.h"
 #include "scatter_inspector.h"
+#include "sculpt_editor.h"
 #include "scatter_variants.h"
 #include "scatter_status.h"
 #include "scatter_resources.h"
 #include "scatter_path.h"
-#include "scatter_volume.h"
+#include "terrain_area.h"
 #include "terrain_scatter.h"
 
 using namespace godot;
@@ -26,6 +27,7 @@ void initialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_INTERNAL_CLASS(ScatterVariantImport);
 		GDREGISTER_INTERNAL_CLASS(ScatterLayerRow); // B5c layer list
 		GDREGISTER_INTERNAL_CLASS(ScatterLayerList);
+		GDREGISTER_INTERNAL_CLASS(SculptPanel); // E1
 		GDREGISTER_INTERNAL_CLASS(ScatterInspectorPlugin);
 		GDREGISTER_INTERNAL_CLASS(ScatterGizmoPlugin); // A2
 		GDREGISTER_INTERNAL_CLASS(ScatterStatusPanel);
@@ -43,7 +45,8 @@ void initialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(ScatterCollisionEntry);
 	GDREGISTER_CLASS(ScatterLayer);
 	GDREGISTER_CLASS(ScatterProfile);
-	GDREGISTER_CLASS(ScatterVolume);
+	GDREGISTER_CLASS(TerrainArea);
+	GDREGISTER_CLASS(ScatterVolume); // the old name, so old scenes load
 	GDREGISTER_CLASS(ScatterPath);
 	GDREGISTER_CLASS(TerrainScatter);
 	GDREGISTER_CLASS(ScatterCollider);

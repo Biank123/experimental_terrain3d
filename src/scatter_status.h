@@ -19,7 +19,7 @@ class TerrainScatter;
 PackedStringArray scatter_collect_warnings(TerrainScatter *p_scatter);
 
 // A2: icon of every TerrainScatter in the 3D viewport. White when idle, orange while a scatter is running.
-// D1: also the outline of every ScatterVolume (thin, draped on the terrain, same path as the B2 editor's thick line),
+// D1: also the outline of every TerrainArea (thin, draped on the terrain, same path as the B2 editor's thick line),
 // which is what you click to select a volume now that it is no longer a Path3D.
 class ScatterGizmoPlugin : public EditorNode3DGizmoPlugin {
 	GDCLASS(ScatterGizmoPlugin, EditorNode3DGizmoPlugin);

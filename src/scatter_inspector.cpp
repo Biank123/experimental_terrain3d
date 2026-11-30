@@ -1,6 +1,7 @@
 #include "scatter_inspector.h"
+#include "sculpt_editor.h"
 #include "scatter_path.h"
-#include "scatter_volume.h"
+#include "terrain_area.h"
 #include "scatter_variants.h"
 
 #include <algorithm>
@@ -456,13 +457,20 @@ void ScatterAssetPicker::on_ids_focus_exited() {
 
 // ------------------------------------------------------------------ inspector plugin
 bool ScatterInspectorPlugin::_can_handle(Object *p_object) const {
-	return Object::cast_to<ScatterLayer>(p_object) || Object::cast_to<ScatterRule>(p_object) || Object::cast_to<ScatterGroundPaint>(p_object) || Object::cast_to<ScatterVolume>(p_object) || Object::cast_to<ScatterProfile>(p_object) ||
+	return Object::cast_to<ScatterLayer>(p_object) || Object::cast_to<ScatterRule>(p_object) || Object::cast_to<ScatterGroundPaint>(p_object) || Object::cast_to<TerrainArea>(p_object) || Object::cast_to<ScatterProfile>(p_object) ||
 			Object::cast_to<TerrainScatter>(p_object);
 }
 
 void ScatterInspectorPlugin::_parse_begin(Object *p_object) {
-	if (ScatterVolume *vol = Object::cast_to<ScatterVolume>(p_object)) { // outline / path tools (paths are volumes too)
-		if (ScatterEditorPlugin *pl = ScatterEditorPlugin::get_singleton()) add_custom_control(pl->create_outline_panel(vol));
+	if (TerrainArea *vol = Object::cast_to<TerrainArea>(p_object)) { // outline / path tools (paths are volumes too)
+		if (ScatterEditorPlugin *pl = ScatterEditorPlugin::get_singleton()) {
+			if (vol->is_sculpt()) { // E1
+				SculptPanel *sp = memnew(SculptPanel);
+				sp->setup(vol);
+				add_custom_control(sp);
+			}
+			add_custom_control(pl->create_outline_panel(vol));
+		}
 		return;
 	}
 	if (Object::cast_to<ScatterProfile>(p_object)) return;

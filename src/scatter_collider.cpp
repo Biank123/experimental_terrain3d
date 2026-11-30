@@ -31,7 +31,7 @@
 #include <godot_cpp/variant/typed_array.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
-#include "scatter_volume.h"
+#include "terrain_area.h"
 #include "terrain_scatter.h"
 
 using namespace godot;
@@ -158,10 +158,10 @@ void ScatterCollider::gather_configs() {
 			}
 		};
 		add_profile(ts->get_profile());
-		TypedArray<Node> vols = ts->find_children("*", "ScatterVolume", true, false);
+		TypedArray<Node> vols = ts->find_children("*", "TerrainArea", true, false);
 		for (int i = 0; i < vols.size(); i++) {
 			Object *o = vols[i];
-			if (ScatterVolume *v = Object::cast_to<ScatterVolume>(o)) add_profile(v->get_profile());
+			if (TerrainArea *v = Object::cast_to<TerrainArea>(o)) add_profile(v->get_profile());
 		}
 	}
 	// hand-made entries win over layer shapes (they are for foliage you painted yourself, or to override a layer)
@@ -828,10 +828,10 @@ PackedStringArray ScatterCollider::_get_configuration_warnings() const {
 			};
 			any = has_collision(ts->get_profile());
 			if (!any) {
-				TypedArray<Node> vols = ts->find_children("*", "ScatterVolume", true, false);
+				TypedArray<Node> vols = ts->find_children("*", "TerrainArea", true, false);
 				for (int i = 0; i < vols.size() && !any; i++) {
 					Object *o = vols[i];
-					if (ScatterVolume *v = Object::cast_to<ScatterVolume>(o)) any = has_collision(v->get_profile());
+					if (TerrainArea *v = Object::cast_to<TerrainArea>(o)) any = has_collision(v->get_profile());
 				}
 			}
 		}

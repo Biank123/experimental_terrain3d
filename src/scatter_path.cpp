@@ -145,7 +145,7 @@ void ScatterPath::set_point_width_offset(int p_index, float p_offset) {
 }
 
 Array ScatterPath::get_curve_data() const {
-	Array a = ScatterVolume::get_curve_data();
+	Array a = TerrainArea::get_curve_data();
 	PackedFloat32Array w;
 	PackedInt32Array m;
 	const Ref<Curve3D> c = get_curve();
@@ -432,7 +432,7 @@ void ScatterPath::set_curve_data(const Array &p_data) {
 			d[2] = out;
 		}
 	}
-	ScatterVolume::set_curve_data(d);
+	TerrainArea::set_curve_data(d);
 	update_gizmos();
 }
 
@@ -2083,7 +2083,7 @@ void ScatterPath::build_sim_mesh(const sc::RiverSim &S, const std::vector<int> *
 }
 
 PackedStringArray ScatterPath::_get_configuration_warnings() const {
-	PackedStringArray w = ScatterVolume::_get_configuration_warnings();
+	PackedStringArray w = TerrainArea::_get_configuration_warnings();
 	if (sim_active && sim_stale) {
 		w.push_back("The river simulation is out of date: the path, its settings or the terrain under it changed. Press Simulate river to update it (the old water stays until then).");
 	}
@@ -2099,6 +2099,11 @@ void ScatterPath::_validate_property(PropertyInfo &p_property) const {
 	const StringName n = p_property.name;
 	if (n == StringName("mode") || n == StringName("edge_falloff") || n == StringName("profile") || n == StringName("feather") ||
 			n == StringName("also_block_scatter") || n == StringName("shape_radius") || n == StringName("reset_shape_now")) {
+		p_property.usage = PROPERTY_USAGE_NONE;
+		return;
+	}
+	if (n == StringName("amount") || n == StringName("apply_order") || n == StringName("clip_to_outline") || n == StringName("respect_protect") || n == StringName("add_regions") ||
+			n == StringName("strokes") || n == StringName("stroke_offset") || n == StringName("Fill") || String(n).begins_with("fill_")) { // E1: areas only
 		p_property.usage = PROPERTY_USAGE_NONE;
 		return;
 	}

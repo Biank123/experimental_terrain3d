@@ -9,6 +9,13 @@
 #include <godot_cpp/variant/packed_vector3_array.hpp>
 #include <godot_cpp/variant/string.hpp>
 
+#include <memory>
+#include <vector>
+
+#include <godot_cpp/variant/dictionary.hpp>
+#include <godot_cpp/variant/packed_byte_array.hpp>
+
+#include "core/terrain_sculpt.h"
 #include "scatter_resources.h"
 
 using namespace godot;
@@ -21,19 +28,32 @@ inline constexpr const char *volumes = "terrain3d_scatter_volumes";
 inline constexpr const char *nodes = "terrain3d_scatter_nodes";
 } // namespace sc_groups
 
+// E1: what an area's strokes make of the ground under it, kept so a re-scatter does not replay them.
+struct SculptCache {
+	sc::SculptField field;
+	std::vector<float> weight; // per vertex: 1 inside the outline, fading over `feather`, 0 outside
+	std::vector<uint64_t> hashes; // strokes already applied to the field
+	uint64_t key = 0, weight_key = 0;
+	bool valid = false;
+	bool live = false; // a stroke is being painted into it right now
+};
+
+// A closed spline on the terrain: where things are scattered, a hole, a protected area, or a sculpt area (E1).
+// (Called ScatterVolume before E1; that class is kept, see below, so old scenes load.)
+//
 // A closed spline that limits where scattering happens, edited with the plugin's viewport editor (B2).
 // Child of a TerrainScatter node. Positive volumes scatter inside the shape; negative volumes cut holes.
 // D1: a plain Node3D with its own `curve` (it used to be a Path3D). Godot's Path3D editor drew a second, thin line that did
 // not follow the node and fought the plugin's editor; scenes saved before keep working because `curve` is unchanged.
-class ScatterVolume : public Node3D {
-	GDCLASS(ScatterVolume, Node3D);
+class TerrainArea : public Node3D {
+	GDCLASS(TerrainArea, Node3D);
 
 private:
 	Ref<Curve3D> curve;
 	float surface_offset = 0.5f; // D1: points and outline sit this far above the terrain
 	bool tilt_warned = false;
 	bool enabled = true;
-	int mode = 0; // D5: 0 Scatter, 1 Hole, 2 Protect terrain
+	int mode = 0; // D5: 0 Scatter, 1 Hole, 2 Protect terrain, 3 Sculpt (E1)
 	float feather = 4.f; // D5: protect fades out over this many metres inside the edge
 	bool also_block_scatter = false; // D5: a protect area that is also a hole
 	float edge_falloff = 3.f;
@@ -43,6 +63,23 @@ private:
 	float shape_radius = 10.f; // used by reset_to_circle / the reset button
 	String last_warning_key; // so the editor warning icon is only refreshed when the warnings actually change
 	bool suppress_notify = false; // set while we move curve points ourselves (draping) so nothing re-scatters
+
+	// E1 sculpt mode
+	float amount = 1.f; // final = base + amount x (sculpted - base)
+	int apply_order = 0; // 0 before paths, 1 after paths
+	bool clip_to_outline = true;
+	bool respect_protect = false;
+	bool add_regions = false;
+	int fill_tool = 0; // 0 none, 1 raise, 2 height, 3 smooth, 4 slope
+	float fill_height = 2.f, fill_strength = 1.f;
+	String fill_brush;
+	Vector3 fill_slope_from, fill_slope_to; // X/Z local, Y world height; equal X/Z = fitted to the ground
+	Vector2 stroke_offset; // local: moving the outline with its centre handle moves the strokes too
+	Array strokes; // one PackedByteArray per stroke (sc::SculptStroke::serialize); values, so a duplicated node is independent
+	std::vector<std::shared_ptr<const sc::SculptStroke>> parsed; // the same, decoded
+	std::vector<uint64_t> parsed_hash;
+	int64_t stamp_count = 0;
+	void append_parsed(const PackedByteArray &p_bytes);
 
 	void on_curve_changed();
 
@@ -63,6 +100,7 @@ public:
 	// Before D5 a hole was `negative = true`. Kept so old scenes load (as Hole); no longer saved.
 	void set_negative(bool v) { set_mode(v ? 1 : (mode == 1 ? 0 : mode)); }
 	bool get_negative() const { return mode == 1; }
+	bool is_sculpt() const { return mode == 3 && !path_node; }
 	bool is_scatter() const { return mode == 0 && !path_node; }
 	bool is_hole() const { return !path_node && (mode == 1 || (mode == 2 && also_block_scatter)); }
 	bool is_protect() const { return mode == 2 && !path_node; }
@@ -78,6 +116,50 @@ public:
 	float get_feather() const { return feather; }
 	void set_also_block_scatter(bool v) { also_block_scatter = v; update_gizmos(); notify_changed(); }
 	bool get_also_block_scatter() const { return also_block_scatter; }
+	// E1
+	std::shared_ptr<SculptCache> sculpt_cache;
+	sc::SculptRect sculpt_reserve; // vertices the field must also cover (a stroke being painted)
+	bool sculpt_reserve_control = false, sculpt_reserve_color = false;
+	void set_amount(float v) { amount = v < -2.f ? -2.f : (v > 2.f ? 2.f : v); notify_changed(); }
+	float get_amount() const { return amount; }
+	void set_apply_order(int v) { apply_order = v == 1 ? 1 : 0; notify_changed(); }
+	int get_apply_order() const { return apply_order; }
+	void set_clip_to_outline(bool v) { clip_to_outline = v; notify_changed(); }
+	bool get_clip_to_outline() const { return clip_to_outline; }
+	void set_respect_protect(bool v) { respect_protect = v; notify_changed(); }
+	bool get_respect_protect() const { return respect_protect; }
+	void set_add_regions(bool v) { add_regions = v; notify_changed(); }
+	bool get_add_regions() const { return add_regions; }
+	void set_fill_tool(int v) { fill_tool = v < 0 ? 0 : (v > 4 ? 4 : v); notify_property_list_changed(); notify_changed(); }
+	int get_fill_tool() const { return fill_tool; }
+	void set_fill_height(float v) { fill_height = v; notify_changed(); }
+	float get_fill_height() const { return fill_height; }
+	void set_fill_strength(float v) { fill_strength = v < 0.f ? 0.f : (v > 1.f ? 1.f : v); notify_changed(); }
+	float get_fill_strength() const { return fill_strength; }
+	void set_fill_brush(const String &v) { fill_brush = v; notify_changed(); }
+	String get_fill_brush() const { return fill_brush; }
+	void set_fill_slope_from(const Vector3 &v) { fill_slope_from = v; notify_changed(); }
+	Vector3 get_fill_slope_from() const { return fill_slope_from; }
+	void set_fill_slope_to(const Vector3 &v) { fill_slope_to = v; notify_changed(); }
+	Vector3 get_fill_slope_to() const { return fill_slope_to; }
+	void set_stroke_offset(const Vector2 &v) { stroke_offset = v; notify_changed(); }
+	Vector2 get_stroke_offset() const { return stroke_offset; }
+	void set_strokes(const Array &p_strokes);
+	Array get_strokes() const { return strokes; }
+	void push_stroke(const PackedByteArray &p_bytes); // undo/redo of one stroke
+	void pop_stroke();
+	int64_t get_stroke_count() const { return strokes.size(); }
+	int64_t get_stamp_count() const { return stamp_count; }
+	const std::vector<std::shared_ptr<const sc::SculptStroke>> &get_parsed_strokes() const { return parsed; }
+	const std::vector<uint64_t> &get_stroke_hashes() const { return parsed_hash; }
+	bool has_sculpt() const { return fill_tool > 0 || !parsed.empty(); }
+	sc::SculptXform get_sculpt_xform() const;
+	// Script access: paints a stroke along world positions. Keys of p_settings: size, strength, gamma, brush, height,
+	// subtract, texture, color, wetness, rotation, slope_from, slope_to (Vector3). Not undoable by itself.
+	void add_stroke(int p_tool, const PackedVector3Array &p_points, const Dictionary &p_settings);
+	void clear_strokes() { set_strokes(Array()); }
+	// The outline around what the strokes cover, as curve data (empty without strokes).
+	Array outline_from_strokes() const;
 	void set_edge_falloff(float v) { edge_falloff = v < 0.f ? 0.f : v; notify_changed(); }
 	float get_edge_falloff() const { return edge_falloff; }
 	void set_profile(const Ref<ScatterProfile> &p) { profile = p; notify_changed(); }
@@ -98,8 +180,8 @@ public:
 	// run inside the inspector's own "Set property" undo action, so an action that makes its own undo step nests in it
 	// (UndoRedo errors), and redo runs the action again.
 	void reset_shape_to_radius() { reset_to_circle(shape_radius); }
-	Callable get_btn_reset_shape() const { return Callable(const_cast<ScatterVolume *>(this), "reset_shape_to_radius"); }
-	Callable get_btn_drape() const { return Callable(const_cast<ScatterVolume *>(this), "drape_on_terrain"); }
+	Callable get_btn_reset_shape() const { return Callable(const_cast<TerrainArea *>(this), "reset_shape_to_radius"); }
+	Callable get_btn_drape() const { return Callable(const_cast<TerrainArea *>(this), "drape_on_terrain"); }
 	void reset_to_circle(float p_radius, int p_points = 8);
 	// A5: moves every curve point onto the terrain surface (plus a small lift). Returns false if any point could not be placed.
 	bool drape_on_terrain();
@@ -124,4 +206,21 @@ public:
 	PackedStringArray _get_configuration_warnings() const override;
 
 	void _ready() override;
+};
+
+// The name TerrainArea had before E1. Only here so scenes saved with it load and work as before; the inspector and the
+// toolbar offer to convert it (undoable). Do not use it in new scenes.
+class ScatterVolume : public TerrainArea {
+	GDCLASS(ScatterVolume, TerrainArea);
+
+protected:
+	static void _bind_methods();
+
+public:
+	PackedStringArray _get_configuration_warnings() const override;
+	void convert_to_area(); // one undo step
+	Callable get_btn_convert() const { return Callable(const_cast<ScatterVolume *>(this), "convert_to_area"); }
+	// every ScatterVolume under p_root, as one undo step. Returns how many.
+	static void _convert_deferred(int64_t p_id);
+	static int convert_nodes(const std::vector<ScatterVolume *> &p_nodes);
 };
