@@ -260,7 +260,7 @@ Set `width`, `shoulder_width`, and optionally `bank_curve` (cross-section) and `
 | Move along one axis (paths) | Drag an axis arrow: X (red) and Z (blue) on the selected point, X / Y (green) / Z on each of its handles. Shift: fine |
 | Point width | Drag the round knob on the edge, or Ctrl+wheel (Shift: 1 m steps) |
 
-The **Path tools** panel at the bottom left of the 3D view is grouped as follows:
+The **Path tools** at the top of the path's inspector (collapsible; a volume has **Outline tools** there) are grouped as follows:
 
 - **Shape:** Edit outline, Smooth all, Reverse, Reset to circle.
 - **Point** (the selected point): handle type, Step (rivers; a Fall point also shows Fall, Pool deep, Pool long),

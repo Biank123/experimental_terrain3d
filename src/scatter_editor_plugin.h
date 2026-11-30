@@ -9,7 +9,6 @@
 #include <godot_cpp/classes/editor_undo_redo_manager.hpp>
 #include <godot_cpp/classes/h_box_container.hpp>
 #include <godot_cpp/classes/h_flow_container.hpp>
-#include <godot_cpp/classes/panel_container.hpp>
 #include <godot_cpp/classes/v_box_container.hpp>
 #include <godot_cpp/classes/label.hpp>
 #include <godot_cpp/classes/option_button.hpp>
@@ -27,6 +26,7 @@ using namespace godot;
 class TerrainScatter;
 class ScatterOutlineEditor;
 class ScatterInspectorPlugin;
+class ScatterVolume;
 
 // Phase 0: editor-side infrastructure. Registered at the EDITOR initialization level (see register_types.cpp), so it is
 // available as soon as the extension loads in the editor; there is nothing to enable in Project Settings > Plugins.
@@ -59,15 +59,13 @@ private:
 	bool overlay_busy = false;
 	void draw_progress_overlay(Control *p_overlay, Camera3D *p_camera);
 	void refresh_warnings_label();
-	// The outline controls float in the 3D viewport (bottom left), collapsible, instead of widening the bottom toolbar
-	PanelContainer *outline_panel = nullptr;
+	// The outline / path controls sit at the top of the selected volume's inspector (collapsible). The inspector frees
+	// them whenever it rebuilds, so they are made anew each time and the widget pointers below are only valid while
+	// outline_panel_id still names a live object.
+	uint64_t outline_panel_id = 0;
+	uint64_t outline_panel_volume_id = 0; // the volume that panel was built for
+	VBoxContainer *outline_panel = nullptr;
 	Button *outline_collapse = nullptr;
-	VBoxContainer *outline_body = nullptr;
-	// hover tip: a bubble just above the panel (outside its layout, ignores the mouse), so showing it never moves the
-	// buttons under the mouse
-	PanelContainer *hover_tip = nullptr;
-	Label *hover_tip_label = nullptr;
-	uint64_t hover_since_usec = 0;
 	bool outline_collapsed = false;
 	VBoxContainer *outline_box = nullptr; // the sections below, one per row
 	// A titled group of the outline panel: [separator] / [heading | wrapping row of controls]. Hidden when none of its
@@ -81,12 +79,6 @@ private:
 	std::vector<OutlineSection> outline_sections;
 	HFlowContainer *add_outline_section(const char *p_title, bool p_separator);
 	void refresh_outline_sections();
-	void attach_outline_panel();
-	// Hover help: tooltips don't show for controls inside the 3D view, so the panel's help line shows the hovered
-	// control's tooltip instead.
-	int64_t hover_help_id = 0;
-	void hook_hover_help(Control *p_control);
-	void on_hover_help(int64_t p_id);
 	void on_outline_collapse_pressed();
 	Button *outline_toggle = nullptr;
 	Button *smooth_button = nullptr;
@@ -153,6 +145,8 @@ protected:
 
 public:
 	static ScatterEditorPlugin *get_singleton() { return singleton; }
+	// A new set of outline / path tools for p_volume's inspector (owned by the caller).
+	Control *create_outline_panel(ScatterVolume *p_volume);
 
 	// The TerrainScatter the toolbar currently controls, or null.
 	TerrainScatter *get_target() const;

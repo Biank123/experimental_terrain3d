@@ -102,9 +102,99 @@ void ScatterEditorPlugin::_enter_tree() {
 	warnings_label->set_v_size_flags(Control::SIZE_SHRINK_CENTER);
 	toolbar->add_child(warnings_label);
 
-	// B2: outline editing, only while a ScatterVolume is selected
+	// B2: outline editing, only while a ScatterVolume is selected (its tools are in the inspector, see create_outline_panel)
 	outline = new ScatterOutlineEditor(this);
+
+	overwrite_dialog = memnew(ConfirmationDialog);
+	overwrite_dialog->set_title("Overwrite hand-painted instances?");
+	overwrite_dialog->set_ok_button_text("Overwrite");
+	overwrite_dialog->connect("confirmed", callable_mp(this, &ScatterEditorPlugin::on_overwrite_confirmed));
+	if (EditorInterface *ei = EditorInterface::get_singleton()) {
+		if (Control *base = ei->get_base_control()) base->add_child(overwrite_dialog);
+	}
+
+	inspector_plugin = Ref<EditorInspectorPlugin>(memnew(ScatterInspectorPlugin));
+	add_inspector_plugin(inspector_plugin);
+	gizmo_plugin = Ref<EditorNode3DGizmoPlugin>(memnew(ScatterGizmoPlugin));
+	add_node_3d_gizmo_plugin(gizmo_plugin);
+
+	toolbar->hide(); // shown by _make_visible when a TerrainScatter or ScatterVolume is selected
+	add_control_to_container(CONTAINER_SPATIAL_EDITOR_BOTTOM, toolbar);
+	set_process(true);
+	set_force_draw_over_forwarding_enabled(); // P6: the paths' progress rings show in every 3D view
+}
+
+void ScatterEditorPlugin::_exit_tree() {
+	set_process(false);
+	if (inspector_plugin.is_valid()) {
+		remove_inspector_plugin(inspector_plugin);
+		inspector_plugin.unref();
+	}
+	if (gizmo_plugin.is_valid()) {
+		remove_node_3d_gizmo_plugin(gizmo_plugin);
+		gizmo_plugin.unref();
+	}
+	warnings_label = nullptr;
+	overlay_cancel_rects.clear();
+	if (toolbar) {
+		remove_control_from_container(CONTAINER_SPATIAL_EDITOR_BOTTOM, toolbar);
+		toolbar->queue_free();
+		toolbar = nullptr;
+		pause_button = nullptr;
+		scatter_button = nullptr;
+		progress_bar = nullptr;
+		cancel_button = nullptr;
+		status_label = nullptr;
+	}
+	// the outline tools belong to the inspector, which frees them
+	outline_panel_id = 0;
+	outline_panel_volume_id = 0;
+	outline_sections.clear();
+	if (outline) outline->set_volume(nullptr);
+	edited_volume_id = 0;
+	if (overwrite_dialog) {
+		overwrite_dialog->queue_free();
+		overwrite_dialog = nullptr;
+	}
+	overwrite_target_id = 0;
+	target_id = 0;
+	if (singleton == this) singleton = nullptr;
+}
+
+bool ScatterEditorPlugin::_handles(Object *p_object) const {
+	return Object::cast_to<TerrainScatter>(p_object) || Object::cast_to<ScatterVolume>(p_object);
+}
+
+void ScatterEditorPlugin::_edit(Object *p_object) {
+	target_id = 0;
+	ScatterVolume *vol = Object::cast_to<ScatterVolume>(p_object);
+	edited_volume_id = vol ? vol->get_instance_id() : 0;
+	if (outline) outline->set_volume(vol);
+	if (vol && outline_panel_id && UtilityFunctions::instance_from_id((int64_t)outline_panel_id)) circle_radius->set_value(vol->get_shape_radius());
+	refresh_outline_toolbar();
+	if (TerrainScatter *ts = Object::cast_to<TerrainScatter>(p_object)) {
+		target_id = ts->get_instance_id();
+	} else if (ScatterVolume *v = Object::cast_to<ScatterVolume>(p_object)) {
+		// a volume is controlled by the TerrainScatter that uses it (may be null: the toolbar then says so)
+		if (TerrainScatter *ts = v->get_scatter()) target_id = ts->get_instance_id();
+	}
+	refresh_toolbar(true);
+}
+
+void ScatterEditorPlugin::_make_visible(bool p_visible) {
+	if (toolbar) toolbar->set_visible(p_visible);
+	if (!p_visible) {
+		edited_volume_id = 0;
+		if (outline) outline->set_volume(nullptr);
+		refresh_outline_toolbar();
+	}
+	if (p_visible) refresh_toolbar(true);
+}
+
+// ------------------------------------------------------------------ B2 outline editor
+Control *ScatterEditorPlugin::create_outline_panel(ScatterVolume *p_volume) {
 	// Grouped rows, each with a dim heading on the left; a row's buttons wrap under its own heading
+	outline_sections.clear();
 	outline_box = memnew(VBoxContainer);
 	outline_box->add_theme_constant_override("separation", 4);
 	HFlowContainer *shape_flow = add_outline_section("Shape", false);
@@ -117,7 +207,7 @@ void ScatterEditorPlugin::_enter_tree() {
 	outline_toggle = memnew(Button);
 	outline_toggle->set_text("Edit outline");
 	outline_toggle->set_toggle_mode(true);
-	outline_toggle->set_pressed_no_signal(true);
+	outline_toggle->set_pressed_no_signal(!outline || outline->is_enabled());
 	outline_toggle->set_tooltip_text("Edit the volume's outline in the viewport: drag points (they follow the terrain), Shift+click to add, Alt+click to delete, double-click for smooth/sharp, drag the yellow knobs of the selected point to bend the curve, drag the centre to move, drag the diamond or Ctrl+wheel to resize. Turn off to hide the editor (the thin outline stays)");
 	outline_toggle->connect("toggled", callable_mp(this, &ScatterEditorPlugin::on_outline_toggled));
 	shape_flow->add_child(outline_toggle);
@@ -271,7 +361,7 @@ void ScatterEditorPlugin::_enter_tree() {
 	circle_radius->set_step(0.5);
 	circle_radius->set_allow_greater(true);
 	circle_radius->set_suffix("m");
-	circle_radius->set_value(10.0);
+	circle_radius->set_value(p_volume->get_shape_radius());
 	circle_radius->set_tooltip_text("Radius for Reset to circle.");
 	shape_flow->add_child(circle_radius);
 	circle_button = memnew(Button);
@@ -279,168 +369,34 @@ void ScatterEditorPlugin::_enter_tree() {
 	circle_button->set_tooltip_text("Replace the outline with a smooth circle of this radius around the volume's origin, draped on the terrain (undoable).");
 	circle_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_circle_pressed));
 	shape_flow->add_child(circle_button);
-	// the panel that holds them, floating in the 3D viewport (attached once the viewport exists, see attach_outline_panel)
-	outline_panel = memnew(PanelContainer);
+	// the panel that holds them
+	outline_panel = memnew(VBoxContainer);
 	outline_panel->set_name("ScatterOutlinePanel");
-	{
-		Ref<StyleBoxFlat> sb;
-		sb.instantiate();
-		sb->set_bg_color(Color(0.11f, 0.12f, 0.14f, 0.88f));
-		sb->set_corner_radius_all(6);
-		sb->set_content_margin_all(6);
-		sb->set_border_width_all(1);
-		sb->set_border_color(Color(1, 1, 1, 0.12f));
-		outline_panel->add_theme_stylebox_override("panel", sb);
-	}
-	VBoxContainer *panel_box = memnew(VBoxContainer);
-	outline_panel->add_child(panel_box);
 	outline_collapse = memnew(Button);
-	outline_collapse->set_flat(true);
-	outline_collapse->set_text(String::utf8("▾  Outline"));
 	outline_collapse->set_text_alignment(HORIZONTAL_ALIGNMENT_LEFT);
-	outline_collapse->set_tooltip_text("Hide or show the outline tools (the outline stays editable in the viewport).");
 	outline_collapse->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_outline_collapse_pressed));
-	panel_box->add_child(outline_collapse);
-	outline_body = memnew(VBoxContainer);
-	panel_box->add_child(outline_body);
-	outline_body->add_child(outline_box);
-	hover_tip = memnew(PanelContainer);
-	hover_tip->set_name("ScatterHoverTip");
-	{
-		Ref<StyleBoxFlat> sb;
-		sb.instantiate();
-		sb->set_bg_color(Color(0.07f, 0.075f, 0.09f, 0.96f));
-		sb->set_corner_radius_all(5);
-		sb->set_content_margin_all(7);
-		sb->set_border_width_all(1);
-		sb->set_border_color(Color(1, 1, 1, 0.18f));
-		hover_tip->add_theme_stylebox_override("panel", sb);
-	}
-	hover_tip->set_mouse_filter(Control::MOUSE_FILTER_IGNORE);
-	hover_tip_label = memnew(Label);
-	hover_tip_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
-	hover_tip_label->set_mouse_filter(Control::MOUSE_FILTER_IGNORE);
-	hover_tip->add_child(hover_tip_label);
-	hover_tip->hide();
-	outline_panel->set_mouse_filter(Control::MOUSE_FILTER_STOP);
+	outline_panel->add_child(outline_collapse);
+	outline_panel->add_child(outline_box);
+	outline_panel->add_child(memnew(HSeparator));
 	point_height_label->set_tooltip_text(point_height->get_tooltip_text()); // the labels explain their fields too
 	point_width_label->set_tooltip_text(point_width->get_tooltip_text());
 	point_depth_label->set_tooltip_text(point_depth->get_tooltip_text());
 	sim_label->set_tooltip_text(simulate_button->get_tooltip_text());
-	for (const OutlineSection &sec : outline_sections) { // the controls, two levels down for the label+field boxes
-		for (int i = 0; i < sec.flow->get_child_count(); i++) {
-			Control *c = Object::cast_to<Control>(sec.flow->get_child(i));
-			if (Object::cast_to<HBoxContainer>(c)) {
-				for (int j = 0; j < c->get_child_count(); j++) hook_hover_help(Object::cast_to<Control>(c->get_child(j)));
-			} else {
-				hook_hover_help(c);
-			}
-		}
+	for (Label *l : { point_height_label, point_width_label, point_depth_label, sim_label }) {
+		l->set_mouse_filter(Control::MOUSE_FILTER_PASS); // labels ignore the mouse unless told otherwise (no tooltip)
 	}
-	hook_hover_help(outline_collapse);
-	outline_panel->hide();
-
-	overwrite_dialog = memnew(ConfirmationDialog);
-	overwrite_dialog->set_title("Overwrite hand-painted instances?");
-	overwrite_dialog->set_ok_button_text("Overwrite");
-	overwrite_dialog->connect("confirmed", callable_mp(this, &ScatterEditorPlugin::on_overwrite_confirmed));
-	if (EditorInterface *ei = EditorInterface::get_singleton()) {
-		if (Control *base = ei->get_base_control()) base->add_child(overwrite_dialog);
+	for (Label *l : { bank_label, sim_label }) { // long status lines wrap instead of widening the inspector
+		l->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+		l->set_custom_minimum_size(Vector2(150, 0));
+		l->set_h_size_flags(Control::SIZE_EXPAND_FILL);
 	}
-
-	inspector_plugin = Ref<EditorInspectorPlugin>(memnew(ScatterInspectorPlugin));
-	add_inspector_plugin(inspector_plugin);
-	gizmo_plugin = Ref<EditorNode3DGizmoPlugin>(memnew(ScatterGizmoPlugin));
-	add_node_3d_gizmo_plugin(gizmo_plugin);
-
-	toolbar->hide(); // shown by _make_visible when a TerrainScatter or ScatterVolume is selected
-	add_control_to_container(CONTAINER_SPATIAL_EDITOR_BOTTOM, toolbar);
-	set_process(true);
-	set_force_draw_over_forwarding_enabled(); // P6: the paths' progress rings show in every 3D view
+	outline_panel_id = outline_panel->get_instance_id();
+	outline_panel_volume_id = p_volume->get_instance_id();
+	outline_panel->hide(); // shown by refresh_outline_toolbar if this is the volume being edited
+	callable_mp(this, &ScatterEditorPlugin::refresh_outline_toolbar).call_deferred();
+	return outline_panel;
 }
 
-void ScatterEditorPlugin::_exit_tree() {
-	set_process(false);
-	if (inspector_plugin.is_valid()) {
-		remove_inspector_plugin(inspector_plugin);
-		inspector_plugin.unref();
-	}
-	if (gizmo_plugin.is_valid()) {
-		remove_node_3d_gizmo_plugin(gizmo_plugin);
-		gizmo_plugin.unref();
-	}
-	warnings_label = nullptr;
-	overlay_cancel_rects.clear();
-	if (toolbar) {
-		remove_control_from_container(CONTAINER_SPATIAL_EDITOR_BOTTOM, toolbar);
-		toolbar->queue_free();
-		toolbar = nullptr;
-		pause_button = nullptr;
-		scatter_button = nullptr;
-		progress_bar = nullptr;
-		cancel_button = nullptr;
-		status_label = nullptr;
-		outline_toggle = nullptr;
-		smooth_button = nullptr;
-		delete_point_button = nullptr;
-		circle_radius = nullptr;
-		circle_button = nullptr;
-	}
-	if (outline_panel) { // it lives in the editor's 3D viewport, not in the toolbar
-		if (outline_panel->get_parent()) outline_panel->get_parent()->remove_child(outline_panel);
-		outline_panel->queue_free();
-		outline_panel = nullptr;
-		outline_box = nullptr;
-		outline_sections.clear();
-	}
-	if (hover_tip) {
-		if (hover_tip->get_parent()) hover_tip->get_parent()->remove_child(hover_tip);
-		hover_tip->queue_free();
-		hover_tip = nullptr;
-		hover_tip_label = nullptr;
-	}
-	if (outline) outline->set_volume(nullptr);
-	edited_volume_id = 0;
-	if (overwrite_dialog) {
-		overwrite_dialog->queue_free();
-		overwrite_dialog = nullptr;
-	}
-	overwrite_target_id = 0;
-	target_id = 0;
-	if (singleton == this) singleton = nullptr;
-}
-
-bool ScatterEditorPlugin::_handles(Object *p_object) const {
-	return Object::cast_to<TerrainScatter>(p_object) || Object::cast_to<ScatterVolume>(p_object);
-}
-
-void ScatterEditorPlugin::_edit(Object *p_object) {
-	target_id = 0;
-	ScatterVolume *vol = Object::cast_to<ScatterVolume>(p_object);
-	edited_volume_id = vol ? vol->get_instance_id() : 0;
-	if (outline) outline->set_volume(vol);
-	if (vol && circle_radius) circle_radius->set_value(vol->get_shape_radius());
-	refresh_outline_toolbar();
-	if (TerrainScatter *ts = Object::cast_to<TerrainScatter>(p_object)) {
-		target_id = ts->get_instance_id();
-	} else if (ScatterVolume *v = Object::cast_to<ScatterVolume>(p_object)) {
-		// a volume is controlled by the TerrainScatter that uses it (may be null: the toolbar then says so)
-		if (TerrainScatter *ts = v->get_scatter()) target_id = ts->get_instance_id();
-	}
-	refresh_toolbar(true);
-}
-
-void ScatterEditorPlugin::_make_visible(bool p_visible) {
-	if (toolbar) toolbar->set_visible(p_visible);
-	if (!p_visible) {
-		edited_volume_id = 0;
-		if (outline) outline->set_volume(nullptr);
-		refresh_outline_toolbar();
-	}
-	if (p_visible) refresh_toolbar(true);
-}
-
-// ------------------------------------------------------------------ B2 outline editor
 int32_t ScatterEditorPlugin::_forward_3d_gui_input(Camera3D *p_viewport_camera, const Ref<InputEvent> &p_event) {
 	// A2: Cancel on the viewport progress overlay
 	Ref<InputEventMouseButton> mb = p_event;
@@ -491,7 +447,7 @@ bool ScatterEditorPlugin::any_path_working() const {
 }
 
 // P6: like ProtonScatter's busy icon: a ring at the path's origin fills while it simulates (spins while it waits for the
-// carve), with a few words under it. The details are in the Path tools panel.
+// carve), with a few words under it. The details are in the path's inspector (Path tools).
 void ScatterEditorPlugin::_forward_3d_force_draw_over_viewport(Control *p_overlay) {
 	if (!paths_working || !p_overlay) return;
 	Camera3D *cam = camera_for_overlay(p_overlay);
@@ -681,7 +637,6 @@ void ScatterEditorPlugin::on_ground_pressed() {
 	refresh_outline_toolbar();
 }
 
-// The first 3D view's control (Node3DEditorViewport: the parent of its SubViewportContainer) hosts the panel.
 HFlowContainer *ScatterEditorPlugin::add_outline_section(const char *p_title, bool p_separator) {
 	OutlineSection sec;
 	if (p_separator) {
@@ -697,7 +652,7 @@ HFlowContainer *ScatterEditorPlugin::add_outline_section(const char *p_title, bo
 	sec.heading->set_custom_minimum_size(Vector2(44, 0)); // the same for all, so the rows line up
 	sec.heading->set_vertical_alignment(VERTICAL_ALIGNMENT_CENTER);
 	sec.heading->set_v_size_flags(Control::SIZE_SHRINK_BEGIN); // beside the first line of a wrapped row
-	sec.heading->add_theme_color_override("font_color", Color(1, 1, 1, 0.45f));
+	sec.heading->set_modulate(Color(1, 1, 1, 0.55f)); // dim on light and dark editor themes
 	row->add_child(sec.heading);
 	sec.flow = memnew(HFlowContainer);
 	sec.flow->set_h_size_flags(Control::SIZE_EXPAND_FILL);
@@ -733,97 +688,22 @@ void ScatterEditorPlugin::refresh_outline_sections() {
 	}
 }
 
-void ScatterEditorPlugin::attach_outline_panel() {
-	if (!outline_panel) return;
-	EditorInterface *ei = EditorInterface::get_singleton();
-	SubViewport *sv = ei ? ei->get_editor_viewport_3d(0) : nullptr;
-	Node *container = sv ? sv->get_parent() : nullptr;
-	Control *host = container ? Object::cast_to<Control>(container->get_parent()) : nullptr;
-	if (!host) return;
-	if (outline_panel->get_parent() != host) {
-		if (outline_panel->get_parent()) outline_panel->get_parent()->remove_child(outline_panel);
-		host->add_child(outline_panel);
-		// bottom left, growing upward as rows wrap
-		outline_panel->set_anchors_preset(Control::PRESET_BOTTOM_LEFT);
-		outline_panel->set_v_grow_direction(Control::GROW_DIRECTION_BEGIN);
-		outline_panel->set_offset(SIDE_LEFT, 8.f);
-		outline_panel->set_offset(SIDE_BOTTOM, -8.f);
-		outline_panel->set_offset(SIDE_TOP, -8.f);
-	}
-	if (hover_tip && hover_tip->get_parent() != host) {
-		if (hover_tip->get_parent()) hover_tip->get_parent()->remove_child(hover_tip);
-		host->add_child(hover_tip);
-		hover_tip->set_anchors_preset(Control::PRESET_BOTTOM_LEFT);
-		hover_tip->set_v_grow_direction(Control::GROW_DIRECTION_BEGIN);
-	}
-	// as wide as fits: rows wrap inside it
-	const float w = std::max(260.f, std::min(620.f, host->get_size().x - 16.f));
-	if (std::fabs(outline_panel->get_offset(SIDE_RIGHT) - (8.f + w)) > 0.5f) outline_panel->set_offset(SIDE_RIGHT, 8.f + w);
-}
-
-void ScatterEditorPlugin::hook_hover_help(Control *p_control) {
-	if (!p_control) return;
-	const int64_t id = (int64_t)p_control->get_instance_id();
-	p_control->connect("mouse_entered", callable_mp(this, &ScatterEditorPlugin::on_hover_help).bind(id));
-	p_control->connect("mouse_exited", callable_mp(this, &ScatterEditorPlugin::on_hover_help).bind((int64_t)0));
-	if (Label *l = Object::cast_to<Label>(p_control)) { // labels ignore the mouse unless told otherwise
-		if (!l->get_tooltip_text().is_empty()) l->set_mouse_filter(Control::MOUSE_FILTER_PASS);
-	}
-	if (SpinBox *sb = Object::cast_to<SpinBox>(p_control)) { // the mouse is over its text field, not the spin box itself
-		LineEdit *le = sb->get_line_edit();
-		le->connect("mouse_entered", callable_mp(this, &ScatterEditorPlugin::on_hover_help).bind(id));
-		le->connect("mouse_exited", callable_mp(this, &ScatterEditorPlugin::on_hover_help).bind((int64_t)0));
-	}
-}
-
-void ScatterEditorPlugin::on_hover_help(int64_t p_id) {
-	if (p_id != hover_help_id) hover_since_usec = Time::get_singleton()->get_ticks_usec();
-	hover_help_id = p_id;
-	if (p_id == 0 && hover_tip) hover_tip->hide(); // leaving: gone at once; entering: shown after a short pause
-}
-
 void ScatterEditorPlugin::on_outline_collapse_pressed() {
 	outline_collapsed = !outline_collapsed;
 	refresh_outline_toolbar();
 }
 
 void ScatterEditorPlugin::refresh_outline_toolbar() {
-	if (!outline_box || !outline_panel) return;
-	const bool has_volume = edited_volume_id != 0 && outline && outline->get_volume();
-	if (has_volume) attach_outline_panel();
-	outline_panel->set_visible(has_volume && outline_panel->get_parent() != nullptr);
+	if (!outline_panel_id || !UtilityFunctions::instance_from_id((int64_t)outline_panel_id)) return; // freed by the inspector
+	const bool has_volume = edited_volume_id != 0 && edited_volume_id == outline_panel_volume_id && outline && outline->get_volume();
+	outline_panel->set_visible(has_volume);
 	if (!has_volume) return;
-	outline_body->set_visible(!outline_collapsed);
+	outline_box->set_visible(!outline_collapsed);
 	outline_collapse->set_text(String::utf8(outline_collapsed ? "▸  " : "▾  ") + (outline->is_path() ? "Path tools" : "Outline tools"));
-	{ // a Control grows with its contents on its own but never shrinks back (collapsed, or fewer rows): fit it
-		const float want = outline_panel->get_combined_minimum_size().y;
-		const float bottom = outline_panel->get_offset(SIDE_BOTTOM);
-		if (std::fabs((bottom - outline_panel->get_offset(SIDE_TOP)) - want) > 0.5f) outline_panel->set_offset(SIDE_TOP, bottom - want);
-	}
 	// the mouse help is the header's tip (hover "Path tools" to read it)
-	outline_collapse->set_tooltip_text(String("Click to hide or show these tools. In the viewport: ") + (outline->is_path() ?
+	outline_collapse->set_tooltip_text(String("Click to hide or show these tools (the outline stays editable in the viewport).\nIn the viewport: ") + (outline->is_path() ?
 			String("drag a point, the centre or a handle (Shift: up/down, Ctrl: onto the ground). Arrow knob or Alt+wheel: height. Edge knob or Ctrl+wheel: width. Shift+click: add a point. Alt+click: delete. Double-click: smooth/sharp.") :
 			String("drag a point, the centre, the radius knob or a handle. Shift+click: add a point. Alt+click: delete. Double-click: smooth/sharp. Ctrl+wheel: resize.")));
-	// hover tip, after a short pause, in the bubble above the panel
-	if (hover_tip && hover_tip_label) {
-		String tip;
-		if (hover_help_id != 0 && Time::get_singleton()->get_ticks_usec() - hover_since_usec > 400000) {
-			Control *hc = Object::cast_to<Control>(UtilityFunctions::instance_from_id(hover_help_id));
-			if (hc && hc->is_visible_in_tree()) tip = hc->get_tooltip_text();
-		}
-		if (tip.is_empty() || !hover_tip->get_parent()) {
-			hover_tip->hide();
-		} else {
-			if (hover_tip_label->get_text() != tip) hover_tip_label->set_text(tip);
-			const float left = outline_panel->get_offset(SIDE_LEFT), w = outline_panel->get_offset(SIDE_RIGHT) - left;
-			const float bottom = outline_panel->get_offset(SIDE_TOP) - 6.f;
-			hover_tip->set_offset(SIDE_LEFT, left);
-			hover_tip->set_offset(SIDE_RIGHT, left + w);
-			hover_tip->set_offset(SIDE_BOTTOM, bottom);
-			hover_tip->set_offset(SIDE_TOP, bottom - hover_tip->get_combined_minimum_size().y);
-			hover_tip->show();
-		}
-	}
 	const bool on = outline->is_enabled();
 	const bool has_point = on && outline->get_selected_point() >= 0;
 	smooth_button->set_disabled(!has_point);
