@@ -20,6 +20,7 @@
 #include "core/river_sim.h"
 #include "core/river_fall.h"
 #include "core/river_swe.h"
+#include "core/river_obstacle.h"
 #include "river_gpu.h"
 #include "terrain_displacement.h"
 #include "scatter_editor_plugin.h"
@@ -2876,42 +2877,32 @@ void ScatterPath::update_live_mesh() {
 	live_next_usec = now + std::max<uint64_t>(50000, 3 * took);
 }
 
-// Meshes in sim_obstacle_group (with everything under them) stand in the water: their top counts as ground where they
-// reach down to it. What hangs over the river (a bridge) is left out.
+// Meshes in sim_obstacle_group (with everything under them) stand in the water: their top counts as ground, also when
+// they are open shells. What the water can get under (a bridge) is left out: see core/river_obstacle.h.
 void ScatterPath::add_obstacles(sc::RiverSim &S, const std::vector<uint8_t> &p_need) const {
 	if (String(sim_obstacle_group).is_empty() || !is_inside_tree()) return;
 	const int n = S.nx * S.nz;
-	std::vector<float> top(n, -1e30f), low(n, 1e30f);
-	auto raster = [&](const Ref<Mesh> &p_mesh, const Transform3D &p_xf) {
+	std::vector<float> top(n, -1e30f);
+	auto add = [&](const Ref<Mesh> &p_mesh, const Transform3D &p_xf) {
 		if (p_mesh.is_null()) return;
 		const AABB bb = p_xf.xform(p_mesh->get_aabb());
 		if (bb.position.x > S.ox + S.nx * S.cell || bb.position.z > S.oz + S.nz * S.cell || bb.position.x + bb.size.x < S.ox || bb.position.z + bb.size.z < S.oz) return;
 		const PackedVector3Array f = p_mesh->get_faces();
-		for (int t = 0; t + 2 < f.size(); t += 3) {
-			const Vector3 a = p_xf.xform(f[t]), b = p_xf.xform(f[t + 1]), c = p_xf.xform(f[t + 2]);
-			const float den = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z);
-			if (std::fabs(den) < 1e-9f) continue;
-			const int x0 = std::max(0, (int)std::ceil((std::min(a.x, std::min(b.x, c.x)) - S.ox) / S.cell)), x1 = std::min(S.nx - 1, (int)std::floor((std::max(a.x, std::max(b.x, c.x)) - S.ox) / S.cell));
-			const int z0 = std::max(0, (int)std::ceil((std::min(a.z, std::min(b.z, c.z)) - S.oz) / S.cell)), z1 = std::min(S.nz - 1, (int)std::floor((std::max(a.z, std::max(b.z, c.z)) - S.oz) / S.cell));
-			for (int z = z0; z <= z1; z++)
-				for (int x = x0; x <= x1; x++) {
-					const float px = S.ox + x * S.cell, pz = S.oz + z * S.cell;
-					const float l0 = ((b.z - c.z) * (px - c.x) + (c.x - b.x) * (pz - c.z)) / den, l1 = ((c.z - a.z) * (px - c.x) + (a.x - c.x) * (pz - c.z)) / den, l2 = 1.f - l0 - l1;
-					if (l0 < -1e-4f || l1 < -1e-4f || l2 < -1e-4f) continue;
-					const float y = l0 * a.y + l1 * b.y + l2 * c.y;
-					const int i = S.idx(x, z);
-					top[i] = std::max(top[i], y);
-					low[i] = std::min(low[i], y);
-				}
+		std::vector<float> tris;
+		tris.reserve((size_t)f.size() * 3);
+		for (int k = 0; k < f.size() / 3 * 3; k++) {
+			const Vector3 v = p_xf.xform(f[k]);
+			for (float q : { (float)v.x, (float)v.y, (float)v.z }) tris.push_back(q);
 		}
+		sc::add_obstacle(S, tris, top);
 	};
 	std::function<void(Node *)> walk = [&](Node *p_node) {
 		if (MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(p_node)) {
-			if (mi->is_visible_in_tree()) raster(mi->get_mesh(), mi->get_global_transform());
+			if (mi->is_visible_in_tree()) add(mi->get_mesh(), mi->get_global_transform());
 		} else if (MultiMeshInstance3D *mm = Object::cast_to<MultiMeshInstance3D>(p_node)) {
 			const Ref<MultiMesh> m = mm->get_multimesh();
 			if (m.is_valid() && mm->is_visible_in_tree())
-				for (int k = 0; k < m->get_instance_count(); k++) raster(m->get_mesh(), mm->get_global_transform() * m->get_instance_transform(k));
+				for (int k = 0; k < m->get_instance_count(); k++) add(m->get_mesh(), mm->get_global_transform() * m->get_instance_transform(k));
 		}
 		for (int k = 0; k < p_node->get_child_count(); k++) walk(p_node->get_child(k));
 	};
@@ -2922,19 +2913,15 @@ void ScatterPath::add_obstacles(sc::RiverSim &S, const std::vector<uint8_t> &p_n
 	std::vector<float> raised(n, -1e30f);
 	for (int i = 0; i < n; i++) {
 		if (!p_need[i] || S.b[i] < -1.0e3f) continue;
-		float t = -1e30f;
 		const int x = i % S.nx, z = i / S.nx;
 		for (int dz = -r; dz <= r; dz++)
 			for (int dx = -r; dx <= r; dx++) {
 				if (x + dx < 0 || z + dz < 0 || x + dx >= S.nx || z + dz >= S.nz) continue;
 				if (r > 0 && std::sqrt((float)(dx * dx + dz * dz)) * S.cell > sim_obstacle_dilation + 1e-4f) continue;
-				const int j = S.idx(x + dx, z + dz);
-				if (top[j] > -1e29f && low[j] <= S.b[j] + 0.5f) t = std::max(t, top[j]);
+				raised[i] = std::max(raised[i], top[S.idx(x + dx, z + dz)]);
 			}
-		raised[i] = t; // written below, so the dilation reads the ground as it was
 	}
-	for (int i = 0; i < n; i++)
-		S.b[i] = std::max(S.b[i], raised[i]);
+	for (int i = 0; i < n; i++) S.b[i] = std::max(S.b[i], raised[i]);
 }
 
 PackedStringArray ScatterPath::_get_configuration_warnings() const {

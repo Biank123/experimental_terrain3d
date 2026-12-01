@@ -7,6 +7,7 @@
 #include "../src/core/river_sim.h"
 #include "../src/core/river_fall.h"
 #include "../src/core/river_swe.h"
+#include "../src/core/river_obstacle.h"
 #include "../src/core/terrain_displacement_math.h"
 #include <chrono>
 #include <cstdio>
@@ -1657,6 +1658,44 @@ int main() {
 
 	// ---------------------------------------------------------------- waterfalls, displacement
 	{
+		{ // obstacles: an open shell (a photoscan without a bottom) is a rock, a bridge isn't
+			RiverSim s;
+			s.resize(41, 41);
+			s.cell = 0.5f;
+			auto ball = [](float cy, float r, float from, float to, float squash) { // rings of a sphere, from / to: share of its height
+				std::vector<float> t;
+				const int N = 24, M = 12;
+				for (int i = 0; i < M; i++)
+					for (int j = 0; j < N; j++) {
+						auto p = [&](int a, int b) {
+							const float ph = 3.14159265f * (from + (to - from) * (float)a / M), th = 6.2831853f * (float)b / N;
+							return std::vector<float>{ 10.f + r * std::sin(ph) * std::cos(th), cy + r * squash * std::cos(ph), 10.f + r * std::sin(ph) * std::sin(th) };
+						};
+						for (auto &q : { p(i, j), p(i + 1, j), p(i + 1, j + 1), p(i, j), p(i + 1, j + 1), p(i, j + 1) }) t.insert(t.end(), q.begin(), q.end());
+					}
+				return t;
+			};
+			auto run = [&](const std::vector<float> &t) {
+				std::vector<float> top(41 * 41, -1e30f);
+				add_obstacle(s, t, top);
+				int c = 0;
+				for (float v : top) c += v > 0.5f;
+				return std::make_pair(c, top[s.idx(20, 20)]);
+			};
+			const auto closed = run(ball(0.5f, 2.f, 0.f, 1.f, 1.f)), shell = run(ball(-0.1f, 2.f, 0.f, 0.5f, 1.2f)), off = run(ball(0.4f, 2.f, 0.f, 0.5f, 1.2f)), hang = run(ball(2.5f, 2.f, 0.f, 0.5f, 1.f));
+			printf("      obstacle: closed %d cells, open shell %d, rim 0.4 m off the ground %d, hanging %d\n", closed.first, shell.first, off.first, hang.first);
+			CHECK(closed.first > 25 && std::fabs(closed.second - 2.5f) < 0.1f, "obstacle: a closed rock stands in the water");
+			CHECK(shell.first > 25 && std::fabs(shell.second - 2.3f) < 0.1f, "obstacle: an open-bottomed rock is solid too");
+			CHECK(off.first > 25, "obstacle: its rim may stand a little off uneven ground");
+			CHECK(hang.first == 0, "obstacle: what hangs in the air is not");
+			std::vector<float> deck; // 4 m wide, along the river 10 m: its ends stand on the banks, water runs under it
+			for (int i = 0; i < 41 * 41; i++) s.b[i] = std::fabs((i % 41) * 0.5f - 10.f) > 5.f ? 2.f : 0.f;
+			const float d[6][3] = { { 3, 2.2f, 8 }, { 17, 2.2f, 8 }, { 17, 2.2f, 12 }, { 3, 2.2f, 8 }, { 17, 2.2f, 12 }, { 3, 2.2f, 12 } };
+			for (auto &v : d) deck.insert(deck.end(), v, v + 3);
+			std::vector<float> top(41 * 41, -1e30f);
+			add_obstacle(s, deck, top);
+			CHECK(top[s.idx(20, 20)] < -1e29f && top[s.idx(14, 20)] < -1e29f, "obstacle: the river runs under a bridge");
+		}
 		{ // full momentum: still water over a rough bed, half of it dry, stays still
 			RiverSim s;
 			s.resize(40, 40);

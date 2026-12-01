@@ -276,7 +276,7 @@
 			How finely the water is simulated: about 6, 12 or 20 cells across the narrowest river (never coarser than the terrain, never under 0.25 m). Everything else (bed roughness from the slope, time, smoothing, waterfalls) is worked out by itself.
 		</member>
 		<member name="sim_obstacle_group" type="StringName" setter="set_sim_obstacle_group" getter="get_sim_obstacle_group" default="&amp;&quot;&quot;">
-			Name of a node group. Meshes in it (MeshInstance3D and MultiMeshInstance3D, and those under them) stand in the water and the flow goes around them. Meshes hanging over the river, like bridges, are ignored.
+			Name of a node group. Meshes in it (MeshInstance3D and MultiMeshInstance3D, and those under them) stand in the water and the flow goes around them. Rocks may be open shells without a bottom (photoscans), as long as their rim reaches the ground all around. What water can get under, like bridges, is ignored.
 		</member>
 		<member name="sim_obstacle_dilation" type="float" setter="set_sim_obstacle_dilation" getter="get_sim_obstacle_dilation" default="0.0">
 			Obstacles count as this much wider (metres).
