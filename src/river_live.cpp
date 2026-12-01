@@ -9,21 +9,26 @@
 
 #include <godot_cpp/classes/area3d.hpp>
 #include <godot_cpp/classes/array_mesh.hpp>
+#include <godot_cpp/classes/box_mesh.hpp>
 #include <godot_cpp/classes/box_shape3d.hpp>
+#include <godot_cpp/classes/concave_polygon_shape3d.hpp>
 #include <godot_cpp/classes/camera3d.hpp>
 #include <godot_cpp/classes/capsule_shape3d.hpp>
 #include <godot_cpp/classes/collision_shape3d.hpp>
 #include <godot_cpp/classes/cylinder_shape3d.hpp>
+#include <godot_cpp/classes/editor_interface.hpp>
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/image_texture.hpp>
 #include <godot_cpp/classes/material.hpp>
 #include <godot_cpp/classes/mesh.hpp>
+#include <godot_cpp/classes/mesh_instance3d.hpp>
 #include <godot_cpp/classes/rendering_server.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
 #include <godot_cpp/classes/shader_material.hpp>
 #include <godot_cpp/classes/shape3d.hpp>
 #include <godot_cpp/classes/sphere_shape3d.hpp>
+#include <godot_cpp/classes/sub_viewport.hpp>
 #include <godot_cpp/classes/viewport.hpp>
 #include <godot_cpp/classes/visual_instance3d.hpp>
 #include <godot_cpp/classes/worker_thread_pool.hpp>
@@ -94,16 +99,48 @@ void add_mesh(const MeshData &m, sc::WaterMap &r_map) {
 // The collision shapes of one node in the group (looked up again every second).
 struct Body {
 	std::vector<uint64_t> shapes;
-	uint64_t visual = 0; // no shapes: something visible instead
+	std::vector<uint64_t> meshes; // no shapes: the visible meshes instead
 	double next = 0.0;
 	std::map<uint64_t, sc::LiveShape::Pose> last;
 	double seen = 0.0;
+};
+
+// Something without a simple shape (a mesh, a convex or triangle collision shape), open or closed. At rest it is a rock;
+// while it moves it displaces water as it goes.
+struct Part {
+	Ref<Resource> source; // Mesh or Shape3D
+	Transform3D now, before, built; // built: where its moving shape was made
+	double seen = -1.0, moved = -10.0;
+	bool moving = false, has_shape = false;
+	uint64_t key = 0; // changes when its moving shape is made again
+};
+
+// What the worker is to make a rock of (empty tris: it has it), or a moving shape.
+struct Solid {
+	uint64_t key = 0;
+	std::vector<float> tris;
+};
+struct Mover {
+	uint64_t key = 0;
+	std::vector<float> tris; // only when it has to be made
+	float before[3], now[3];
 };
 
 struct State {
 	std::vector<TerrainPath *> paths;
 	std::map<uint64_t, Body> bodies;
 	bool dirty = true; // the map has to be made again
+	double dirty_time = 0.0; // (the editor: not while the river is being dragged around)
+	// rocks: meshes in the rivers' obstacle groups
+	std::map<uint64_t, Part> parts; // by node
+	bool parts_changed = false;
+	uint64_t next_key = 1;
+	size_t rock_count = 0;
+	std::vector<AABB> rock_boxes;
+	std::map<uint64_t, PackedVector3Array> faces; // of a mesh or shape
+	std::set<uint64_t> sent; // rocks the worker has
+	uint64_t rock_hash = 0;
+	double rock_next = 0.0;
 	uint64_t frame = UINT64_MAX;
 	double time = 0.0, behind = 0.0, quiet = 0.0;
 	Ref<ImageTexture> tex;
@@ -115,6 +152,12 @@ struct State {
 	sc::WaterMap map;
 	bool map_changed = false;
 	std::vector<MeshData> meshes;
+	std::vector<Solid> solids; // the rocks there are now
+	bool rocks_changed = false;
+	std::map<uint64_t, sc::LiveRock> made;
+	std::vector<sc::LiveRock> rocks;
+	std::vector<Mover> movers;
+	std::map<uint64_t, sc::LiveRock> moving_shapes;
 	sc::RiverLive live;
 	std::vector<sc::LiveShape> shapes;
 	std::vector<float> out;
@@ -132,10 +175,44 @@ void work() {
 		for (const MeshData &m : s.meshes) add_mesh(m, s.map);
 		s.meshes.clear();
 	}
-	if (s.has_focus) s.live.follow(s.focus_x, s.focus_z, s.map, s.map_changed);
-	s.map_changed = false;
+	if (s.rocks_changed) {
+		std::map<uint64_t, sc::LiveRock> kept;
+		s.rocks.clear();
+		for (const Solid &q : s.solids) {
+			sc::LiveRock &r = kept[q.key];
+			auto it = s.made.find(q.key);
+			if (!q.tris.empty()) r.build(q.tris, s.map);
+			else if (it != s.made.end()) r = std::move(it->second);
+			if (!r.top.empty()) s.rocks.push_back(r);
+		}
+		s.made.swap(kept);
+		s.solids.clear();
+	}
+	std::vector<sc::LiveMover> movers;
+	{
+		std::map<uint64_t, sc::LiveRock> kept;
+		for (const Mover &m : s.movers) {
+			sc::LiveRock &r = kept[m.key];
+			auto it = s.moving_shapes.find(m.key);
+			if (!m.tris.empty()) r.build_moving(m.tris);
+			else if (it != s.moving_shapes.end()) r = std::move(it->second);
+		}
+		s.moving_shapes.swap(kept);
+		for (const Mover &m : s.movers) {
+			sc::LiveMover q;
+			q.rock = &s.moving_shapes[m.key];
+			for (int k = 0; k < 3; k++) {
+				q.before[k] = m.before[k];
+				q.now[k] = m.now[k];
+			}
+			movers.push_back(q);
+		}
+	}
+	if (s.has_focus) s.live.follow(s.focus_x, s.focus_z, s.map, s.map_changed || s.rocks_changed, &s.rocks);
+	s.map_changed = s.rocks_changed = false;
 	if (!s.live.placed) return;
-	s.live.run(s.shapes, s.steps);
+	s.live.rocks_on = s.has_focus;
+	s.live.run(s.shapes, s.steps, &movers);
 	s.live.output(s.out);
 	s.half.resize(s.out.size());
 	for (size_t i = 0; i < s.out.size(); i++) s.half[i] = Math::make_half_float(s.out[i]);
@@ -154,7 +231,7 @@ Ref<ShaderMaterial> water_material(TerrainPath *p) {
 }
 
 bool is_live(TerrainPath *p) {
-	return p->get_mesh_type() == 2 && p->get_enabled() && p->get_live_strength() > 0.f && p->is_visible_in_tree() && p->get_surface_mesh().is_valid();
+	return p->get_mesh_type() == 2 && p->get_enabled() && p->get_live_strength() > 0.f && p->is_visible_in_tree() && p->get_surface_mesh().is_valid() && !p->is_simulating();
 }
 
 void hide() { // the rivers as they are without it
@@ -202,6 +279,120 @@ void take_meshes() {
 	s.dirty = false;
 }
 
+const PackedVector3Array &faces_of(const Ref<Resource> &p_source) {
+	const uint64_t id = p_source->get_instance_id();
+	auto it = S->faces.find(id);
+	if (it != S->faces.end()) return it->second;
+	PackedVector3Array f;
+	if (Mesh *m = Object::cast_to<Mesh>(p_source.ptr())) f = m->get_faces();
+	else if (ConcavePolygonShape3D *c = Object::cast_to<ConcavePolygonShape3D>(p_source.ptr())) f = c->get_faces();
+	else if (Shape3D *h = Object::cast_to<Shape3D>(p_source.ptr())) {
+		const Ref<ArrayMesh> dm = h->get_debug_mesh();
+		if (dm.is_valid()) f = dm->get_faces();
+		if (dm.is_valid() && f.size() < 3) { // only lines: its bounds
+			Ref<BoxMesh> box;
+			box.instantiate();
+			const AABB bb = dm->get_aabb();
+			box->set_size(bb.size * 0.9);
+			f = box->get_faces();
+			for (int k = 0; k < f.size(); k++) f.set(k, f[k] + bb.get_center());
+		}
+	}
+	return S->faces[id] = f;
+}
+
+std::vector<float> triangles(const Ref<Resource> &p_source, const Transform3D &p_xf) {
+	const PackedVector3Array &f = faces_of(p_source);
+	std::vector<float> t;
+	t.reserve((size_t)f.size() * 3);
+	for (int k = 0; k < f.size() / 3 * 3; k++) {
+		const Vector3 v = p_xf.xform(f[k]);
+		for (float q : { (float)v.x, (float)v.y, (float)v.z }) t.push_back(q);
+	}
+	return t;
+}
+
+uint64_t hash_of(const Ref<Resource> &p_source, const Transform3D &p_xf) {
+	uint64_t h = 14695981039346656037ull;
+	auto add = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+	add((uint64_t)p_source->get_instance_id());
+	for (int r = 0; r < 3; r++) {
+		add((uint64_t)(int64_t)std::lround(p_xf.origin[r] * 200.f));
+		for (int c = 0; c < 3; c++) add((uint64_t)(int64_t)std::lround(p_xf.basis.rows[r][c] * 2000.f));
+	}
+	return h | 1ull;
+}
+
+// What stands in the rivers: meshes of the obstacle groups, and what is in the live groups without a simple shape and isn't
+// moving (looked at twice a second, and when one starts or stops moving; made again when it moved or the water changed).
+void take_rocks(bool p_again) {
+	State &s = *S;
+	struct Found {
+		Ref<Resource> source;
+		Transform3D xf;
+		AABB box;
+		uint64_t key;
+	};
+	std::vector<Found> found;
+	std::set<uint64_t> keys;
+	uint64_t hash = 0;
+	auto take = [&](const Ref<Resource> &p_source, const Transform3D &p_xf, const AABB &p_local) {
+		const AABB bb = p_xf.xform(p_local);
+		if (found.size() >= 400 || std::max(bb.size.x, bb.size.z) < 0.3f) return;
+		const uint64_t key = hash_of(p_source, p_xf);
+		if (!keys.insert(key).second) return; // in both groups
+		found.push_back({ p_source, p_xf, bb, key });
+		hash += key * 0x9E3779B97F4A7C15ull;
+	};
+	std::set<StringName> done;
+	for (TerrainPath *p : s.paths) {
+		if (!is_live(p) || !done.insert(p->get_sim_obstacle_group()).second) continue;
+		p->for_each_obstacle([&](const Ref<Mesh> &p_mesh, const Transform3D &p_xf) { take(p_mesh, p_xf, p_mesh->get_aabb()); });
+	}
+	for (auto &q : s.parts) {
+		if (q.second.moving) continue;
+		const PackedVector3Array *f = nullptr;
+		AABB bb;
+		if (Mesh *m = Object::cast_to<Mesh>(q.second.source.ptr())) bb = m->get_aabb();
+		else {
+			f = &faces_of(q.second.source);
+			if (f->size() == 0) continue;
+			bb = AABB((*f)[0], Vector3());
+			for (int k = 1; k < f->size(); k++) bb.expand_to((*f)[k]);
+		}
+		take(q.second.source, q.second.now, bb);
+	}
+	if (hash == s.rock_hash && !p_again) return;
+	s.rock_hash = hash;
+	s.rock_boxes.clear();
+	s.solids.clear();
+	s.rock_count = found.size();
+	std::set<uint64_t> sent, used;
+	for (const Found &f : found) {
+		s.rock_boxes.push_back(f.box);
+		Solid q;
+		q.key = f.key;
+		if (p_again || !s.sent.count(f.key)) q.tris = triangles(f.source, f.xf);
+		s.solids.push_back(std::move(q));
+		sent.insert(f.key);
+		used.insert(f.source->get_instance_id());
+	}
+	for (auto &q : s.parts) used.insert(q.second.source->get_instance_id());
+	for (auto it = s.faces.begin(); it != s.faces.end();) it = used.count(it->first) ? std::next(it) : s.faces.erase(it);
+	s.sent.swap(sent);
+	s.rocks_changed = true;
+}
+
+Camera3D *view_camera(Node *p_node) {
+	if (Engine::get_singleton()->is_editor_hint()) {
+		EditorInterface *ei = EditorInterface::get_singleton();
+		SubViewport *sv = ei ? ei->get_editor_viewport_3d(0) : nullptr;
+		return sv ? sv->get_camera_3d() : nullptr;
+	}
+	Viewport *vp = p_node->get_viewport();
+	return vp ? vp->get_camera_3d() : nullptr;
+}
+
 void pose_of(const Transform3D &p_xf, sc::LiveShape::Pose &r, Vector3 &r_scale) {
 	r_scale = p_xf.basis.get_scale_abs();
 	const Basis b = p_xf.basis.orthonormalized();
@@ -217,18 +408,31 @@ void pose_of(const Transform3D &p_xf, sc::LiveShape::Pose &r, Vector3 &r_scale) 
 void find_shapes(Node *p_node, Body &r_body, bool p_root) {
 	if (Object::cast_to<Area3D>(p_node) && !p_root) return; // detection zones aren't part of the body
 	if (CollisionShape3D *c = Object::cast_to<CollisionShape3D>(p_node)) r_body.shapes.push_back(c->get_instance_id());
-	if (!r_body.visual) {
-		if (VisualInstance3D *vi = Object::cast_to<VisualInstance3D>(p_node))
-			if (vi->is_class("GeometryInstance3D") && !vi->is_class("GPUParticles3D") && !vi->is_class("CPUParticles3D")) r_body.visual = vi->get_instance_id();
-	}
+	if (MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(p_node)) r_body.meshes.push_back(mi->get_instance_id());
 	for (int i = 0; i < p_node->get_child_count(); i++) find_shapes(p_node->get_child(i), r_body, false);
 }
 
-// This body's shapes as they are now. False: nothing solid.
+void see_part(uint64_t p_id, const Ref<Resource> &p_source, const Transform3D &p_xf, double p_time) {
+	Part &q = S->parts[p_id];
+	if (q.source != p_source) { // new (or another mesh)
+		q.source = p_source;
+		q.before = q.now = p_xf;
+		q.has_shape = q.moving = false;
+		S->parts_changed = true;
+	}
+	q.seen = p_time;
+	q.now = p_xf;
+	if (!q.now.is_equal_approx(q.before)) q.moved = p_time;
+	const bool moving = p_time - q.moved < 0.5;
+	if (moving != q.moving) S->parts_changed = true;
+	q.moving = moving;
+}
+
+// This body's shapes as they are now (what has no simple shape: parts).
 void gather(Node3D *p_node, Body &r_body, double p_time, std::vector<sc::LiveShape> &r_out) {
 	if (p_time >= r_body.next) {
 		r_body.shapes.clear();
-		r_body.visual = 0;
+		r_body.meshes.clear();
 		find_shapes(p_node, r_body, true);
 		r_body.next = p_time + 1.0;
 	}
@@ -268,33 +472,55 @@ void gather(Node3D *p_node, Body &r_body, double p_time, std::vector<sc::LiveSha
 			l.type = sc::LiveShape::BOX;
 			const Vector3 h = q->get_size() * sc3 * 0.5f;
 			for (int k = 0; k < 3; k++) l.half[k] = h[k];
-		} else { // a convex or triangle shape: its bounds
-			const Ref<ArrayMesh> dm = shape->get_debug_mesh();
-			if (dm.is_null()) continue;
-			const AABB bb = dm->get_aabb();
-			Transform3D xf = c->get_global_transform();
-			xf.origin = xf.xform(bb.get_center());
-			pose_of(xf, l.now, sc3);
-			l.type = sc::LiveShape::BOX;
-			const Vector3 h = bb.size * sc3 * 0.45f;
-			for (int k = 0; k < 3; k++) l.half[k] = h[k];
+		} else { // a convex or triangle shape
+			see_part(id, shape, c->get_global_transform(), p_time);
+			continue;
 		}
 		push(id, l);
 	}
-	if (r_body.shapes.empty() && r_body.visual) {
-		VisualInstance3D *vi = Object::cast_to<VisualInstance3D>(UtilityFunctions::instance_from_id((int64_t)r_body.visual));
-		if (vi && vi->is_inside_tree()) {
-			const AABB bb = vi->get_aabb();
-			Transform3D xf = vi->get_global_transform();
-			xf.origin = xf.xform(bb.get_center());
-			sc::LiveShape l;
-			pose_of(xf, l.now, sc3);
-			const Vector3 h = bb.size * sc3 * 0.5f;
-			l.type = sc::LiveShape::CAPSULE;
-			l.half[1] = h.y;
-			l.radius = std::min(0.5f * (h.x + h.z), std::max(h.y, 0.01f));
-			push(r_body.visual, l);
+	if (r_body.shapes.empty()) // no collision: what is seen
+		for (uint64_t id : r_body.meshes) {
+			MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(UtilityFunctions::instance_from_id((int64_t)id));
+			if (mi && mi->is_inside_tree() && mi->is_visible_in_tree() && mi->get_mesh().is_valid()) see_part(id, mi->get_mesh(), mi->get_global_transform(), p_time);
 		}
+}
+
+// The parts that move, for the worker.
+void gather_movers(double p_time) {
+	State &s = *S;
+	s.movers.clear();
+	for (auto it = s.parts.begin(); it != s.parts.end();) {
+		Part &q = it->second;
+		if (q.seen != p_time) {
+			s.parts_changed = true;
+			it = s.parts.erase(it);
+			continue;
+		}
+		if (q.moving) {
+			Mover m;
+			// turned or resized: made again
+			float turn = 0.f;
+			for (int r = 0; r < 3; r++)
+				for (int c = 0; c < 3; c++) turn = std::max(turn, (float)std::fabs(q.now.basis.rows[r][c] - q.built.basis.rows[r][c]));
+			const float size = std::max(0.01f, (float)q.now.basis.get_column(0).length());
+			if (!q.has_shape || turn > 0.08f * size) {
+				q.has_shape = true;
+				q.built = q.now;
+				q.key = s.next_key++;
+				m.tris = triangles(q.source, q.built);
+			}
+			m.key = q.key;
+			Vector3 was = q.before.origin - q.built.origin;
+			const Vector3 is = q.now.origin - q.built.origin;
+			if ((was - is).length() > 3.f) was = is; // teleported
+			for (int k = 0; k < 3; k++) {
+				m.before[k] = was[k];
+				m.now[k] = is[k];
+			}
+			s.movers.push_back(std::move(m));
+		} else q.has_shape = false;
+		q.before = q.now;
+		++it;
 	}
 }
 
@@ -325,11 +551,11 @@ void upload() { // what the worker made
 namespace river_live {
 
 void add(TerrainPath *p_path) {
-	if (Engine::get_singleton()->is_editor_hint()) return;
 	if (!S) S = new State();
 	wait();
 	if (std::find(S->paths.begin(), S->paths.end(), p_path) == S->paths.end()) S->paths.push_back(p_path);
 	S->dirty = true;
+	S->dirty_time = S->time;
 }
 
 void remove(TerrainPath *p_path) {
@@ -346,7 +572,10 @@ void remove(TerrainPath *p_path) {
 }
 
 void changed(TerrainPath *p_path) {
-	if (S && std::find(S->paths.begin(), S->paths.end(), p_path) != S->paths.end()) S->dirty = true;
+	if (S && std::find(S->paths.begin(), S->paths.end(), p_path) != S->paths.end()) {
+		S->dirty = true;
+		S->dirty_time = S->time;
+	}
 }
 
 void tick(TerrainPath *p_path, double p_delta) {
@@ -372,8 +601,7 @@ void tick(TerrainPath *p_path, double p_delta) {
 		if (is_live(p) && !String(p->get_live_group()).is_empty()) groups.insert(p->get_live_group());
 	SceneTree *tree = p_path->get_tree();
 	Vector3 eye;
-	Viewport *vp = p_path->get_viewport();
-	Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
+	Camera3D *cam = view_camera(p_path);
 	if (cam) eye = cam->get_global_position();
 	float best = 1e30f;
 	bool any = false;
@@ -404,10 +632,50 @@ void tick(TerrainPath *p_path, double p_delta) {
 	}
 	for (auto it = s.bodies.begin(); it != s.bodies.end();) it = it->second.seen == s.time ? std::next(it) : s.bodies.erase(it);
 	s.behind -= steps * sc::RiverLive::DT;
-	if (s.dirty && any) take_meshes(); // only when there is something to react to
+	gather_movers(s.time);
+	if (s.time >= s.rock_next || s.parts_changed) {
+		s.rock_next = s.time + 0.5;
+		s.parts_changed = false;
+		take_rocks(false);
+	}
+	if (std::none_of(s.paths.begin(), s.paths.end(), is_live)) { // switched off, or being simulated
+		hide();
+		s.live.clear();
+		return;
+	}
+	const bool settled = !Engine::get_singleton()->is_editor_hint() || s.time - s.dirty_time > 0.4;
+	if (s.dirty && settled && (any || s.rock_count > 0)) { // only when there is something to react to
+		take_meshes();
+		take_rocks(true);
+	}
+	for (const auto &q : s.parts) { // a mesh on the move in the water: like a body
+		if (!q.second.moving) continue;
+		const Vector3 o = q.second.now.origin;
+		sc::WaterMap::Sample w;
+		if (!s.map.at(o.x, o.z, w) || o.y > w.y + 6.f || o.y < w.y - 6.f) continue;
+		const float d = cam ? (float)eye.distance_to(o) : 0.f;
+		if (d >= best) continue;
+		best = d;
+		s.focus_x = o.x;
+		s.focus_z = o.z;
+	}
 	s.has_focus = best < 1e29f;
-	s.quiet = s.has_focus || s.live.energy > 0.01f ? 0.0 : s.quiet + p_delta;
-	if (!s.map_changed && (!any || s.quiet > 1.0)) { // nothing in the water and all calm: no work at all
+	if (!s.has_focus && cam) { // nobody in the water: rocks near what the camera looks at
+		Vector3 f = -cam->get_global_transform().basis.get_column(2);
+		f.y = 0.f;
+		const Vector3 at = eye + (f.length() > 1e-3f ? f.normalized() * 7.f : Vector3());
+		for (const AABB &bb : s.rock_boxes) {
+			const Vector3 c = bb.get_center();
+			const float dx = std::max(0.f, std::fabs((float)(at.x - c.x)) - 0.5f * (float)bb.size.x), dz = std::max(0.f, std::fabs((float)(at.z - c.z)) - 0.5f * (float)bb.size.z);
+			if (dx > 11.f || dz > 11.f || std::fabs((float)(eye.y - c.y)) > 40.f + 0.5f * (float)bb.size.y) continue;
+			s.has_focus = true;
+			s.focus_x = at.x;
+			s.focus_z = at.z;
+			break;
+		}
+	}
+	s.quiet = s.has_focus || s.live.energy > 0.03f ? 0.0 : s.quiet + p_delta;
+	if (!s.map_changed && !s.rocks_changed && ((!any && !s.has_focus && s.live.energy <= 0.03f) || s.quiet > 1.0)) { // nothing in the water and all calm: no work at all
 		if (s.shown) {
 			hide();
 			s.live.clear();

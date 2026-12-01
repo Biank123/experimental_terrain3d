@@ -171,6 +171,9 @@ private:
 	void finish_simulation();
 	// only the part of a shared simulation that member p_me's mesh shows (SimJob::mesh_owner)
 	void build_sim_mesh(const SimJob &p_job, int p_me);
+	struct SimGrid;
+	struct SimField;
+	void sim_field(const SimGrid &A, const std::vector<int> &p_samples, std::vector<std::vector<float>> &r_level, SimField &F) const;
 	std::shared_ptr<SimJob> last_job; // the last result, while it is in memory: settings of the mesh alone need no new run
 	int last_index = 0;
 	void apply_sim_result(const SimJob &p_job, int p_index);
@@ -327,6 +330,7 @@ public:
 	SP_WATER_PROP(int, water_debug_view)
 #undef SP_WATER_PROP
 	void set_live_group(const StringName &v) { live_group = v; }
+	StringName get_sim_obstacle_group_name() const { return sim_obstacle_group; }
 	StringName get_live_group() const { return live_group; }
 	void set_live_strength(float v);
 	float get_live_strength() const { return live_strength; }
@@ -407,6 +411,8 @@ public:
 	// P6: flips the path (spring <-> mouth) with its widths, depths, handle types and step settings; one undo step.
 	void reverse_path();
 
+	// every mesh in sim_obstacle_group, with where it is (one call per instance)
+	void for_each_obstacle(const std::function<void(const Ref<Mesh> &, const Transform3D &)> &p_do) const;
 	// River networks: a TerrainPath under another river (in the Scene dock) is a branch of it. A network is simulated as
 	// one and, simulated, shown as one water mesh by its main river (the root).
 	TerrainPath *get_parent_river() const;

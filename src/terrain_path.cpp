@@ -21,6 +21,7 @@
 #include "core/river_fall.h"
 #include "core/river_swe.h"
 #include "core/river_obstacle.h"
+#include "core/river_patch.h"
 #include "river_gpu.h"
 #include "river_live.h"
 #include "terrain_displacement.h"
@@ -76,6 +77,9 @@ struct TerrainPath::SimJob {
 	void report(const sc::SweSettle &p_settle, double p_time, float p_inflow);
 	void snapshot(const sc::SweGrid &G, const std::vector<float> &h, const std::vector<float> &hu, const std::vector<float> &hv, const std::vector<float> &hf);
 	std::vector<int> vi; // scratch for the live mesh (main thread)
+	std::vector<std::unique_ptr<sc::RiverPatch>> patches; // finer simulations around obstacles, after the main one
+	std::atomic<bool> refining{ false };
+	void run_patches();
 };
 
 void TerrainPath::set_curve_slot(Ref<Curve> &r_slot, const Ref<Curve> &p_value) {
@@ -689,10 +693,8 @@ void TerrainPath::_notification(int p_what) {
 	}
 	if (p_what == NOTIFICATION_READY) {
 		ensure_mesh_node();
-		if (!Engine::get_singleton()->is_editor_hint()) {
-			river_live::add(this);
-			set_process_internal(true);
-		}
+		river_live::add(this);
+		set_process_internal(true);
 		show_mesh();
 		// nothing saved yet (older scene or a new path): build it once the terrain is loaded
 		if (mesh_type != 0 && surface_mesh.is_null() && Engine::get_singleton()->is_editor_hint()) call_deferred("rebuild_surface_mesh");
@@ -1735,6 +1737,78 @@ bool TerrainPath::start_simulation() {
 		UtilityFunctions::push_warning("TerrainPath '", get_name(), "': the river is not over the terrain, so there is nothing to simulate.");
 		return false;
 	}
+	{ // the water around obstacles is simulated again, finer: where, and the ground there
+		std::vector<sc::PatchRect> rects;
+		const int k = sim_quality == 0 ? 0 : std::min(8, (int)std::lround(cell / 0.25f));
+		if (k >= 2)
+			for_each_obstacle([&](const Ref<Mesh> &p_mesh, const Transform3D &p_xf) {
+				const AABB bb = p_xf.xform(p_mesh->get_aabb());
+				auto cx = [&](float x) { return std::min(nx - 1, std::max(0, (int)std::lround((x - S.ox) / cell))); };
+				auto cz = [&](float z) { return std::min(nz - 1, std::max(0, (int)std::lround((z - S.oz) / cell))); };
+				const float x0 = bb.position.x, z0 = bb.position.z, x1 = x0 + bb.size.x, z1 = z0 + bb.size.z;
+				if (x1 < S.ox || z1 < S.oz || x0 > S.ox + nx * cell || z0 > S.oz + nz * cell || std::max(bb.size.x, bb.size.z) < 0.5f) return;
+				bool touches = false;
+				for (int z = cz(z0); z <= cz(z1) && !touches; z++)
+					for (int x = cx(x0); x <= cx(x1) && !touches; x++) {
+						const int i = S.idx(x, z), q = job->owner[i];
+						touches = S.kind[i] != sc::RiverSim::INACTIVE && q >= 0 && job->outside[i] < 1.f && bb.position.y < job->path_level[i] + 2.f && bb.position.y + bb.size.y > S.b[i] - 3.f;
+					}
+				if (!touches) return;
+				const float m = std::min(12.f, std::max(4.f, 1.2f * std::max(bb.size.x, bb.size.z))); // room for its wake
+				const sc::PatchRect r = { cx(x0 - m), cz(z0 - m), cx(x1 + m), cz(z1 + m) };
+				if (r.x1 - r.x0 >= 4 && r.z1 - r.z0 >= 4) rects.push_back(r);
+			});
+		sc::merge_rects(rects);
+		auto cost = [&](const sc::PatchRect &r, int kk) {
+			double c = 0.0;
+			for (int z = r.z0; z <= r.z1; z++)
+				for (int x = r.x0; x <= r.x1; x++) c += S.kind[S.idx(x, z)] != sc::RiverSim::INACTIVE ? 1.0 : 0.0;
+			return c * kk * kk;
+		};
+		const std::unique_ptr<GroundDisplacement> disp2 = make_displacement();
+		double budget = 250000.0; // cells in all: what several rocks need, and at most about a minute
+		std::sort(rects.begin(), rects.end(), [&](const sc::PatchRect &a, const sc::PatchRect &b) { return cost(a, 1) < cost(b, 1); });
+		int left_out = 0;
+		for (const sc::PatchRect &r : rects) {
+			int kk = k;
+			while (kk >= 2 && cost(r, kk) > std::min(budget, 80000.0)) kk--;
+			if (kk < 2) {
+				left_out++;
+				continue;
+			}
+			budget -= cost(r, kk);
+			auto pt = std::make_unique<sc::RiverPatch>();
+			pt->prepare(S, r, kk);
+			sc::RiverSim &F = pt->S;
+			// the ground between the terrain's vertices (a height is the nearest vertex's: steps, on this finer grid)
+			const int tw = (int)std::ceil((F.nx - 1) * F.cell / vs) + 2, td = (int)std::ceil((F.nz - 1) * F.cell / vs) + 2;
+			const float tx0 = std::floor(F.ox / vs + 1e-3f) * vs, tz0 = std::floor(F.oz / vs + 1e-3f) * vs;
+			std::vector<float> th((size_t)tw * td);
+			for (int i = 0; i < tw * td; i++) {
+				const float wx = tx0 + (i % tw) * vs, wz = tz0 + (i / tw) * vs;
+				const float h = ts->get_terrain_height(Vector3(wx, 0.f, wz));
+				th[i] = std::isfinite(h) ? h + (disp2 ? disp2->at(wx, wz) : 0.f) : NAN;
+			}
+			for (int i = 0; i < F.nx * F.nz; i++) {
+				const float gx = (F.ox + (i % F.nx) * F.cell - tx0) / vs, gz = (F.oz + (i / F.nx) * F.cell - tz0) / vs;
+				const int x = std::min(tw - 2, std::max(0, (int)std::floor(gx + 1e-3f))), z = std::min(td - 2, std::max(0, (int)std::floor(gz + 1e-3f)));
+				const float u = std::min(1.f, std::max(0.f, gx - x)), v = std::min(1.f, std::max(0.f, gz - z));
+				float h = 0.f;
+				for (int q = 0; q < 4; q++) {
+					const float w = ((q & 1) ? u : 1.f - u) * ((q >> 1) ? v : 1.f - v);
+					if (w > 1e-4f) h += w * th[(size_t)(z + (q >> 1)) * tw + x + (q & 1)];
+				}
+				if (std::isfinite(h)) F.b[i] = h;
+				else {
+					F.b[i] = -1.0e4f;
+					F.kind[i] = sc::RiverSim::INACTIVE;
+				}
+			}
+			add_obstacles(F, std::vector<uint8_t>((size_t)F.nx * F.nz, 1));
+			job->patches.push_back(std::move(pt));
+		}
+		if (left_out > 0) UtilityFunctions::print("TerrainPath '", get_name(), "': ", (int64_t)left_out, " area(s) with obstacles are too large to simulate finer.");
+	}
 	job->max_time = std::max(10.f, sim_max_time);
 	job->cells = (int)S.cells.size();
 	for (Member &m : mem) {
@@ -1780,7 +1854,40 @@ void TerrainPath::sim_task_run() {
 		job->solver = 1;
 	}
 	if (job->solver == 1) run_cpu(*job);
+	if (!job->cancel.load()) job->run_patches();
 	job->done.store(true);
+}
+
+// The finer simulations around obstacles, a few at a time. One that fails is left out (the main result stands there).
+void TerrainPath::SimJob::run_patches() {
+	if (patches.empty()) return;
+	refining.store(true);
+	progress.store(0.f);
+	std::atomic<int> next{ 0 };
+	std::vector<std::atomic<float>> part(patches.size());
+	std::vector<uint8_t> ok(patches.size(), 0);
+	double total = 0.0;
+	for (const auto &p : patches) total += (double)p->S.nx * p->S.nz;
+	auto work = [&]() {
+		for (int i = next++; i < (int)patches.size(); i = next++) {
+			patches[i]->from_coarse(sim);
+			ok[i] = patches[i]->run(15.f, 12.f, [&, i](float f) {
+				part[i].store(f);
+				double s = 0.0;
+				for (size_t q = 0; q < patches.size(); q++) s += part[q].load() * patches[q]->S.nx * patches[q]->S.nz;
+				progress.store((float)(s / std::max(1.0, total)));
+				return !cancel.load();
+			});
+			part[i].store(1.f);
+		}
+	};
+	std::vector<std::thread> threads;
+	const int count = std::min((int)patches.size(), std::max(1, (int)std::thread::hardware_concurrency() - 2));
+	for (int i = 1; i < count; i++) threads.emplace_back(work);
+	work();
+	for (std::thread &t : threads) t.join();
+	for (size_t i = patches.size(); i-- > 0;)
+		if (!ok[i]) patches.erase(patches.begin() + i);
 }
 
 // Slow enough to watch (the live view): waits until the simulated time is due.
@@ -1907,6 +2014,7 @@ String TerrainPath::get_sim_progress_text() const {
 	const int n = (int)sim_job->members.size();
 	const String what = n > 1 ? String::num_int64(n) + " rivers" : String("'") + String(get_name()) + "'";
 	if (sim_job->cancel.load()) return String("Cancelling simulation of ") + what;
+	if (sim_job->refining.load()) return String("Refining around obstacles  ") + String::num_int64((int64_t)std::lround(100.f * sim_job->progress.load())) + " %";
 	return String("Simulating ") + what + "  " + String::num_int64((int64_t)std::lround(100.f * sim_job->progress.load())) + " %  (" +
 			String::num_int64((int64_t)std::lround(sim_job->time.load())) + " s simulated)";
 }
@@ -2219,12 +2327,24 @@ void TerrainPath::clear_simulation() {
 
 // The water surface from a simulation: a grid over the wet cells and one ring around them (at the neighbours' level,
 // so the edge tucks under the bank), with the simulated flow, speed, steepness and foam per vertex for the shader.
-void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
-	const sc::RiverSim &S = p_job.sim;
-	const std::vector<int> *p_owner = &p_job.mesh_owner;
-	ensure_mesh_node();
+// A simulated grid with what the river network says about its cells, and the surface made from it.
+struct TerrainPath::SimGrid {
+	const sc::RiverSim &S;
+	const std::vector<int> &owner, &mesh_owner, &sample;
+	const std::vector<float> &outside, &path_level;
+};
+struct TerrainPath::SimField {
+	std::vector<uint8_t> wet, inset; // inset: 1 water, 2 the ring around it (under the bank)
+	std::vector<float> surf, fu, fv, foam;
+};
+
+// r_level: the rivers' own level along their lines; worked out from this grid when empty.
+void TerrainPath::sim_field(const SimGrid &A, const std::vector<int> &p_samples, std::vector<std::vector<float>> &r_level, SimField &F) const {
+	const sc::RiverSim &S = A.S;
 	const int nx = S.nx, nz = S.nz, n = nx * nz;
-	std::vector<uint8_t> wet(n, 0), inset(n, 0);
+	std::vector<uint8_t> &wet = F.wet, &inset = F.inset;
+	wet.assign(n, 0);
+	inset.assign(n, 0);
 	auto in = [&](int x, int z) { return x >= 0 && z >= 0 && x < nx && z < nz; };
 	// How steeply the bed drops in the direction the water flows (rise over run, >= 0): a fall's lip and face, a chute.
 	// Along the flow, not to any neighbour: the bank walls beside the water are steep too, and counting them raised a
@@ -2259,13 +2379,15 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 	// Each river's own level along its line: the mean over the deep part of its channel, weighted by depth, a little
 	// smoothed (not over a drop). Water that stands above it at the side is a film on the bank (splashes, what laps up and
 	// runs back): it isn't drawn, and nothing is drawn higher than it, so the shore is where that level meets the ground.
-	std::vector<std::vector<float>> level(p_job.samples.size());
-	for (size_t k = 0; k < level.size(); k++) {
-		const int ns = p_job.samples[k];
+	std::vector<std::vector<float>> &level = r_level;
+	const bool have_level = !level.empty();
+	level.resize(p_samples.size());
+	for (size_t k = 0; k < level.size() && !have_level; k++) {
+		const int ns = p_samples[k];
 		std::vector<double> sum(ns, 0.0), w(ns, 0.0);
 		for (int i : S.cells) {
-			const int q = p_job.owner[i] == (int)k ? p_job.sample[i] : -1;
-			if (q < 0 || q >= ns || p_job.outside[i] > 0.f || S.d[i] < 0.03f) continue;
+			const int q = A.owner[i] == (int)k ? A.sample[i] : -1;
+			if (q < 0 || q >= ns || A.outside[i] > 0.f || S.d[i] < 0.03f) continue;
 			const double wt = (double)S.d[i] * S.d[i];
 			sum[q] += wt * (S.b[i] + S.d[i]);
 			w[q] += wt;
@@ -2290,17 +2412,17 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 	if (sim_remove_outside > 0.f) { // only the water within this far of the channel
 		const float keep = (1.f - std::min(1.f, sim_remove_outside)) * (shoulder_width + std::max(0.f, sim_corridor)) + 0.5f * S.cell;
 		for (int i : S.cells)
-			if (p_job.outside[i] > keep) wet[i] = 0;
+			if (A.outside[i] > keep) wet[i] = 0;
 	}
 	auto level_at = [&](int i) {
 		if (!sim_limit_climb) return 1e30f;
-		const int k = p_job.owner[i], q = p_job.sample[i];
+		const int k = A.owner[i], q = A.sample[i];
 		return k >= 0 && q >= 0 && q < (int)level[k].size() && std::isfinite(level[k][q]) ? level[k][q] : 1e30f;
 	};
 	// what a bend or a rock may raise the water over the level beside it: a hand's breadth, plus the river's own fall within
 	// the 1 m between samples
 	auto lap_at = [&](int i) {
-		const int k = p_job.owner[i], q = p_job.sample[i];
+		const int k = A.owner[i], q = A.sample[i];
 		if (k < 0 || q < 0) return 0.15f;
 		const std::vector<float> &l = level[k];
 		const float a = l[std::max(0, q - 1)], b = l[std::min((int)l.size() - 1, q + 1)];
@@ -2308,7 +2430,7 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 	};
 	for (int i : S.cells) {
 		if (!wet[i]) continue;
-		const float out = p_job.outside[i], lv = level_at(i);
+		const float out = A.outside[i], lv = level_at(i);
 		if (S.b[i] > lv + lap_at(i) - 0.13f) wet[i] = 0; // up the bank
 		else if (out > 0.f && S.d[i] < 0.12f) wet[i] = 0; // a film beside the channel
 		else if (out > -0.25f * S.cell && S.b[i] + S.d[i] > lv + 0.5f) wet[i] = 0;
@@ -2316,12 +2438,14 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 	// surface: thin sheets (rapids) lifted to at least MIN_SHOWN above the ground, so the water and the terrain don't
 	// flicker through each other; then smoothed twice over the wet 3x3 (the grid's steps would show), never below that
 	const float MIN_SHOWN = 0.06f;
-	std::vector<float> surf(n, 0.f), fu(n, 0.f), fv(n, 0.f), tmp(n, 0.f);
+	std::vector<float> &surf = F.surf, &fu = F.fu, &fv = F.fv;
+	std::vector<float> tmp(n, 0.f);
+	for (auto *q : { &surf, &fu, &fv }) q->assign(n, 0.f);
 	for (int i : S.cells)
 		if (wet[i]) {
 			surf[i] = std::min(S.b[i] + std::max(S.d[i], MIN_SHOWN), level_at(i) + lap_at(i));
-			if (sim_match_path_height > 0.f && p_job.sample[i] >= 0 && drop[i] < 0.5f) { // toward the path's own level
-				const float to = p_job.path_level[i];
+			if (sim_match_path_height > 0.f && A.sample[i] >= 0 && drop[i] < 0.5f) { // toward the path's own level
+				const float to = A.path_level[i];
 				if (std::isfinite(to)) surf[i] = std::max(S.b[i] + 0.5f * MIN_SHOWN, surf[i] + (to - surf[i]) * std::min(1.f, sim_match_path_height));
 			}
 			fu[i] = S.u[i];
@@ -2393,27 +2517,12 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 			fv[i] = sv / (float)c;
 			inset[i] = 2;
 		}
-	// the quads to build: at least one wet corner, and (in a shared simulation) this river owns its first wet corner,
-	// so where two rivers meet every quad is built exactly once and both meshes use the same heights: no seam
-	std::vector<int> quads; // index of the quad's (x, z) corner
-	std::vector<uint8_t> used(n, 0);
-	for (int z = 0; z + 1 < nz; z++)
-		for (int x = 0; x + 1 < nx; x++) {
-			const int c4[4] = { S.idx(x, z), S.idx(x + 1, z), S.idx(x, z + 1), S.idx(x + 1, z + 1) };
-			if (!inset[c4[0]] || !inset[c4[1]] || !inset[c4[2]] || !inset[c4[3]]) continue;
-			int first_wet = -1;
-			for (int k = 0; k < 4 && first_wet < 0; k++)
-				if (inset[c4[k]] == 1) first_wet = c4[k];
-			if (first_wet < 0) continue; // ring cells only: it would float over dry ground
-			if (p_owner && (*p_owner)[first_wet] != p_me) continue;
-			quads.push_back(c4[0]);
-			for (int k = 0; k < 4; k++) used[c4[k]] = 1;
-		}
 	// foam per cell: whitewater where the flow nears critical (Froude number about 1: over lips, down chutes and falls),
 	// not wherever it's fast (a deep river runs fast and smooth); eddies add a little where the water moves. Faded out
 	// in water only a few cm deep (the edges: there the shader's shoreline foam takes over), then smoothed over the
 	// 3x3, so it comes in patches rather than cell by cell.
-	std::vector<float> foam_c(n, 0.f);
+	std::vector<float> &foam_c = F.foam;
+	foam_c.assign(n, 0.f);
 	{
 		auto vel = [&](int i, int xx, int zz, bool p_u) {
 			if (!in(xx, zz)) return p_u ? fu[i] : fv[i];
@@ -2471,7 +2580,15 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 		for (int i : S.cells)
 			if (wet[i]) foam_c[i] = std::max(foam_c[i], std::min(1.f, churn[i] * 1.15f));
 	}
-	std::vector<int> vi(n, -1);
+}
+
+void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
+	ensure_mesh_node();
+	const sc::RiverSim &C = p_job.sim;
+	const SimGrid main_grid = { C, p_job.owner, p_job.mesh_owner, p_job.sample, p_job.outside, p_job.path_level };
+	std::vector<std::vector<float>> level;
+	SimField main_field;
+	sim_field(main_grid, p_job.samples, level, main_field);
 	Ref<SurfaceTool> st;
 	st.instantiate();
 	st->begin(Mesh::PRIMITIVE_TRIANGLES);
@@ -2479,41 +2596,131 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 	st->set_custom_format(1, SurfaceTool::CUSTOM_RGBA_FLOAT); // foam, depth
 	const float uvs = std::max(0.01f, uv_scale);
 	int count = 0;
-	for (int z = 0; z < nz; z++)
-		for (int x = 0; x < nx; x++) {
-			const int i = S.idx(x, z);
-			if (!used[i]) continue;
-			const float wx = S.ox + x * S.cell, wz = S.oz + z * S.cell;
-			// the surface's slope from the wet vertices only: the ring dips under the bank, and counting it made every
-			// edge vertex look steep (rapids foam and tilted normals all along the shore); the ring itself lies flat
-			auto sat = [&](int xx, int zz, float fb) { return in(xx, zz) && wet[S.idx(xx, zz)] ? surf[S.idx(xx, zz)] : fb; };
-			float gx = 0.f, gz = 0.f;
-			if (wet[i]) {
-				gx = (sat(x + 1, z, surf[i]) - sat(x - 1, z, surf[i])) / (2.f * S.cell);
-				gz = (sat(x, z + 1, surf[i]) - sat(x, z - 1, surf[i])) / (2.f * S.cell);
+	// one grid into the mesh. p_skip: coarse quads that a finer grid replaces
+	auto build = [&](const SimGrid &A, const SimField &F, const std::function<bool(int, int)> &p_skip) {
+		const sc::RiverSim &S = A.S;
+		const int nx = S.nx, nz = S.nz, n = nx * nz;
+		const std::vector<uint8_t> &wet = F.wet, &inset = F.inset;
+		const std::vector<float> &surf = F.surf, &fu = F.fu, &fv = F.fv, &foam_c = F.foam;
+		auto in = [&](int x, int z) { return x >= 0 && z >= 0 && x < nx && z < nz; };
+		// the quads to build: at least one wet corner, and (in a shared simulation) this river owns its first wet corner,
+		// so where two rivers meet every quad is built exactly once and both meshes use the same heights: no seam
+		std::vector<int> quads; // index of the quad's (x, z) corner
+		std::vector<uint8_t> used(n, 0);
+		for (int z = 0; z + 1 < nz; z++)
+			for (int x = 0; x + 1 < nx; x++) {
+				const int c4[4] = { S.idx(x, z), S.idx(x + 1, z), S.idx(x, z + 1), S.idx(x + 1, z + 1) };
+				if (!inset[c4[0]] || !inset[c4[1]] || !inset[c4[2]] || !inset[c4[3]]) continue;
+				int first_wet = -1;
+				for (int k = 0; k < 4 && first_wet < 0; k++)
+					if (inset[c4[k]] == 1) first_wet = c4[k];
+				if (first_wet < 0) continue; // ring cells only: it would float over dry ground
+				if (A.mesh_owner[first_wet] != p_me || (p_skip && p_skip(x, z))) continue;
+				quads.push_back(c4[0]);
+				for (int k = 0; k < 4; k++) used[c4[k]] = 1;
 			}
-			const float steep = std::min(1.f, std::sqrt(gx * gx + gz * gz));
-			const float sp = std::sqrt(fu[i] * fu[i] + fv[i] * fv[i]);
-			const float foam = foam_c[i];
-			st->set_uv(Vector2(wx, wz) / uvs);
-			st->set_uv2(Vector2(wx, wz)); // metres, world X / Z: the flow below is in the same frame
-			st->set_color(Color(1.f, 1.f, 1.f, 1.f)); // the simulation already slows the banks
-			st->set_custom(0, sp > 1e-4f ? Color(fu[i] / sp, fv[i] / sp, -(sp + 0.001f), steep) : Color(1.f, 0.f, -0.001f, steep));
-			st->set_custom(1, Color(foam, wet[i] ? S.d[i] : 0.f, 0.f, 0.f));
-			// the normal from the shared surface's slope, so two rivers meeting get the same normals at the join (no seam)
-			st->set_normal(Vector3(-gx, 1.f, -gz).normalized());
-			st->add_vertex(Vector3(wx, surf[i], wz));
-			vi[i] = count++;
+		std::vector<int> vi(n, -1);
+		for (int z = 0; z < nz; z++)
+			for (int x = 0; x < nx; x++) {
+				const int i = S.idx(x, z);
+				if (!used[i]) continue;
+				const float wx = S.ox + x * S.cell, wz = S.oz + z * S.cell;
+				// the surface's slope from the wet vertices only: the ring dips under the bank, and counting it made every
+				// edge vertex look steep (rapids foam and tilted normals all along the shore); the ring itself lies flat
+				auto sat = [&](int xx, int zz, float fb) { return in(xx, zz) && wet[S.idx(xx, zz)] ? surf[S.idx(xx, zz)] : fb; };
+				float gx = 0.f, gz = 0.f;
+				if (wet[i]) {
+					gx = (sat(x + 1, z, surf[i]) - sat(x - 1, z, surf[i])) / (2.f * S.cell);
+					gz = (sat(x, z + 1, surf[i]) - sat(x, z - 1, surf[i])) / (2.f * S.cell);
+				}
+				const float steep = std::min(1.f, std::sqrt(gx * gx + gz * gz));
+				const float sp = std::sqrt(fu[i] * fu[i] + fv[i] * fv[i]);
+				const float foam = foam_c[i];
+				st->set_uv(Vector2(wx, wz) / uvs);
+				st->set_uv2(Vector2(wx, wz)); // metres, world X / Z: the flow below is in the same frame
+				st->set_color(Color(1.f, 1.f, 1.f, 1.f)); // the simulation already slows the banks
+				st->set_custom(0, sp > 1e-4f ? Color(fu[i] / sp, fv[i] / sp, -(sp + 0.001f), steep) : Color(1.f, 0.f, -0.001f, steep));
+				st->set_custom(1, Color(foam, wet[i] ? S.d[i] : 0.f, 0.f, 0.f));
+				// the normal from the shared surface's slope, so two rivers meeting get the same normals at the join (no seam)
+				st->set_normal(Vector3(-gx, 1.f, -gz).normalized());
+				st->add_vertex(Vector3(wx, surf[i], wz));
+				vi[i] = count++;
+			}
+		for (int q : quads) {
+			const int x = q % nx, z = q / nx;
+			const int a = vi[S.idx(x, z)], b = vi[S.idx(x + 1, z)], c = vi[S.idx(x, z + 1)], d = vi[S.idx(x + 1, z + 1)];
+			st->add_index(a); // clockwise seen from above = front face in Godot
+			st->add_index(b);
+			st->add_index(c);
+			st->add_index(b);
+			st->add_index(d);
+			st->add_index(c);
 		}
-	for (int q : quads) {
-		const int x = q % nx, z = q / nx;
-		const int a = vi[S.idx(x, z)], b = vi[S.idx(x + 1, z)], c = vi[S.idx(x, z + 1)], d = vi[S.idx(x + 1, z + 1)];
-		st->add_index(a); // clockwise seen from above = front face in Godot
-		st->add_index(b);
-		st->add_index(c);
-		st->add_index(b);
-		st->add_index(d);
-		st->add_index(c);
+	};
+	build(main_grid, main_field, [&](int x, int z) {
+		for (const auto &p : p_job.patches)
+			if (x >= p->rect.x0 && x < p->rect.x1 && z >= p->rect.z0 && z < p->rect.z1) return true;
+		return false;
+	});
+	for (const auto &p : p_job.patches) { // the finer water around obstacles
+		const sc::RiverSim &S = p->S;
+		const int n = S.nx * S.nz, k = p->k;
+		std::vector<int> owner(n), mesh_owner(n), sample(n);
+		std::vector<float> outside(n), path_level(n);
+		// the coarse grid at a fine cell, blended; NaN where a corner it needs isn't p_ok
+		auto blend = [&](int x, int z, const std::function<float(int)> &p_value, const std::function<bool(int)> &p_ok) {
+			const int x0 = p->rect.x0 + x / k, z0 = p->rect.z0 + z / k;
+			const float tx = (float)(x % k) / k, tz = (float)(z % k) / k;
+			float v = 0.f;
+			for (int q = 0; q < 4; q++) {
+				const float w = ((q & 1) ? tx : 1.f - tx) * ((q >> 1) ? tz : 1.f - tz);
+				if (w <= 0.f) continue;
+				const int c = C.idx(x0 + (q & 1), z0 + (q >> 1));
+				if (!p_ok(c)) return NAN;
+				v += w * p_value(c);
+			}
+			return v;
+		};
+		for (int z = 0; z < S.nz; z++)
+			for (int x = 0; x < S.nx; x++) {
+				const int i = S.idx(x, z), c = p->coarse[i];
+				owner[i] = p_job.owner[c];
+				mesh_owner[i] = p_job.mesh_owner[c];
+				sample[i] = p_job.sample[c];
+				const float o = blend(x, z, [&](int q) { return p_job.outside[q]; }, [&](int q) { return p_job.owner[q] >= 0; });
+				outside[i] = std::isfinite(o) ? o : p_job.outside[c];
+				const float l = blend(x, z, [&](int q) { return p_job.path_level[q]; }, [&](int q) { return std::isfinite(p_job.path_level[q]); });
+				path_level[i] = std::isfinite(l) ? l : p_job.path_level[c];
+			}
+		const SimGrid A = { S, owner, mesh_owner, sample, outside, path_level };
+		SimField F;
+		sim_field(A, p_job.samples, level, F);
+		// toward its border it turns into the coarse surface, and on the border it is that exactly: no seam
+		const float reach = std::max(1.5f, 3.f * S.cell);
+		for (int z = 0; z < S.nz; z++)
+			for (int x = 0; x < S.nx; x++) {
+				const float e = (float)std::min(std::min(x, S.nx - 1 - x), std::min(z, S.nz - 1 - z)) * S.cell;
+				if (e >= reach) continue;
+				const int i = S.idx(x, z);
+				const bool border = e < 1e-4f;
+				const SimField &M = main_field;
+				const auto water = [&](int q) { return border ? M.inset[q] != 0 : M.inset[q] == 1; };
+				const float h = blend(x, z, [&](int q) { return M.surf[q]; }, water);
+				if (!std::isfinite(h)) continue;
+				if (!border && F.inset[i] != 1) continue;
+				const float w = border ? 1.f : 1.f - e / reach;
+				auto mix = [&](std::vector<float> &r, const std::vector<float> &from) { r[i] += (blend(x, z, [&](int q) { return from[q]; }, water) - r[i]) * w; };
+				mix(F.surf, M.surf);
+				mix(F.fu, M.fu);
+				mix(F.fv, M.fv);
+				mix(F.foam, M.foam);
+				if (border) {
+					const bool deep = std::isfinite(blend(x, z, [](int) { return 0.f; }, [&](int q) { return M.inset[q] == 1; }));
+					F.inset[i] = deep ? 1 : 2;
+					F.wet[i] = deep ? 1 : 0;
+				}
+			}
+		build(A, F, nullptr);
 	}
 	if (count == 0) {
 		UtilityFunctions::push_warning("TerrainPath '", get_name(), "': the simulation left no water (is the river over the terrain, with a channel?). The water is unchanged.");
@@ -2663,12 +2870,28 @@ void TerrainPath::update_live_mesh() {
 
 // Meshes in sim_obstacle_group (with everything under them) stand in the water: their top counts as ground, also when
 // they are open shells. What the water can get under (a bridge) is left out: see core/river_obstacle.h.
+void TerrainPath::for_each_obstacle(const std::function<void(const Ref<Mesh> &, const Transform3D &)> &p_do) const {
+	if (String(sim_obstacle_group).is_empty() || !is_inside_tree()) return;
+	std::function<void(Node *)> walk = [&](Node *p_node) {
+		if (MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(p_node)) {
+			if (mi->is_visible_in_tree() && mi->get_mesh().is_valid()) p_do(mi->get_mesh(), mi->get_global_transform());
+		} else if (MultiMeshInstance3D *mm = Object::cast_to<MultiMeshInstance3D>(p_node)) {
+			const Ref<MultiMesh> m = mm->get_multimesh();
+			if (m.is_valid() && m->get_mesh().is_valid() && mm->is_visible_in_tree())
+				for (int k = 0; k < m->get_instance_count(); k++) p_do(m->get_mesh(), mm->get_global_transform() * m->get_instance_transform(k));
+		}
+		for (int k = 0; k < p_node->get_child_count(); k++) walk(p_node->get_child(k));
+	};
+	const TypedArray<Node> nodes = get_tree()->get_nodes_in_group(sim_obstacle_group);
+	for (int k = 0; k < nodes.size(); k++)
+		if (Node *nd = Object::cast_to<Node>((Object *)nodes[k])) walk(nd);
+}
+
 void TerrainPath::add_obstacles(sc::RiverSim &S, const std::vector<uint8_t> &p_need) const {
 	if (String(sim_obstacle_group).is_empty() || !is_inside_tree()) return;
 	const int n = S.nx * S.nz;
 	std::vector<float> top(n, -1e30f);
-	auto add = [&](const Ref<Mesh> &p_mesh, const Transform3D &p_xf) {
-		if (p_mesh.is_null()) return;
+	for_each_obstacle([&](const Ref<Mesh> &p_mesh, const Transform3D &p_xf) {
 		const AABB bb = p_xf.xform(p_mesh->get_aabb());
 		if (bb.position.x > S.ox + S.nx * S.cell || bb.position.z > S.oz + S.nz * S.cell || bb.position.x + bb.size.x < S.ox || bb.position.z + bb.size.z < S.oz) return;
 		const PackedVector3Array f = p_mesh->get_faces();
@@ -2679,20 +2902,7 @@ void TerrainPath::add_obstacles(sc::RiverSim &S, const std::vector<uint8_t> &p_n
 			for (float q : { (float)v.x, (float)v.y, (float)v.z }) tris.push_back(q);
 		}
 		sc::add_obstacle(S, tris, top);
-	};
-	std::function<void(Node *)> walk = [&](Node *p_node) {
-		if (MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(p_node)) {
-			if (mi->is_visible_in_tree()) add(mi->get_mesh(), mi->get_global_transform());
-		} else if (MultiMeshInstance3D *mm = Object::cast_to<MultiMeshInstance3D>(p_node)) {
-			const Ref<MultiMesh> m = mm->get_multimesh();
-			if (m.is_valid() && mm->is_visible_in_tree())
-				for (int k = 0; k < m->get_instance_count(); k++) add(m->get_mesh(), mm->get_global_transform() * m->get_instance_transform(k));
-		}
-		for (int k = 0; k < p_node->get_child_count(); k++) walk(p_node->get_child(k));
-	};
-	const TypedArray<Node> nodes = get_tree()->get_nodes_in_group(sim_obstacle_group);
-	for (int k = 0; k < nodes.size(); k++)
-		if (Node *nd = Object::cast_to<Node>((Object *)nodes[k])) walk(nd);
+	});
 	const int r = std::max(0, (int)std::ceil(sim_obstacle_dilation / S.cell));
 	std::vector<float> raised(n, -1e30f);
 	for (int i = 0; i < n; i++) {

@@ -403,19 +403,21 @@ outflow matches the inflow the mean of the next 20 s is kept. Water is never dra
 - `sim_discharge`: inflow at the spring in m³/s (0 = derived from the channel size).
 - `sim_live_preview`, `sim_live_speed`, `sim_start_dry`: watch the water while it simulates, how fast, and whether it
   floods in from the spring.
-- `sim_obstacle_group`, `sim_obstacle_dilation`: meshes the water flows around.
+- `sim_obstacle_group`, `sim_obstacle_dilation`: meshes the water flows around. The water around them is simulated again
+  with cells of about 0.25 m after the main run ("Refining around obstacles"; not with `sim_quality` Draft).
 - `water_debug_view` shows flow, speed, depth, foam or steepness. `sim_resimulate_on_change` simulates again by itself.
 - Overflow is marked in red in the viewport and reported as a warning.
 - When the path or terrain changes, the result is marked out of date; `sim_resimulate_on_change` re-runs it
   automatically. `sim_clear_now` returns to the fixed-level water.
 - Simulating and clearing are undo steps. The simulation never changes the terrain.
 
-**Live interaction:** in the running game, nodes in the group `river_interact` push the water around: waves around a
+**Live interaction:** in the running game and in the editor's 3D view, nodes in the group `river_interact` push the water around: waves around a
 player standing in the current, a wake when they move, a ring when they jump in. Select the player, open the **Node** dock,
-**Groups**, add `river_interact`; there is nothing else to set. Collision shapes are used (a visible mesh if there are
-none). `live_group` changes the group, `live_strength` 0 turns it off for a river. Works on simulated and fixed-level
+**Groups**, add `river_interact`; there is nothing else to set. Collision shapes are used (the visible meshes if there
+are none; open meshes work, still or moving). `live_group` changes the group, `live_strength` 0 turns it off for a river. Works on simulated and fixed-level
 water, within 12 m of the player (the one nearest the camera). It only changes how the water looks: it doesn't push the
-player, and bodies in the group don't change the simulated flow (`sim_obstacle_group` does, when simulating).
+player, and bodies in the group don't change the simulated flow. Rocks in `sim_obstacle_group` do (when simulating), and
+they get moving waves and foam as well, near the player or, with nobody in the water, near the camera.
 
 **Bank check:** while a river with a water mesh is selected, each point shows its freeboard (the water's distance
 below the lower bank): green, yellow under 15 cm, red when it spills. Select a red point and use **Widen +x m**, or

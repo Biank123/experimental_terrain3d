@@ -9,7 +9,9 @@
 #include "../src/core/river_swe.h"
 #include "../src/core/river_obstacle.h"
 #include "../src/core/river_live.h"
+#include "../src/core/river_patch.h"
 #include "../src/core/terrain_displacement_math.h"
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -1986,6 +1988,137 @@ int main() {
 			L.follow(4.f, 3.f, stream);
 			CHECK(std::fabs(at(L, L.foam, 1.5f, 0.f) - was) < 1e-6f, "live: following the player keeps the water where it is");
 		}
+		{ // a rock: an open shell that stands out of the water, a bridge over it, a stone deep under it
+			auto box = [](float x, float y0, float y1, float r, bool bottom) {
+				std::vector<float> t;
+				auto quad = [&](const float (&q)[4][3]) {
+					for (int k : { 0, 1, 2, 0, 2, 3 }) t.insert(t.end(), { q[k][0], q[k][1], q[k][2] });
+				};
+				const float a = x - r, b = x + r;
+				quad({ { a, y1, -r }, { b, y1, -r }, { b, y1, r }, { a, y1, r } });
+				if (bottom) return t;
+				quad({ { a, y0, -r }, { b, y0, -r }, { b, y1, -r }, { a, y1, -r } });
+				quad({ { a, y0, r }, { b, y0, r }, { b, y1, r }, { a, y1, r } });
+				quad({ { a, y0, -r }, { a, y0, r }, { a, y1, r }, { a, y1, -r } });
+				quad({ { b, y0, -r }, { b, y0, r }, { b, y1, r }, { b, y1, -r } });
+				return t;
+			};
+			LiveRock rock, bridge, deep;
+			rock.build(box(0.f, 9.f, 10.6f, 0.8f, false), stream);
+			bridge.build(box(0.f, 0.f, 10.8f, 1.5f, true), stream);
+			deep.build(box(0.f, 6.f, 8.f, 0.8f, false), stream);
+			bool none = true;
+			for (float q : bridge.top) none = none && q < -1e29f;
+			CHECK(!rock.top.empty() && rock.at(0.f, 0.f) > 10.5f && rock.at(1.5f, 0.f) < -1e29f, "live: a rock without a bottom is solid");
+			CHECK(none, "live: water goes under a bridge");
+			CHECK(deep.top.empty(), "live: a stone far under the water doesn't count");
+			RiverLive L;
+			const std::vector<LiveRock> rs = { rock };
+			L.follow(0.f, 0.f, stream, false, &rs);
+			float lo = 1e9f, hi = -1e9f;
+			for (int k = 0; k < 900; k++) {
+				L.run({}, 1);
+				if (k > 300) {
+					lo = std::min(lo, at(L, L.h, 2.5f, 0.7f));
+					hi = std::max(hi, at(L, L.h, 2.5f, 0.7f));
+				}
+			}
+			const float before = at(L, L.h, -1.15f, 0.f), behind = at(L, L.h, 1.15f, 0.f);
+			printf("  rock in 1.5 m/s: before %+.3f m, behind %+.3f m, foam in its wake %.2f, before %.2f, wake moves %.3f m, energy %.1f\n", before, behind, at(L, L.foam, 2.f, 0.6f), at(L, L.foam, -3.f, 0.f), hi - lo, L.energy);
+			CHECK(before > 0.015f && before > behind + 0.02f, "live: water piles up before a rock");
+			CHECK(at(L, L.foam, 2.f, 0.6f) > 0.08f && at(L, L.foam, -3.f, 0.f) < 0.02f, "live: foam in its wake, none before it");
+			CHECK(hi - lo > 0.004f, "live: the wake keeps moving");
+			CHECK(L.energy / 10.f < 0.39f, "live: a rock's waves stay bounded");
+			{ // a sheet standing across the current, a tube without ends
+				std::vector<float> sheet, tube;
+				auto quad = [](std::vector<float> &t2, float ax, float az, float bx, float bz, float y0, float y1) {
+					for (auto p : { std::array<float, 3>{ ax, y0, az }, { bx, y0, bz }, { bx, y1, bz }, { ax, y0, az }, { bx, y1, bz }, { ax, y1, az } }) t2.insert(t2.end(), p.begin(), p.end());
+				};
+				quad(sheet, 0.03f, -0.9f, 0.03f, 0.9f, 9.f, 10.5f);
+				for (int q = 0; q < 12; q++) quad(tube, std::cos(q * 0.5236f), std::sin(q * 0.5236f), std::cos((q + 1) * 0.5236f), std::sin((q + 1) * 0.5236f), 9.f, 10.5f);
+				for (int type = 0; type < 2; type++) {
+					LiveRock r;
+					r.build(type ? tube : sheet, stream);
+					RiverLive O;
+					const std::vector<LiveRock> one = { r };
+					O.follow(0.f, 0.f, stream, false, &one);
+					for (int k = 0; k < 400; k++) O.run({}, 1);
+					const float rip = range(O, 0.5f, 4.f, -2.f, 2.f), fm = at(O, O.foam, 2.2f, 0.8f);
+					printf("  %s: ripples %.3f m, foam %.2f\n", type ? "open tube" : "sheet", rip, fm);
+					CHECK(rip > 0.02f && O.energy / 10.f < 0.39f, "live: open walls make ripples");
+					LiveRock m2;
+					m2.build_moving(type ? tube : sheet);
+					std::vector<LiveMover> one_m(1);
+					one_m[0].rock = &m2;
+					RiverLive P2;
+					for (int k = 0; k < 90; k++) {
+						one_m[0].before[0] = one_m[0].now[0];
+						one_m[0].now[0] += 2.f / 60.f;
+						P2.follow(one_m[0].now[0], 0.f, still);
+						P2.run({}, 1, &one_m);
+					}
+					CHECK(range(P2, one_m[0].now[0] - 4.f, one_m[0].now[0] - 0.5f, -2.f, 2.f) > 0.015f, "live: and when they move");
+				}
+			}
+			{ // an open shell on the move
+				LiveRock shell;
+				shell.build_moving(box(0.f, 9.f, 10.6f, 0.8f, false));
+				RiverLive M;
+				M.follow(0.f, 0.f, still);
+				std::vector<LiveMover> mv(1);
+				mv[0].rock = &shell;
+				for (int k = 0; k < 120; k++) {
+					for (int q = 0; q < 3; q++) mv[0].before[q] = mv[0].now[q];
+					mv[0].now[0] += 2.5f / 60.f;
+					M.follow(mv[0].now[0], 0.f, still);
+					M.run({}, 1, &mv);
+				}
+				const float x = mv[0].now[0], wake = range(M, x - 5.f, x - 1.2f, -3.f, 3.f);
+				printf("  open shell pulled at 2.5 m/s: wake %.3f m\n", wake);
+				CHECK(wake > 0.04f, "live: an open mesh that moves makes a wake");
+				for (int q = 0; q < 3; q++) mv[0].before[q] = mv[0].now[q];
+				for (int k = 0; k < 1200; k++) M.run({}, 1, &mv);
+				CHECK(M.energy < 0.03f, "live: still again after it stopped");
+			}
+			{ // a body at rest in a current: its waves move
+				RiverLive B;
+				B.follow(0.f, 0.f, stream);
+				float l2 = 1e9f, h2 = -1e9f;
+				for (int k = 0; k < 600; k++) {
+					B.run({ body(0.f, 10.f, 0.f) }, 1);
+					if (k < 240) continue;
+					l2 = std::min(l2, at(B, B.h, 1.5f, 0.5f));
+					h2 = std::max(h2, at(B, B.h, 1.5f, 0.5f));
+				}
+				printf("  body at rest in 1.5 m/s: waves behind it move by %.3f m\n", h2 - l2);
+				CHECK(h2 - l2 > 0.003f, "live: the waves of a body at rest keep moving");
+			}
+			{ // its ripples: what moves in the water a little off to the side
+				float lo2[3] = { 1e9f, 1e9f, 1e9f }, hi2[3] = { -1e9f, -1e9f, -1e9f };
+				RiverLive L3;
+				L3.follow(0.f, 0.f, stream, false, &rs);
+				const float px[3] = { 0.f, -1.6f, 3.f }, pz[3] = { 1.9f, 0.f, 1.5f };
+				for (int k = 0; k < 600; k++) {
+					L3.run({}, 1);
+					if (k < 300) continue;
+					for (int q = 0; q < 3; q++) {
+						lo2[q] = std::min(lo2[q], at(L3, L3.h, px[q], pz[q]));
+						hi2[q] = std::max(hi2[q], at(L3, L3.h, px[q], pz[q]));
+					}
+				}
+				printf("  rock ripples in 1.5 m/s: beside %.3f m, before %.3f m, behind %.3f m, energy %.2f\n", hi2[0] - lo2[0], hi2[1] - lo2[1], hi2[2] - lo2[2], L3.energy);
+				CHECK(hi2[0] - lo2[0] > 0.02f && hi2[2] - lo2[2] > 0.02f, "live: ripples leave a rock that stands still");
+				for (int k = 0; k < 3600; k++) L3.run({}, 1);
+				CHECK(L3.energy < 3.9f, "live: and stay bounded for a minute");
+				L3.rocks_on = false;
+				for (int k = 0; k < 1200; k++) L3.run({}, 1);
+				CHECK(L3.energy < 0.03f, "live: calm when nobody is near");
+			}
+			RiverLive Q;
+			Q.follow(0.f, 0.f, still, false, &rs);
+			for (int k = 0; k < 120; k++) Q.run({}, 1);
+			CHECK(Q.energy == 0.f, "live: a rock in still water does nothing");
+		}
 		{ // left alone, waves die out, whatever the current does at the banks (they used to feed on it and grow for ever)
 			auto field = [](auto f) {
 				WaterMap m;
@@ -2053,6 +2186,63 @@ int main() {
 			for (int k = 0; k < 100; k++) L.run({ bs[0] }, 1);
 			printf("  a step with waves everywhere: %.2f ms (roughness %.2f)\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 10.0, rough / total);
 		}
+	}
+
+	{ // finer simulation around a rock, inside a coarse one
+		std::vector<PatchRect> r = { { 0, 0, 4, 4 }, { 5, 0, 8, 4 }, { 20, 20, 22, 22 }, { 7, 3, 12, 9 } };
+		merge_rects(r);
+		CHECK(r.size() == 2 && r[0].x1 == 12 && r[0].z1 == 9, "patch: rectangles that touch become one");
+		auto ground = [](float x, float z, bool rock) {
+			const float bank = std::fabs(z) > 6.f ? 3.f : 0.f;
+			const float q = std::hypot(x - 25.f, z);
+			return 5.f - 0.004f * x + bank + (rock && q < 1.4f ? 2.5f : 0.f);
+		};
+		RiverSim C;
+		C.cell = 1.f;
+		C.resize(61, 17);
+		C.oz = -8.f;
+		C.manning = 0.035f;
+		for (int z = 0; z < C.nz; z++)
+			for (int x = 0; x < C.nx; x++) {
+				const int i = C.idx(x, z);
+				C.b[i] = ground((float)x, z - 8.f, true);
+				C.kind[i] = RiverSim::WATER;
+				if (std::abs(z - 8) <= 6) {
+					if (x < 2) C.kind[i] = RiverSim::SOURCE;
+					if (x > 58) C.kind[i] = RiverSim::OUTLET;
+					C.d[i] = std::max(0.f, 5.8f - 0.004f * x - C.b[i]);
+				}
+				C.outlet_level[i] = 5.f - 0.004f * 60.f + 0.8f;
+			}
+		C.inflow = 10.f;
+		C.finish_setup();
+		SweCpu R;
+		R.setup(C);
+		while (R.time < 90.0) R.step(R.time > 70.0);
+		R.finish(C);
+		RiverPatch P;
+		P.prepare(C, { 15, 1, 42, 15 }, 4);
+		for (int z = 0; z < P.S.nz; z++)
+			for (int x = 0; x < P.S.nx; x++) P.S.b[P.S.idx(x, z)] = ground(P.S.ox + x * P.S.cell, P.S.oz + z * P.S.cell, true);
+		P.from_coarse(C);
+		const auto t0 = std::chrono::steady_clock::now();
+		const bool ok = P.run(15.f, 12.f, nullptr);
+		const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+		auto sp = [&](const RiverSim &S, float x, float z) { const int i = S.idx((int)std::lround((x - S.ox) / S.cell), (int)std::lround((z - S.oz) / S.cell)); return std::hypot(S.u[i], S.v[i]); };
+		auto lv = [&](const RiverSim &S, float x, float z) { const int i = S.idx((int)std::lround((x - S.ox) / S.cell), (int)std::lround((z - S.oz) / S.cell)); return S.b[i] + S.d[i]; };
+		float diff = 0.f;
+		for (float z = -5.f; z <= 5.f; z += 1.f) diff = std::max(diff, std::max(std::fabs(lv(P.S, 17.f, z) - lv(C, 17.f, z)), std::fabs(lv(P.S, 40.f, z) - lv(C, 40.f, z))));
+		printf("  patch: %d cells, %.1f s; level off at its border %.3f m; speed before %.2f, behind %.2f, beside %.2f (coarse behind %.2f); level before %+.3f behind %+.3f\n", (int)P.S.cells.size(), took, diff,
+				sp(P.S, 20.f, 0.f), sp(P.S, 27.5f, 0.f), sp(P.S, 25.f, 3.f), sp(C, 27.f, 0.f), lv(P.S, 23.f, 0.f) - lv(P.S, 20.f, 0.f), lv(P.S, 27.f, 0.f) - lv(P.S, 20.f, 0.f));
+		CHECK(ok && diff < 0.06f, "patch: fits the coarse water at its border");
+		CHECK(sp(P.S, 25.f, 3.f) > 1.15f * sp(P.S, 20.f, 0.f) && sp(P.S, 27.5f, 0.f) < 0.6f * sp(P.S, 25.f, 3.f), "patch: faster beside the rock, slow behind it");
+		CHECK(lv(P.S, 23.f, 0.f) > lv(P.S, 27.f, 0.f) + 0.02f, "patch: the water stands higher before the rock than behind it");
+		int n = 0;
+		RiverPatch Q;
+		Q.prepare(C, { 15, 1, 42, 15 }, 2);
+		Q.S.b.assign(Q.S.b.size(), 5.f);
+		Q.from_coarse(C);
+		CHECK(!Q.run(15.f, 12.f, [&](float) { return ++n < 3; }) && n == 3, "patch: can be cancelled");
 	}
 
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);

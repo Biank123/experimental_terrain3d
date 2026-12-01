@@ -13,7 +13,8 @@ namespace sc {
 
 // One mesh: p_tris has 9 floats per triangle (world x, y, z of its corners). Raises r_top (per grid cell, what stands
 // there; start at -1e30) where the mesh is solid ground to the water.
-inline void add_obstacle(const RiverSim &S, const std::vector<float> &p_tris, std::vector<float> &r_top) {
+// p_gap: how far over the ground its rim may be (< 0: from its size).
+inline void add_obstacle(const RiverSim &S, const std::vector<float> &p_tris, std::vector<float> &r_top, float p_gap = -1.f) {
 	const size_t nt = p_tris.size() / 9;
 	if (nt == 0) return;
 	float x0 = 1e30f, x1 = -1e30f, z0 = 1e30f, z1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
@@ -64,7 +65,7 @@ inline void add_obstacle(const RiverSim &S, const std::vector<float> &p_tris, st
 			}
 	}
 	// a rim may stand a little off uneven ground: half a metre, more under a big rock
-	const float gap = std::max(0.5f, std::min(1.5f, 0.25f * (y1 - y0)));
+	const float gap = p_gap >= 0.f ? p_gap : std::max(0.5f, std::min(1.5f, 0.25f * (y1 - y0)));
 	auto wall = [&](int x, int z) {
 		if (x < 0 || z < 0 || x >= S.nx || z >= S.nz) return false;
 		const float g = S.b[S.idx(x, z)];
