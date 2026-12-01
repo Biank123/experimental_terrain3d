@@ -99,8 +99,11 @@ instance uniform vec3 river_scatter = vec3(-1.0); // linear colour
 instance uniform float river_turbidity = -1.0;
 instance uniform float debug_view = 0.0;
 
-// live interaction (set by the addon while the game runs): r wave height, g foam, ba slope along x and z
-uniform sampler2D live_tex : filter_linear, repeat_disable, hint_default_black;
+// live interaction (set by the addon): r wave height, g foam. The texture repeats every live_size metres of the world, so a
+// wave stays where it is however the camera moves; live_rect is the part of the world it holds now.
+uniform sampler2D live_tex : filter_linear, repeat_enable, hint_default_black;
+uniform float live_size = 1.0;
+uniform vec2 live_reach = vec2(25.0, 60.0); // m: around the camera, ahead of it
 uniform vec4 live_rect = vec4(0.0); // corner x, z (m), size (m), 1 when there is something
 
 uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap, repeat_disable;
@@ -212,11 +215,23 @@ void fragment() {
 	vec4 live = vec4(0.0);
 	vec2 live_tilt = vec2(0.0); // along TANGENT, BINORMAL
 	if (live_rect.w > 0.0) {
-		vec2 luv = ((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xz - live_rect.xy) / live_rect.z;
-		vec2 le = min(luv, 1.0 - luv);
+		vec2 lp = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xz;
+		vec2 le = (lp - live_rect.xy) / live_rect.z;
+		le = min(le, 1.0 - le);
 		float lw = smoothstep(0.0, 0.06, min(le.x, le.y));
+		// how far: live_reach.y within 70 degrees of where the camera looks, live_reach.x from 110 degrees on
+		vec2 to = lp - CAMERA_POSITION_WORLD.xz;
+		vec2 look = -INV_VIEW_MATRIX[2].xz;
+		float ld = length(to);
+		float front = smoothstep(-0.34, 0.34, dot(to / max(ld, 0.001), look / max(length(look), 0.001))) * length(look);
+		float reach = mix(live_reach.x, max(live_reach.x, live_reach.y), front);
+		lw *= 1.0 - smoothstep(reach * 0.85, reach, ld);
 		if (lw > 0.0) {
-			live = texture(live_tex, luv) * lw;
+			vec2 luv = lp / live_size;
+			float lt = 1.0 / float(textureSize(live_tex, 0).x);
+			vec2 lh = textureLod(live_tex, luv, 0.0).rg;
+			vec2 slope = vec2(textureLod(live_tex, luv + vec2(lt, 0.0), 0.0).r - textureLod(live_tex, luv - vec2(lt, 0.0), 0.0).r, textureLod(live_tex, luv + vec2(0.0, lt), 0.0).r - textureLod(live_tex, luv - vec2(0.0, lt), 0.0).r) / (2.0 * lt * live_size);
+			live = vec4(lh, slope) * lw;
 			vec3 lg = (VIEW_MATRIX * vec4(live.b, 0.0, live.a, 0.0)).xyz * 1.5;
 			live_tilt = vec2(dot(lg, TANGENT), dot(lg, BINORMAL));
 			NORMAL = normalize(NORMAL - lg * (FRONT_FACING ? 1.0 : -1.0));

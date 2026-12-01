@@ -825,6 +825,11 @@ void TerrainPath::set_mesh_material(const Ref<Material> &v) {
 	}
 }
 
+void TerrainPath::set_live_in_editor(bool v) {
+	live_in_editor = v;
+	river_live::changed(this);
+}
+
 void TerrainPath::set_live_strength(float v) {
 	live_strength = std::max(0.f, v);
 	river_live::changed(this);
@@ -3124,8 +3129,11 @@ void TerrainPath::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_live_mesh"), &TerrainPath::get_live_mesh);
 	ClassDB::bind_method(D_METHOD("reverse_path"), &TerrainPath::reverse_path);
 	ADD_GROUP("Live interaction", "live_");
+	SP_BIND(live_in_editor, Variant::BOOL)
 	SP_BIND(live_group, Variant::STRING_NAME)
 	SP_BIND_RANGE(live_strength, Variant::FLOAT, "0,3,0.01,or_greater")
+	SP_BIND_RANGE(live_radius, Variant::FLOAT, "5,200,1,or_greater,suffix:m")
+	SP_BIND_RANGE(live_distance, Variant::FLOAT, "5,300,1,or_greater,suffix:m")
 	ADD_GROUP("Simulation", "sim_");
 	SP_BIND_RANGE(sim_discharge, Variant::FLOAT, "0,500,0.01,or_greater,suffix:m³/s")
 	ClassDB::bind_method(D_METHOD("set_sim_quality", "value"), &TerrainPath::set_sim_quality);

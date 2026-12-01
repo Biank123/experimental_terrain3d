@@ -272,6 +272,15 @@
 		<member name="live_group" type="StringName" setter="set_live_group" getter="get_live_group" default="&amp;&quot;river_interact&quot;">
 			Name of a node group. In the game and in the editor's 3D view, nodes in it (the player, animals, thrown things) disturb the water with their collision shapes: waves around them, a wake behind them, rings where they jump in, all carried by the current. Put the player in this group (Node dock, Groups). Without a collision shape their visible meshes count, open ones too. [Area3D] shapes don't count. Nothing of it is saved. Meshes in [member sim_obstacle_group] get waves and foam too, near the player or the camera; they also shape the simulated water, which nodes in this group don't. Needs this addon's water shader.
 		</member>
+		<member name="live_distance" type="float" setter="set_live_distance" getter="get_live_distance" default="60.0">
+			How far ahead of the camera live waves and foam reach (metres), along the way it looks. Less than [member live_radius] counts as that. The rivers share one grid: the largest value is used. The larger this and [member live_radius] are together, the coarser the waves: 12.5 cm cells up to 118 m, 21 cm at 200 m.
+		</member>
+		<member name="live_in_editor" type="bool" setter="set_live_in_editor" getter="get_live_in_editor" default="true">
+			Show the live waves and foam of this river in the editor's 3D view too. Off: only in the running game.
+		</member>
+		<member name="live_radius" type="float" setter="set_live_radius" getter="get_live_radius" default="25.0">
+			How far around the camera live waves and foam reach (metres), in every direction, also beside and behind it. They keep moving there when the camera looks away. See [member live_distance].
+		</member>
 		<member name="live_strength" type="float" setter="set_live_strength" getter="get_live_strength" default="1.0">
 			How strongly the nodes in [member live_group] and the rocks in [member sim_obstacle_group] disturb the water. 0 turns it off for this river. Rivers share one wave grid: the strongest river's value is used for all of them that have it on.
 		</member>

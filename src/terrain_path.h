@@ -113,6 +113,9 @@ private:
 	// live interaction (a running game): what is in this node group pushes the water around (river_live.h)
 	StringName live_group = "river_interact";
 	float live_strength = 1.f; // 0 = off
+	bool live_in_editor = true; // also in the editor's 3D view
+	float live_radius = 25.f; // m around the camera, whichever way it looks
+	float live_distance = 60.f; // m ahead of the camera
 	float water_displacement = 1.f; // how much of Terrain3D's displacement the water counts as ground (0 = none, 1 = as drawn)
 	std::unique_ptr<GroundDisplacement> make_displacement() const;
 	void push_water_params();
@@ -334,6 +337,12 @@ public:
 	StringName get_live_group() const { return live_group; }
 	void set_live_strength(float v);
 	float get_live_strength() const { return live_strength; }
+	void set_live_in_editor(bool v);
+	bool get_live_in_editor() const { return live_in_editor; }
+	void set_live_radius(float v) { live_radius = std::max(0.f, v); }
+	float get_live_radius() const { return live_radius; }
+	void set_live_distance(float v) { live_distance = std::max(0.f, v); }
+	float get_live_distance() const { return live_distance; }
 	void set_surface_mesh(const Ref<ArrayMesh> &v);
 	Ref<ArrayMesh> get_surface_mesh() const { return surface_mesh; }
 	// Builds the surface mesh from the terrain as it is now (call after the carve is written). Clears it for mesh_type

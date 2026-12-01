@@ -415,9 +415,9 @@ outflow matches the inflow the mean of the next 20 s is kept. Water is never dra
 player standing in the current, a wake when they move, a ring when they jump in. Select the player, open the **Node** dock,
 **Groups**, add `river_interact`; there is nothing else to set. Collision shapes are used (the visible meshes if there
 are none; open meshes work, still or moving). `live_group` changes the group, `live_strength` 0 turns it off for a river. Works on simulated and fixed-level
-water, within 12 m of the player (the one nearest the camera). It only changes how the water looks: it doesn't push the
+water. `live_in_editor` (on) shows it in the editor too. `live_radius` is how far around the camera it reaches in every direction, `live_distance` how far ahead of it. It only changes how the water looks: it doesn't push the
 player, and bodies in the group don't change the simulated flow. Rocks in `sim_obstacle_group` do (when simulating), and
-they get moving waves and foam as well, near the player or, with nobody in the water, near the camera.
+they get moving waves and foam as well.
 
 **Bank check:** while a river with a water mesh is selected, each point shows its freeboard (the water's distance
 below the lower bank): green, yellow under 15 cm, red when it spills. Select a red point and use **Widen +x m**, or

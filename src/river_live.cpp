@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <thread>
 #include <vector>
 
 #include <godot_cpp/classes/area3d.hpp>
@@ -12,6 +13,7 @@
 #include <godot_cpp/classes/box_mesh.hpp>
 #include <godot_cpp/classes/box_shape3d.hpp>
 #include <godot_cpp/classes/concave_polygon_shape3d.hpp>
+#include <godot_cpp/classes/control.hpp>
 #include <godot_cpp/classes/camera3d.hpp>
 #include <godot_cpp/classes/capsule_shape3d.hpp>
 #include <godot_cpp/classes/collision_shape3d.hpp>
@@ -142,9 +144,10 @@ struct State {
 	uint64_t rock_hash = 0;
 	double rock_next = 0.0;
 	uint64_t frame = UINT64_MAX;
-	double time = 0.0, behind = 0.0, quiet = 0.0;
+	double time = 0.0, behind = 0.0;
 	Ref<ImageTexture> tex;
 	std::vector<RID> mats; // materials that were given the texture
+	uint64_t mats_id = 0, shown_mats = 0; // (changes with mats)
 	bool shown = false;
 	int shown_x = 0, shown_z = 0;
 	// the worker's, while task >= 0
@@ -158,13 +161,14 @@ struct State {
 	std::vector<sc::LiveRock> rocks;
 	std::vector<Mover> movers;
 	std::map<uint64_t, sc::LiveRock> moving_shapes;
-	sc::RiverLive live;
+	std::unique_ptr<sc::SmallPool> pool;
+	std::unique_ptr<sc::RiverLive> live;
+	float strength = 0.f;
+	float radius = 25.f, distance = 60.f; // the largest of the rivers'
 	std::vector<sc::LiveShape> shapes;
-	std::vector<float> out;
-	std::vector<uint16_t> half;
-	float focus_x = 0.f, focus_z = 0.f;
+	float focus_x = 0.f, focus_z = 0.f; // the middle of what is in reach
+	float eye_x = 0.f, eye_z = 0.f;
 	int steps = 1;
-	bool has_focus = false;
 };
 State *S = nullptr;
 
@@ -208,14 +212,14 @@ void work() {
 			movers.push_back(q);
 		}
 	}
-	if (s.has_focus) s.live.follow(s.focus_x, s.focus_z, s.map, s.map_changed || s.rocks_changed, &s.rocks);
+	if (!s.pool) s.pool = std::make_unique<sc::SmallPool>(std::min(5, std::max(0, (int)std::thread::hardware_concurrency() / 2 - 1)));
+	s.live->pool = s.pool.get();
+	s.live->strength = s.strength;
+	s.live->eye_x = s.eye_x;
+	s.live->eye_z = s.eye_z;
+	s.live->follow(s.focus_x, s.focus_z, s.map, s.map_changed || s.rocks_changed, &s.rocks);
 	s.map_changed = s.rocks_changed = false;
-	if (!s.live.placed) return;
-	s.live.rocks_on = s.has_focus;
-	s.live.run(s.shapes, s.steps, &movers);
-	s.live.output(s.out);
-	s.half.resize(s.out.size());
-	for (size_t i = 0; i < s.out.size(); i++) s.half[i] = Math::make_half_float(s.out[i]);
+	s.live->run(s.shapes, s.steps, &movers);
 }
 
 void wait() {
@@ -231,7 +235,7 @@ Ref<ShaderMaterial> water_material(TerrainPath *p) {
 }
 
 bool is_live(TerrainPath *p) {
-	return p->get_mesh_type() == 2 && p->get_enabled() && p->get_live_strength() > 0.f && p->is_visible_in_tree() && p->get_surface_mesh().is_valid() && !p->is_simulating();
+	return p->get_mesh_type() == 2 && p->get_enabled() && p->get_live_strength() > 0.f && p->is_visible_in_tree() && p->get_surface_mesh().is_valid() && !p->is_simulating() && (p->get_live_in_editor() || !Engine::get_singleton()->is_editor_hint());
 }
 
 void hide() { // the rivers as they are without it
@@ -274,7 +278,8 @@ void take_meshes() {
 		}
 		s.meshes.push_back(d);
 	}
-	s.live.strength = strength;
+	s.strength = strength;
+	s.mats_id++;
 	s.map_changed = true;
 	s.dirty = false;
 }
@@ -384,10 +389,21 @@ void take_rocks(bool p_again) {
 }
 
 Camera3D *view_camera(Node *p_node) {
-	if (Engine::get_singleton()->is_editor_hint()) {
+	if (Engine::get_singleton()->is_editor_hint()) { // the 3D view that is shown; of several, the one the mouse was over last
+		static int last = 0;
 		EditorInterface *ei = EditorInterface::get_singleton();
-		SubViewport *sv = ei ? ei->get_editor_viewport_3d(0) : nullptr;
-		return sv ? sv->get_camera_3d() : nullptr;
+		Camera3D *cams[4] = {};
+		for (int k = 0; ei && k < 4; k++) {
+			SubViewport *sv = ei->get_editor_viewport_3d(k);
+			Control *box = sv ? Object::cast_to<Control>(sv->get_parent()) : nullptr;
+			if (!box || !box->is_visible_in_tree()) continue;
+			cams[k] = sv->get_camera_3d();
+			if (cams[k] && box->get_global_rect().has_point(box->get_global_mouse_position())) last = k;
+		}
+		if (cams[last]) return cams[last];
+		for (Camera3D *c : cams)
+			if (c) return c;
+		return nullptr;
 	}
 	Viewport *vp = p_node->get_viewport();
 	return vp ? vp->get_camera_3d() : nullptr;
@@ -526,24 +542,57 @@ void gather_movers(double p_time) {
 
 void upload() { // what the worker made
 	State &s = *S;
-	if (!s.live.placed || s.half.empty()) return;
+	sc::RiverLive &L = *s.live;
+	if (!L.placed) return;
 	RenderingServer *rs = RenderingServer::get_singleton();
-	static constexpr int N = sc::RiverLive::N;
-	PackedByteArray bytes;
-	bytes.resize((int64_t)s.half.size() * 2);
-	memcpy(bytes.ptrw(), s.half.data(), s.half.size() * 2);
-	const Ref<Image> img = Image::create_from_data(N, N, false, Image::FORMAT_RGBAH, bytes);
-	if (s.tex.is_null()) s.tex = ImageTexture::create_from_image(img);
-	else s.tex->update(img);
-	if (!s.shown || s.shown_x != s.live.ox || s.shown_z != s.live.oz) {
-		for (const RID &r : s.mats) {
-			rs->material_set_param(r, "live_tex", s.tex->get_rid());
-			rs->material_set_param(r, "live_rect", Vector4(s.live.ox * sc::RiverLive::DX, s.live.oz * sc::RiverLive::DX, sc::RiverLive::SIZE, 1.f));
-		}
-		s.shown = true;
-		s.shown_x = s.live.ox;
-		s.shown_z = s.live.oz;
+	if (s.tex.is_null() || L.out_changed) {
+		PackedByteArray bytes;
+		bytes.resize((int64_t)L.out.size() * 2);
+		memcpy(bytes.ptrw(), L.out.data(), L.out.size() * 2);
+		const Ref<Image> img = Image::create_from_data(L.N, L.N, false, Image::FORMAT_RGH, bytes);
+		if (s.tex.is_null()) s.tex = ImageTexture::create_from_image(img);
+		else s.tex->update(img);
+		L.out_changed = false;
 	}
+	if (s.shown && s.shown_x == L.ox && s.shown_z == L.oz && s.shown_mats == s.mats_id) return;
+	// The texture repeats over the world, so where a wave is drawn doesn't depend on the window; it only says what counts.
+	const float edge = sc::RiverLive::BLOCK * L.DX;
+	for (const RID &r : s.mats) {
+		rs->material_set_param(r, "live_tex", s.tex->get_rid());
+		rs->material_set_param(r, "live_size", L.size());
+		rs->material_set_param(r, "live_reach", Vector2(s.radius, s.distance));
+		rs->material_set_param(r, "live_rect", Vector4(L.ox * L.DX + edge, L.oz * L.DX + edge, L.size() - 2.f * edge, 1.f));
+	}
+	s.shown = true;
+	s.shown_x = L.ox;
+	s.shown_z = L.oz;
+	s.shown_mats = s.mats_id;
+}
+
+// The grid for the reach that is asked for: what is around the camera (radius) and ahead of it (distance) always fits,
+// whichever way it looks. The farther, the coarser the cells, at most 1024 of them a side.
+void make_live() {
+	State &s = *S;
+	float radius = 0.f, distance = 0.f;
+	for (TerrainPath *p : s.paths)
+		if (is_live(p)) {
+			radius = std::max(radius, p->get_live_radius());
+			distance = std::max(distance, p->get_live_distance());
+		}
+	if (radius <= 0.f && distance <= 0.f) return;
+	radius = std::max(1.f, radius);
+	distance = std::max(radius, distance);
+	if (radius != s.radius || distance != s.distance) s.mats_id++; // (the shader is told)
+	s.radius = radius;
+	s.distance = distance;
+	const float reach = s.radius + s.distance;
+	// 5 blocks of the grid don't count: its calm ring, the fading edge, the steps it follows in
+	const int n = reach / (512 - 5 * 16) <= 0.125f ? 512 : 1024;
+	const float dx = std::max(0.125f, std::ceil(reach / (n - 5 * 16) * 200.f) / 200.f);
+	if (s.live && s.live->N == n && std::fabs(s.live->DX - dx) < 1e-5f) return;
+	hide();
+	s.live = std::make_unique<sc::RiverLive>(n, dx);
+	s.tex.unref();
 }
 
 } // namespace
@@ -603,7 +652,11 @@ void tick(TerrainPath *p_path, double p_delta) {
 	Vector3 eye;
 	Camera3D *cam = view_camera(p_path);
 	if (cam) eye = cam->get_global_position();
-	float best = 1e30f;
+	struct Place { // something that may push water: where, and how far around
+		Vector3 at;
+		float size;
+	};
+	std::vector<Place> places;
 	bool any = false;
 	for (const StringName &g : groups) {
 		const TypedArray<Node> nodes = tree->get_nodes_in_group(g);
@@ -616,18 +669,7 @@ void tick(TerrainPath *p_path, double p_delta) {
 			const size_t from = shapes.size();
 			gather(n, b, s.time, shapes);
 			any = true;
-			// the grid goes where the nearest one is that touches water
-			for (size_t k = from; k < shapes.size(); k++) {
-				const sc::LiveShape &l = shapes[k];
-				sc::WaterMap::Sample w;
-				const float r = l.reach();
-				if (!s.map.at(l.now.o[0], l.now.o[2], w) || l.now.o[1] - r > w.y + 1.5f) continue;
-				const float d = cam ? eye.distance_to(Vector3(l.now.o[0], l.now.o[1], l.now.o[2])) : 0.f;
-				if (d >= best) continue;
-				best = d;
-				s.focus_x = l.now.o[0];
-				s.focus_z = l.now.o[2];
-			}
+			for (size_t k = from; k < shapes.size(); k++) places.push_back({ Vector3(shapes[k].now.o[0], shapes[k].now.o[1], shapes[k].now.o[2]), shapes[k].reach() });
 		}
 	}
 	for (auto it = s.bodies.begin(); it != s.bodies.end();) it = it->second.seen == s.time ? std::next(it) : s.bodies.erase(it);
@@ -638,47 +680,40 @@ void tick(TerrainPath *p_path, double p_delta) {
 		s.parts_changed = false;
 		take_rocks(false);
 	}
-	if (std::none_of(s.paths.begin(), s.paths.end(), is_live)) { // switched off, or being simulated
+	if (std::none_of(s.paths.begin(), s.paths.end(), is_live) || (!cam && Engine::get_singleton()->is_editor_hint())) { // switched off, being simulated, or no 3D view is shown
 		hide();
-		s.live.clear();
+		if (s.live) s.live->clear();
 		return;
 	}
+	make_live();
+	if (!s.live) return;
 	const bool settled = !Engine::get_singleton()->is_editor_hint() || s.time - s.dirty_time > 0.4;
 	if (s.dirty && settled && (any || s.rock_count > 0)) { // only when there is something to react to
 		take_meshes();
 		take_rocks(true);
 	}
-	for (const auto &q : s.parts) { // a mesh on the move in the water: like a body
-		if (!q.second.moving) continue;
-		const Vector3 o = q.second.now.origin;
-		sc::WaterMap::Sample w;
-		if (!s.map.at(o.x, o.z, w) || o.y > w.y + 6.f || o.y < w.y - 6.f) continue;
-		const float d = cam ? (float)eye.distance_to(o) : 0.f;
-		if (d >= best) continue;
-		best = d;
-		s.focus_x = o.x;
-		s.focus_z = o.z;
-	}
-	s.has_focus = best < 1e29f;
-	if (!s.has_focus && cam) { // nobody in the water: rocks near what the camera looks at
-		Vector3 f = -cam->get_global_transform().basis.get_column(2);
-		f.y = 0.f;
-		const Vector3 at = eye + (f.length() > 1e-3f ? f.normalized() * 7.f : Vector3());
-		for (const AABB &bb : s.rock_boxes) {
-			const Vector3 c = bb.get_center();
-			const float dx = std::max(0.f, std::fabs((float)(at.x - c.x)) - 0.5f * (float)bb.size.x), dz = std::max(0.f, std::fabs((float)(at.z - c.z)) - 0.5f * (float)bb.size.z);
-			if (dx > 11.f || dz > 11.f || std::fabs((float)(eye.y - c.y)) > 40.f + 0.5f * (float)bb.size.y) continue;
-			s.has_focus = true;
-			s.focus_x = at.x;
-			s.focus_z = at.z;
-			break;
-		}
-	}
-	s.quiet = s.has_focus || s.live.energy > 0.03f ? 0.0 : s.quiet + p_delta;
-	if (!s.map_changed && !s.rocks_changed && ((!any && !s.has_focus && s.live.energy <= 0.03f) || s.quiet > 1.0)) { // nothing in the water and all calm: no work at all
+	for (const auto &q : s.parts) // a mesh on the move
+		if (q.second.moving) places.push_back({ q.second.now.origin, 15.f });
+	for (const AABB &bb : s.rock_boxes) places.push_back({ bb.get_center(), 0.5f * (float)std::max(bb.size.x, bb.size.z) });
+	// what is in reach: around the camera and ahead of it. Looking down, "ahead" shrinks, so nothing jumps when the camera
+	// turns over.
+	Vector3 ahead(0, 0, 0);
+	if (cam) {
+		ahead = -cam->get_global_transform().basis.get_column(2);
+		ahead.y = 0.f;
+	} else if (!places.empty()) eye = places[0].at;
+	const float mid = 0.5f * (s.distance - s.radius);
+	s.eye_x = eye.x;
+	s.eye_z = eye.z;
+	s.focus_x = eye.x + ahead.x * mid;
+	s.focus_z = eye.z + ahead.z * mid;
+	const float half = 0.5f * s.live->size();
+	bool near = false;
+	for (const Place &q : places) near = near || (std::fabs(q.at.x - s.focus_x) < half + q.size && std::fabs(q.at.z - s.focus_z) < half + q.size);
+	if (!near && s.live->active.empty() && !s.map_changed && !s.rocks_changed) { // nothing in reach and all calm: no work at all
 		if (s.shown) {
 			hide();
-			s.live.clear();
+			s.live->clear();
 		}
 		return;
 	}

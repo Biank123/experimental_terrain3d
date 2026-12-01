@@ -1910,7 +1910,7 @@ int main() {
 			b.before = b.now;
 			return b;
 		};
-		auto at = [](const RiverLive &L, const std::vector<float> &f, float x, float z) { return f[((int)std::floor(z / L.DX) - L.oz) * L.N + (int)std::floor(x / L.DX) - L.ox]; };
+		auto at = [](const RiverLive &L, const std::vector<float> &f, float x, float z) { return f[L.index((int)std::floor(x / L.DX), (int)std::floor(z / L.DX))]; };
 		auto range = [&](const RiverLive &L, float x0, float x1, float z0, float z1) {
 			float lo = 0.f, hi = 0.f;
 			for (float x = x0; x < x1; x += L.DX)
@@ -1977,16 +1977,51 @@ int main() {
 		{ // ripples are carried without being washed out, and scrolling keeps them in place
 			RiverLive L;
 			L.follow(0.f, 0.f, stream);
-			for (int j = 0; j < L.N; j++)
-				for (int i = 0; i < L.N; i++) {
-					const float x = L.x_of(i), z = L.z_of(j);
-					L.foam[j * L.N + i] = std::exp(-(x * x + z * z) * 4.f);
+			for (int j = L.oz; j < L.oz + L.N; j++)
+				for (int i = L.ox; i < L.ox + L.N; i++) {
+					const float x = L.x_of(i), z = L.x_of(j);
+					L.foam[L.index(i, j)] = std::exp(-(x * x + z * z) * 4.f);
 				}
+			L.wake_all();
 			for (int k = 0; k < 60; k++) L.run({}, 1);
 			CHECK(at(L, L.foam, 1.5f, 0.f) > 3.f * at(L, L.foam, 0.2f, 0.f), "live: foam drifts with the current");
 			const float was = at(L, L.foam, 1.5f, 0.f);
 			L.follow(4.f, 3.f, stream);
 			CHECK(std::fabs(at(L, L.foam, 1.5f, 0.f) - was) < 1e-6f, "live: following the player keeps the water where it is");
+			// a whole turn around: what stayed in reach is untouched, what left is gone, nothing shows up on the other side
+			RiverLive W;
+			W.follow(0.f, 0.f, stream);
+			LiveShape wb = body(0.f, 10.f, 0.f);
+			for (int k = 0; k < 120; k++) W.run({ wb }, 1);
+			const float keep = at(W, W.h, -0.6f, 0.f);
+			for (float a = 0.f; a < 6.3f; a += 0.1f) W.follow(8.f * std::cos(a), 8.f * std::sin(a), stream);
+			CHECK(std::fabs(at(W, W.h, -0.6f, 0.f) - keep) < 1e-6f, "live: turning the camera doesn't touch the waves");
+			W.follow(200.f, 0.f, stream);
+			float left = 0.f;
+			for (float q : W.h) left = std::max(left, std::fabs(q));
+			for (uint16_t q : W.out) left = std::max(left, (float)q);
+			CHECK(left == 0.f, "live: what leaves the reach is forgotten");
+			// the cost follows what moves, not the reach
+			RiverLive Big(1024, 0.125f);
+			Big.follow(0.f, 0.f, stream);
+			for (int k = 0; k < 120; k++) Big.run({ wb }, 1);
+			const auto t0 = std::chrono::steady_clock::now();
+			for (int k = 0; k < 120; k++) Big.run({ wb }, 1);
+			const double ms = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 1000.0 / 120.0;
+			printf("  one body, 128 m reach: %.3f ms a step, %d of %d blocks\n", ms, (int)Big.active.size(), (int)Big.blocks.size());
+			{ // on several threads: the same waves
+				SmallPool pool(3);
+				RiverLive One, Many;
+				Many.pool = &pool;
+				for (RiverLive *q : { &One, &Many }) {
+					q->follow(0.f, 0.f, stream);
+					for (int k = 0; k < 200; k++) q->run({ wb }, 1);
+				}
+				bool same = One.active.size() == Many.active.size();
+				for (size_t k = 0; k < One.h.size(); k++) same = same && One.h[k] == Many.h[k] && One.foam[k] == Many.foam[k];
+				CHECK(same, "live: threads make no difference");
+			}
+			CHECK((int)Big.active.size() < 400, "live: only the blocks that move are worked on");
 		}
 		{ // a rock: an open shell that stands out of the water, a bridge over it, a stone deep under it
 			auto box = [](float x, float y0, float y1, float r, bool bottom) {
@@ -2140,13 +2175,14 @@ int main() {
 				for (float u : { 1.5f, 2.5f })
 					for (int type = 0; type < 4; type++) {
 						RiverLive L;
-						L.follow(0.f, 0.f, field([&](float x, float z, float &fx, float &fz, float &cc) {
+						const WaterMap wild = field([&](float x, float z, float &fx, float &fz, float &cc) {
 							const float r = std::hypot(x, z) + 0.01f;
 							fx = type == 0 ? u * 0.8f : type == 1 ? -u * z / r : u;
 							fz = type == 0 ? u * 0.6f : type == 1 ? u * x / r : 0.f;
 							const bool rock = std::fmod(x + 40.f, 4.f) < 1.2f && std::fmod(z + 41.f, 4.f) < 1.2f;
 							cc = (type == 0 ? std::fabs(z) < 5.f : type == 1 ? r < 7.f : type == 2 ? std::fabs(z) < 4.f + std::sin(x * 1.3f) : std::fabs(z) < 8.f && !rock) ? c : 0.f;
-						}));
+						});
+						L.follow(0.f, 0.f, wild);
 						LiveShape b = body(0.f, 10.f, 0.f);
 						for (int k = 0; k < 240; k++) {
 							b.before = b.now;
@@ -2161,7 +2197,8 @@ int main() {
 		}
 		{ // noisy: many bodies for a long time
 			RiverLive L;
-			L.follow(0.f, 0.f, water(2.5f, 5.f));
+			const WaterMap fast = water(2.5f, 5.f);
+			L.follow(0.f, 0.f, fast);
 			std::vector<LiveShape> bs;
 			for (int q = 0; q < 12; q++) bs.push_back(body(-5.f + q, 10.f, -4.f + 0.7f * q));
 			for (int k = 0; k < 1200; k++) {
