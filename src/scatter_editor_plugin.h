@@ -23,6 +23,7 @@
 
 using namespace godot;
 
+class TerrainPath;
 class TerrainScatter;
 class ScatterOutlineEditor;
 class ScatterSculptEditor;
@@ -62,7 +63,10 @@ private:
 	Label *warnings_label = nullptr; // A2: "3 warnings" in the toolbar (hover for the list)
 	float warnings_timer = 0.f;
 	std::map<uint64_t, Rect2> overlay_cancel_rects; // A2: Cancel button of the viewport overlay, per editor camera
+	std::map<uint64_t, std::vector<std::pair<Rect2, uint64_t>>> sim_cancel_rects; // the same for river simulations: rect, path
 	bool overlay_busy = false;
+	// One progress panel (status, bar, Cancel) at p_y, centred. r_cancel: its Cancel button; null = none drawn.
+	void draw_progress_panel(Control *p_overlay, float p_y, const String &p_text, float p_fraction, Rect2 *r_cancel) const;
 	void draw_progress_overlay(Control *p_overlay, Camera3D *p_camera);
 	void refresh_warnings_label();
 	// The outline / path controls sit at the top of the selected volume's inspector (collapsible). The inspector frees
@@ -178,6 +182,7 @@ public:
 	// P6: drawn in every 3D view whatever is selected: a progress ring at each path that is simulating or shaping
 	void _forward_3d_force_draw_over_viewport(Control *p_viewport_control) override;
 	bool paths_working = false;
+	std::vector<TerrainPath *> running_simulations() const; // in the edited scene, one path per run
 	bool any_path_working() const;
 	void _edit(Object *p_object) override;
 	void _make_visible(bool p_visible) override;

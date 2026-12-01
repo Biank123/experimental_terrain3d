@@ -311,7 +311,8 @@ The **Path tools** at the top of the path's inspector (collapsible; a volume has
 - **Shape:** Edit outline, Smooth all, Reverse, Reset to circle.
 - **Point** (the selected point): handle type, Step (rivers; a Fall point also shows Fall, Pool deep, Pool long),
   Delete point, Height + To ground, Width ±, Depth ±.
-- **River:** Simulate river, Add branch, followed by the simulation and bank-check status.
+- **River:** Simulate river, Add branch, followed by the last simulation's result and the bank check. A running
+  simulation shows its progress in the 3D view and the toolbar, with Cancel, like scattering.
 
 Handle types: **Auto** (smooth, follows neighbouring points; the default), **Aligned** (your handles, kept in line),
 **Free** (independent sides), **Sharp** (a corner). Double-click a point to toggle Sharp/Auto.
@@ -467,10 +468,11 @@ Instances with similar scale share a physics shape (`scale_step`).
 ## Editor tools
 
 **Toolbar** (under the 3D viewport while a `TerrainScatter`, volume or path is selected): **Pause updates**,
-**Scatter all**, status, progress bar, **Cancel**, and a warning count (hover for the list).
+**Scatter all**, status, progress bar, **Cancel** (scatter runs and river simulations), and a warning count (hover for
+the list).
 
 **Status and warnings:** the `TerrainScatter` inspector shows the status, progress and all current warnings; a
-progress overlay appears in the 3D view during a run; nodes with problems show a warning icon in the Scene dock.
+progress overlay appears in the 3D view during a run, and one for each river simulation; nodes with problems show a warning icon in the Scene dock.
 
 **Live updates:**
 

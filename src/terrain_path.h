@@ -347,7 +347,11 @@ public:
 	String get_work_label() const;
 	// 0..1 while simulating, -1 while waiting (spins).
 	float get_work_progress() const;
-	// One line for the toolbar: progress while running, the last result after.
+	// The path that runs a simulation (rivers simulated together share one run): the one whose progress is shown.
+	bool runs_simulation() const { return sim_job != nullptr && sim_task >= 0; }
+	// One line for the progress panel and the toolbar: what is simulated, how far, how long; empty when idle.
+	String get_sim_progress_text() const;
+	// One line: progress while running, the last result after.
 	String get_sim_status() const;
 	bool has_simulation() const { return sim_active; }
 	bool is_simulation_stale() const { return sim_active && sim_stale; }

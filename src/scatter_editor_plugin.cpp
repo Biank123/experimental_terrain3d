@@ -88,7 +88,7 @@ void ScatterEditorPlugin::_enter_tree() {
 
 	cancel_button = memnew(Button);
 	cancel_button->set_text("Cancel");
-	cancel_button->set_tooltip_text("Stop the running scatter. Cells already written stay as they are.");
+	cancel_button->set_tooltip_text("Stop the running scatter (cells already written stay as they are) or river simulation (the water stays as it was).");
 	cancel_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_cancel_pressed));
 	cancel_button->set_disabled(true);
 
@@ -162,6 +162,7 @@ void ScatterEditorPlugin::_exit_tree() {
 	}
 	warnings_label = nullptr;
 	overlay_cancel_rects.clear();
+	sim_cancel_rects.clear();
 	if (toolbar) {
 		remove_control_from_container(CONTAINER_SPATIAL_EDITOR_BOTTOM, toolbar);
 		toolbar->queue_free();
@@ -458,6 +459,19 @@ int32_t ScatterEditorPlugin::_forward_3d_gui_input(Camera3D *p_viewport_camera, 
 			return AFTER_GUI_INPUT_STOP;
 		}
 	}
+	if (mb.is_valid() && mb->is_pressed() && mb->get_button_index() == MOUSE_BUTTON_LEFT && p_viewport_camera) { // a simulation's
+		auto it = sim_cancel_rects.find(p_viewport_camera->get_instance_id());
+		if (it != sim_cancel_rects.end()) {
+			for (const auto &r : it->second) {
+				TerrainPath *p = r.first.has_point(mb->get_position()) ? Object::cast_to<TerrainPath>(UtilityFunctions::instance_from_id((int64_t)r.second)) : nullptr;
+				if (!p || !p->is_simulating()) continue;
+				p->cancel_simulation();
+				refresh_toolbar(true);
+				update_overlays();
+				return AFTER_GUI_INPUT_STOP;
+			}
+		}
+	}
 	if (!outline || edited_volume_id == 0) return AFTER_GUI_INPUT_PASS;
 	if (sculpt && sculpt->is_painting_mode()) return sculpt->gui_input(p_viewport_camera, p_event); // E1
 	const int32_t r = outline->gui_input(p_viewport_camera, p_event);
@@ -483,23 +497,44 @@ Camera3D *ScatterEditorPlugin::camera_for_overlay(Control *p_overlay) const {
 	return first;
 }
 
-bool ScatterEditorPlugin::any_path_working() const {
+static constexpr float PANEL_Y = 44.f, PANEL_GAP = 6.f;
+static float panel_height(const Control *p_overlay) { return (float)p_overlay->get_theme_default_font_size() + 26.f; }
+
+std::vector<TerrainPath *> ScatterEditorPlugin::running_simulations() const {
+	std::vector<TerrainPath *> out;
 	EditorInterface *ei = EditorInterface::get_singleton();
 	Node *root = ei ? ei->get_edited_scene_root() : nullptr;
-	if (!root || !root->get_tree()) return false;
+	if (!root || !root->get_tree()) return out;
 	TypedArray<Node> nodes = root->get_tree()->get_nodes_in_group(sc_groups::volumes);
 	for (int i = 0; i < nodes.size(); i++) {
-		const TerrainPath *p = Object::cast_to<TerrainPath>((Object *)nodes[i]);
-		if (p && p->is_simulating()) return true;
+		TerrainPath *p = Object::cast_to<TerrainPath>((Object *)nodes[i]);
+		if (p && p->runs_simulation()) out.push_back(p);
 	}
-	return false;
+	return out;
 }
+
+bool ScatterEditorPlugin::any_path_working() const { return !running_simulations().empty(); }
 
 // P6: like ProtonScatter's busy icon: a ring at the path's origin fills while it simulates (spins while it waits for the
 // carve), with a few words under it. The details are in the path's inspector (Path tools).
 void ScatterEditorPlugin::_forward_3d_force_draw_over_viewport(Control *p_overlay) {
-	if (!paths_working || !p_overlay) return;
+	if (!p_overlay) return;
 	Camera3D *cam = camera_for_overlay(p_overlay);
+	{ // the same progress panel as scattering, below it when both run
+		std::vector<std::pair<Rect2, uint64_t>> &rects = sim_cancel_rects[cam ? cam->get_instance_id() : 0];
+		rects.clear();
+		const bool active = toolbar && toolbar->is_visible(); // Cancel needs our viewport input: one of our nodes is selected
+		TerrainScatter *t = get_target();
+		float y = PANEL_Y;
+		if (active && t && t->is_busy()) y += panel_height(p_overlay) + PANEL_GAP;
+		for (TerrainPath *p : running_simulations()) {
+			Rect2 cancel;
+			draw_progress_panel(p_overlay, y, p->get_sim_progress_text(), p->get_work_progress(), active ? &cancel : nullptr);
+			if (active) rects.push_back({ cancel, p->get_instance_id() });
+			y += panel_height(p_overlay) + PANEL_GAP;
+		}
+	}
+	if (!paths_working) return;
 	EditorInterface *ei = EditorInterface::get_singleton();
 	Node *root = ei ? ei->get_edited_scene_root() : nullptr;
 	if (!cam || !root || !root->get_tree()) return;
@@ -541,19 +576,12 @@ void ScatterEditorPlugin::_forward_3d_draw_over_viewport(Control *p_viewport_con
 	draw_progress_overlay(p_viewport_control, cam);
 }
 
-// A2: a small panel at the top of each 3D view while a scatter runs: status, progress bar and a Cancel button.
-void ScatterEditorPlugin::draw_progress_overlay(Control *p_overlay, Camera3D *p_camera) {
-	const uint64_t cam_id = p_camera ? p_camera->get_instance_id() : 0;
-	TerrainScatter *t = get_target();
-	if (!t || !t->is_busy() || !p_overlay) {
-		overlay_cancel_rects.erase(cam_id);
-		return;
-	}
+void ScatterEditorPlugin::draw_progress_panel(Control *p_overlay, float p_y, const String &p_text, float p_fraction, Rect2 *r_cancel) const {
 	Ref<Font> font = p_overlay->get_theme_default_font();
 	const int fsize = p_overlay->get_theme_default_font_size();
 	const float w = Math::min(420.f, p_overlay->get_size().x - 24.f);
 	const float line = (float)fsize + 8.f;
-	const Rect2 panel(Vector2((p_overlay->get_size().x - w) * 0.5f, 44.f), Vector2(w, line + 18.f));
+	const Rect2 panel(Vector2((p_overlay->get_size().x - w) * 0.5f, p_y), Vector2(w, panel_height(p_overlay)));
 	Ref<StyleBoxFlat> bg;
 	bg.instantiate();
 	bg->set_bg_color(Color(0.08f, 0.08f, 0.1f, 0.82f));
@@ -562,19 +590,31 @@ void ScatterEditorPlugin::draw_progress_overlay(Control *p_overlay, Camera3D *p_
 	bg->set_corner_radius_all(5);
 	p_overlay->draw_style_box(bg, panel);
 
-	const float cancel_w = 70.f;
-	const Rect2 cancel(Vector2(panel.position.x + panel.size.x - cancel_w - 6.f, panel.position.y + 5.f), Vector2(cancel_w, line));
-	p_overlay->draw_rect(cancel, Color(0.3f, 0.3f, 0.34f));
-	p_overlay->draw_rect(cancel, Color(1, 1, 1, 0.35f), false, 1.f);
-	if (font.is_valid()) {
-		p_overlay->draw_string(font, Vector2(cancel.position.x, cancel.position.y + line - 6.f), "Cancel", HORIZONTAL_ALIGNMENT_CENTER, cancel_w, fsize, Color(1, 1, 1));
-		p_overlay->draw_string(font, Vector2(panel.position.x + 10.f, panel.position.y + line - 1.f), status_for(t), HORIZONTAL_ALIGNMENT_LEFT, panel.size.x - cancel_w - 26.f, fsize, Color(1, 1, 1));
+	const float cancel_w = r_cancel ? 70.f : 0.f;
+	const float inner = panel.size.x - 20.f - (r_cancel ? cancel_w + 6.f : 0.f);
+	if (r_cancel) {
+		*r_cancel = Rect2(Vector2(panel.position.x + panel.size.x - cancel_w - 6.f, panel.position.y + 5.f), Vector2(cancel_w, line));
+		p_overlay->draw_rect(*r_cancel, Color(0.3f, 0.3f, 0.34f));
+		p_overlay->draw_rect(*r_cancel, Color(1, 1, 1, 0.35f), false, 1.f);
+		if (font.is_valid()) p_overlay->draw_string(font, Vector2(r_cancel->position.x, r_cancel->position.y + line - 6.f), "Cancel", HORIZONTAL_ALIGNMENT_CENTER, cancel_w, fsize, Color(1, 1, 1));
+	}
+	if (font.is_valid()) p_overlay->draw_string(font, Vector2(panel.position.x + 10.f, panel.position.y + line - 1.f), p_text, HORIZONTAL_ALIGNMENT_LEFT, inner, fsize, Color(1, 1, 1));
+	const Rect2 bar(Vector2(panel.position.x + 10.f, panel.position.y + panel.size.y - 9.f), Vector2(inner, 4.f));
+	p_overlay->draw_rect(bar, Color(1, 1, 1, 0.15f));
+	p_overlay->draw_rect(Rect2(bar.position, Vector2(bar.size.x * Math::clamp(p_fraction, 0.f, 1.f), bar.size.y)), Color(1.f, 0.55f, 0.1f));
+}
+
+// A2: a small panel at the top of each 3D view while a scatter runs: status, progress bar and a Cancel button.
+void ScatterEditorPlugin::draw_progress_overlay(Control *p_overlay, Camera3D *p_camera) {
+	const uint64_t cam_id = p_camera ? p_camera->get_instance_id() : 0;
+	TerrainScatter *t = get_target();
+	if (!t || !t->is_busy() || !p_overlay) {
+		overlay_cancel_rects.erase(cam_id);
+		return;
 	}
 	const int64_t total = t->get_progress_total_cells();
-	const float f = total > 0 ? Math::clamp((float)t->get_progress_done_cells() / (float)total, 0.f, 1.f) : 0.f;
-	const Rect2 bar(Vector2(panel.position.x + 10.f, panel.position.y + panel.size.y - 9.f), Vector2(panel.size.x - cancel_w - 26.f, 4.f));
-	p_overlay->draw_rect(bar, Color(1, 1, 1, 0.15f));
-	p_overlay->draw_rect(Rect2(bar.position, Vector2(bar.size.x * f, bar.size.y)), Color(1.f, 0.55f, 0.1f));
+	Rect2 cancel;
+	draw_progress_panel(p_overlay, PANEL_Y, status_for(t), total > 0 ? (float)t->get_progress_done_cells() / (float)total : 0.f, &cancel);
 	overlay_cancel_rects[cam_id] = cancel;
 }
 
@@ -822,7 +862,8 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 		}
 		if (sp) {
 			simulate_button->set_text(sp->is_simulating() ? "Cancel simulation" : (sp->has_simulation() ? "Simulate again" : "Simulate river"));
-			const String st = sp->get_sim_status();
+			const String st = sp->is_simulating() ? String() : sp->get_sim_status(); // running: the panel in the 3D view and the toolbar show it
+			sim_label->set_visible(!st.is_empty());
 			if (sim_label->get_text() != st) sim_label->set_text(st);
 			sim_label->add_theme_color_override("font_color", sp->is_simulation_stale() ? Color(1.f, 0.7f, 0.35f) : Color(0.8f, 0.8f, 0.8f));
 		}
@@ -928,12 +969,22 @@ void ScatterEditorPlugin::on_overwrite_confirmed() {
 }
 
 void ScatterEditorPlugin::on_cancel_pressed() {
-	if (TerrainScatter *t = get_target()) t->cancel_run();
+	TerrainScatter *t = get_target();
+	if (t && t->is_busy()) {
+		t->cancel_run();
+	} else {
+		const std::vector<TerrainPath *> sims = running_simulations();
+		if (!sims.empty()) sims[0]->cancel_simulation(); // the one the toolbar shows
+	}
 	refresh_toolbar(true);
 }
 
 String ScatterEditorPlugin::compute_status() const {
 	TerrainScatter *t = get_target();
+	if (!t || !t->is_busy()) { // a scatter run comes first (its progress), then a river simulation
+		const std::vector<TerrainPath *> sims = running_simulations();
+		if (!sims.empty()) return sims[0]->get_sim_progress_text() + (sims.size() > 1 ? String(" +") + String::num_int64((int64_t)sims.size() - 1) : String());
+	}
 	if (!t) return "No TerrainScatter found";
 	return status_for(t);
 }
@@ -977,10 +1028,11 @@ void ScatterEditorPlugin::refresh_toolbar(bool p_force) {
 	if (t) pause_button->set_pressed_no_signal(t->get_pause_updates()); // keeps the button right when the property is changed in the inspector
 	const bool busy = t && t->is_busy();
 	if (progress_bar && cancel_button) {
-		cancel_button->set_disabled(!busy);
+		const std::vector<TerrainPath *> sims = busy ? std::vector<TerrainPath *>() : running_simulations();
+		cancel_button->set_disabled(!busy && sims.empty());
 		const int64_t total = busy ? t->get_progress_total_cells() : 0;
-		progress_bar->set_value(total > 0 ? (double)t->get_progress_done_cells() / (double)total : 0.0);
-		progress_bar->set_modulate(busy ? Color(1, 1, 1) : Color(1, 1, 1, 0.35f));
+		progress_bar->set_value(!sims.empty() ? (double)sims[0]->get_work_progress() : (total > 0 ? (double)t->get_progress_done_cells() / (double)total : 0.0));
+		progress_bar->set_modulate(busy || !sims.empty() ? Color(1, 1, 1) : Color(1, 1, 1, 0.35f));
 	}
 	String s = compute_status();
 	if (p_force || s != last_status) {

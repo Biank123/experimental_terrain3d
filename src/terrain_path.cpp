@@ -1885,6 +1885,15 @@ float TerrainPath::get_work_progress() const {
 	return 0.f;
 }
 
+String TerrainPath::get_sim_progress_text() const {
+	if (!sim_job) return String();
+	const int n = (int)sim_job->members.size();
+	const String what = n > 1 ? String::num_int64(n) + " rivers" : String("'") + String(get_name()) + "'";
+	if (sim_job->cancel.load()) return String("Cancelling simulation of ") + what;
+	return String("Simulating ") + what + "  " + String::num_int64((int64_t)std::lround(100.f * sim_job->progress.load())) + " %  (" +
+			String::num_int64((int64_t)std::lround(sim_job->time.load())) + " s simulated)";
+}
+
 String TerrainPath::get_sim_status() const {
 	if (sim_job) {
 		return String("Simulating river ") + String::num_int64((int64_t)std::lround(100.f * sim_job->progress.load())) + " %  (" +
