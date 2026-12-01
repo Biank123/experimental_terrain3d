@@ -1,4 +1,5 @@
 #include "terrain_scatter.h"
+#include "core/river_fall.h"
 
 #include "terrain_area.h"
 #include "scatter_editor_plugin.h"
@@ -1352,11 +1353,42 @@ static bool build_path_def(const ScatterPath *p_path, const sc::TerrainView *p_t
 			ys[i] = std::isfinite(last) ? last : cl[i].y - p_path->get_surface_offset();
 		}
 		for (int i = 0; i < n && !std::isfinite(last); i++) ys[i] = cl[i].y; // never sampled: keep the curve
+		if (p_path->get_height_mode() == 0 && p_path->get_path_mode() == 1) {
+			// a river on a side slope sits as low as the ground at its downhill edge (real ones do): seated on the centre line
+			// its downhill bank would be a thin ridge piled up beside the channel, which the water runs over
+			const std::vector<float> ws = p_path->widths_along(n);
+			sc::TerrainView::Cursor c2;
+			for (int i = 0; i < n; i++) {
+				const Vector3 a = cl[std::max(0, i - 1)], b = cl[std::min(n - 1, i + 1)];
+				Vector2 dir(b.x - a.x, b.z - a.z);
+				if (dir.length() < 1e-5f) continue;
+				dir = dir.normalized();
+				float low = ys[i];
+				for (float k : { -1.2f, -0.6f, 0.6f, 1.2f }) {
+					sc::TerrainSample q;
+					if (sc::sample_terrain(*p_terrain, cl[i].x - dir.y * 0.5f * ws[i] * k, cl[i].z + dir.x * 0.5f * ws[i] * k, q, c2)) low = std::min(low, q.y);
+				}
+				ys[i] = std::max(low, ys[i] - 0.5f * ws[i]); // (beside a cliff it doesn't follow it down)
+			}
+		}
 		if (p_path->get_height_mode() == 0) {
 			const std::vector<float> ground = ys; // P5: the unsmoothed ground, for the cut limit
-			sc::smooth_heights(ys, (int)std::lround(0.5f * p_path->get_smoothing_length())); // samples are ~1 m apart
-			if (p_path->get_downhill()) sc::make_downhill(ys);
-			sc::limit_cut(ys, ground, p_path->get_max_cut()); // on steep ground: rapids, not a trench
+			std::vector<sc::RiverFall> cliffs; // keep_cliffs: the smoothing stops at them
+			if (p_path->get_path_mode() == 1) {
+				float len = 0.f;
+				for (int i = 1; i < n; i++) len += Vector2(cl[i].x - cl[i - 1].x, cl[i].z - cl[i - 1].z).length();
+				sc::FallDetectParams fp;
+				fp.min_height = std::max(0.1f, p_path->get_fall_min_height());
+				fp.min_grade = std::tan(std::min(85.f, std::max(5.f, p_path->get_fall_min_angle())) * 0.017453293f);
+				cliffs = sc::detect_falls(ground, len / (float)std::max(1, n - 1), fp);
+			}
+			const int window = (int)std::lround(0.5f * p_path->use_smoothing_length()); // samples are ~1 m apart
+			sc::per_reach(ys, cliffs, [&](std::vector<float> &part, int) { sc::smooth_heights(part, window); });
+			if (p_path->use_downhill()) sc::make_downhill(ys);
+			sc::per_reach(ys, cliffs, [&](std::vector<float> &part, int from) { // on steep ground: rapids, not a trench
+				const std::vector<float> g(ground.begin() + from, ground.begin() + from + part.size());
+				sc::limit_cut(part, g, p_path->use_max_cut());
+			});
 		}
 		// a branch meets its main river's bed where it joins it: no step into the main channel (a branch higher up)
 		// and no trench dug into the main bed (a branch lower down). Its last stretch eases onto the main bed.
@@ -1380,7 +1412,7 @@ static bool build_path_def(const ScatterPath *p_path, const sc::TerrainView *p_t
 				if (t >= 1.f) break;
 				ys[i] += delta * (1.f - t * t * (3.f - 2.f * t));
 			}
-			if (p_path->get_downhill()) sc::make_downhill(ys);
+			if (p_path->use_downhill()) sc::make_downhill(ys);
 		}
 	}
 	const std::vector<float> widths = p_path->widths_along(n); // width curve, per-point offsets and random variation
@@ -1417,8 +1449,8 @@ static bool build_path_def(const ScatterPath *p_path, const sc::TerrainView *p_t
 	r_def.carve = p_path->get_carve();
 	r_def.river = p_path->get_path_mode() == 1; // rivers that meet merge their channels
 	r_def.depth = p_path->get_depth();
-	if (p_path->get_bank_angle() > 0.f) { // P5: banks no steeper than this
-		r_def.bank_slope = std::tan(std::min(89.f, p_path->get_bank_angle()) * 0.017453293f);
+	if (p_path->use_bank_angle() > 0.f) { // P5: banks no steeper than this
+		r_def.bank_slope = std::tan(std::min(89.f, p_path->use_bank_angle()) * 0.017453293f);
 		r_def.slope_reach = p_path->get_slope_reach();
 	}
 	Ref<Curve> bc = p_path->get_bank_curve();
@@ -1426,7 +1458,7 @@ static bool build_path_def(const ScatterPath *p_path, const sc::TerrainView *p_t
 		const float a = bc->get_min_domain(), b = bc->get_max_domain();
 		r_def.bank.resize(64);
 		for (int k = 0; k < 64; k++) r_def.bank[k] = bc->sample_baked(a + (b - a) * (float)k / 63.f);
-	} else if (p_path->get_bed_shape() == 1) {
+	} else if (p_path->use_bed_shape() == 1) {
 		r_def.bank = sc::flat_bed_profile(); // water spreads across the whole width, not just down the middle
 	}
 	const PackedInt32Array ct = p_path->get_center_textures(), st = p_path->get_shoulder_textures();

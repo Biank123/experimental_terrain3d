@@ -11,6 +11,10 @@
 //   - a Froude limit (|q| <= Fr h sqrt(g h), Fr = 1) on the whole flow, x and z together, so water that falls does not
 //     also run sideways along the face: at a fall's lip the flow is critical, as at a real free overfall,
 //     and on steep reaches the water can't race into a mm-thin sheet (the local inertial form is unstable there);
+//   - water falling down a steep face (fast, and the bed drops along its way) presses sideways less: the pressure of a
+//     sheet on a slope is that of its thickness at right angles to it, cos^2 of the angle, and it may run faster than
+//     critical there. Without this it creeps down at about 2 m/s, pushed outward all the way, and fans out over the face.
+//     Standing water over a steep bed (a pool against a wall) is left alone;
 //   - a little diffusion of the old flux with its neighbours (theta, de Almeida et al. 2012) against checkerboarding;
 //   - a volume limit: a cell never sends more water than it holds, so depths stay >= 0 and water is conserved.
 // The time step follows the wave speed (alpha 0.7 of the CFL limit).
@@ -43,12 +47,18 @@ struct RiverSim {
 	std::vector<uint8_t> kind;
 	std::vector<float> outlet_level; // per cell: water above this drains away (outlet cells only)
 	std::vector<int> cells; // the active cells (index = z * nx + x)
+	std::vector<float> foam; // per cell, 0..1: whitewater carried by the flow (full-momentum solvers; empty otherwise)
+	int settled = -1; // the full-momentum solvers: 1 settled, 0 ran out of time (-1 = judged by the rates below)
+	std::vector<float> falling; // per cell: 0 ordinary flow .. 1 falling straight down
 	std::vector<float> spill_at; // per cell: m3 that left the corridor from here (overflow), summed
 
 	float inflow = 1.f; // m3/s over all source cells (when source_rate is empty)
 	std::vector<float> source_rate; // optional, per cell: m3/s added there (several rivers, each with its own discharge)
 	float manning = 0.035f; // bed roughness (s/m^(1/3)): 0.03 clean channel, 0.035 natural, 0.05 rocky / weedy
+	std::vector<float> manning_at; // optional, per cell (full-momentum solvers): the bed's roughness there
 	float froude_max = 1.f; // the fastest flow, as a Froude number (1 = critical, as over a fall's lip)
+	float fall_speed = 3.f; // a face may run up to 1 + this times the Froude limit (0 = the same limit as everywhere)
+	bool fall_pressure = true; // less sideways pressure in falling water (see above)
 	float theta = 0.9f; // 1 = no flux diffusion
 	float gravity = 9.81f;
 
@@ -73,6 +83,7 @@ struct RiverSim {
 		kind.assign(n, INACTIVE);
 		outlet_level.assign(n, 0.f);
 		spill_at.assign(n, 0.f);
+		falling.assign(n, 0.f);
 		cells.clear();
 	}
 	void finish_setup() {
@@ -125,7 +136,12 @@ struct RiverSim {
 		// the flux after gravity, before friction and the limit
 		auto pushed = [&](int a, int c, float hf, float q_old) {
 			const float ea = b[a] + (active(a) ? d[a] : 0.f), ec = b[c] + (active(c) ? d[c] : 0.f);
-			float q = q_old - g * hf * p_dt * (ec - ea) / cell;
+			float grad = ec - ea;
+			if (fall_pressure && active(a) && active(c)) {
+				const float f = falling[ea >= ec ? a : c]; // the water it would come from
+				if (f > 0.f) grad = (b[c] - b[a]) + (d[c] - d[a]) * (1.f - f); // the bed still steers it, the depth pushes less
+			}
+			float q = q_old - g * hf * p_dt * grad / cell;
 			if (!active(a)) q = std::min(q, 0.f); // dry ground outside the corridor sends nothing back
 			if (!active(c)) q = std::max(q, 0.f);
 			return q;
@@ -148,11 +164,11 @@ struct RiverSim {
 				}
 			return sh > 0.f ? sq / sh : 0.f;
 		};
-		auto limited = [&](float q, float hf, float cross, float cross_old, float q_old) {
+		auto limited = [&](float q, float hf, float cross, float cross_old, float q_old, int from) {
 			const float w_old = q_old / hf;
 			const float mag_old = std::sqrt(w_old * w_old + cross_old * cross_old);
 			q /= 1.f + g * p_dt * n2 * mag_old / std::pow(hf, 4.f / 3.f);
-			const float w = q / hf, mag = std::sqrt(w * w + cross * cross), wmax = froude_max * std::sqrt(g * hf);
+			const float w = q / hf, mag = std::sqrt(w * w + cross * cross), wmax = froude_max * (1.f + fall_speed * falling[from]) * std::sqrt(g * hf);
 			return mag > wmax ? q * (wmax / mag) : q;
 		};
 		lx.assign(qx.size(), 0.f);
@@ -161,13 +177,13 @@ struct RiverSim {
 			const int z = i / nx;
 			if (hx[i] < 1e-4f) return;
 			const int from = nqx[i] >= 0.f ? i : i + 1, k0 = z > 0 ? from - nx : -1, k1 = z + 1 < nz ? from : -1;
-			lx[i] = limited(nqx[i], hx[i], mean_speed(nqz, hz, k0, k1), mean_speed(qz, hz, k0, k1), qx[i]);
+			lx[i] = limited(nqx[i], hx[i], mean_speed(nqz, hz, k0, k1), mean_speed(qz, hz, k0, k1), qx[i], from);
 		};
 		auto do_z = [&](int i) { // between i and i + nx
 			const int x = i % nx;
 			if (hz[i] < 1e-4f) return;
 			const int from = nqz[i] >= 0.f ? i : i + nx, k0 = x > 0 ? from - 1 : -1, k1 = x + 1 < nx ? from : -1;
-			lz[i] = limited(nqz[i], hz[i], mean_speed(nqx, hx, k0, k1), mean_speed(qx, hx, k0, k1), qz[i]);
+			lz[i] = limited(nqz[i], hz[i], mean_speed(nqx, hx, k0, k1), mean_speed(qx, hx, k0, k1), qz[i], from);
 		};
 		for (int i : cells) {
 			const int x = i % nx, z = i / nx;
@@ -243,6 +259,20 @@ struct RiverSim {
 			} else {
 				u[i] = v[i] = 0.f;
 			}
+			// falling: fast for its depth, with the bed dropping the way it runs (eased over a few steps, so it can't flicker)
+			float fall_to = 0.f;
+			if (d1 > 2e-3f) {
+				const float sp = std::sqrt(u[i] * u[i] + v[i] * v[i]);
+				const float fr = sp / std::sqrt(g * d1);
+				if (fr > 0.5f) {
+					const int xd = u[i] >= 0.f ? std::min(x + 1, nx - 1) : std::max(x - 1, 0), zd = v[i] >= 0.f ? std::min(z + 1, nz - 1) : std::max(z - 1, 0);
+					auto drop = [&](int j) { return b[j] > -1.0e3f ? std::max(0.f, (b[i] - b[j]) / cell) : 0.f; };
+					const float grade = (drop(idx(xd, z)) * std::fabs(u[i]) + drop(idx(x, zd)) * std::fabs(v[i])) / sp;
+					const float t = std::min(1.f, (fr - 0.5f) / 0.4f);
+					fall_to = t * grade * grade / (1.f + grade * grade); // 1 - cos^2
+				}
+			}
+			falling[i] += (fall_to - falling[i]) * 0.2f;
 			worst = std::max(worst, std::fabs(d1 - d0) / p_dt); // steady: every depth stays (sources included: what comes in flows on)
 			deepest = std::max(deepest, d1);
 		}
@@ -266,11 +296,19 @@ struct RiverSim {
 	}
 	// Steady: outflow within p_tolerance of the inflow and depths changing less than p_rate m/s.
 	bool steady(float p_tolerance = 0.03f, float p_rate = 0.002f) const {
+		if (settled >= 0) return settled == 1;
 		const float q = total_inflow();
 		return time > 10.0 && std::fabs(outflow_rate - q) <= p_tolerance * std::max(1e-3f, q) && change_rate <= p_rate;
 	}
 	// Spill as a share of the inflow, from the totals so far.
 	float spill_share() const { return added > 0.0 ? (float)(spilled / added) : 0.f; }
+
+	// How rough a natural stream's bed is at its slope (Jarrett 1984, steep streams: n = 0.32 S^0.38 R^-0.16): steep ones are
+	// bouldery and rough, which is what keeps their water from racing into a thin sheet that climbs the banks.
+	static float natural_roughness(float p_slope, float p_depth) {
+		const float n = 0.32f * std::pow(std::max(1e-4f, p_slope), 0.38f) * std::pow(std::max(0.1f, p_depth), -0.16f);
+		return std::min(0.13f, std::max(0.04f, n));
+	}
 
 private:
 	std::vector<float> nqx, nqz, lx, lz, hx, hz, scale; // scratch, kept between steps

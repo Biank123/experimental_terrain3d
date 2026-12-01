@@ -5,6 +5,9 @@
 #include "../src/core/outline_edit.h"
 #include "../src/core/layer_order.h"
 #include "../src/core/river_sim.h"
+#include "../src/core/river_fall.h"
+#include "../src/core/river_swe.h"
+#include "../src/core/terrain_displacement_math.h"
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -1650,6 +1653,224 @@ int main() {
 		const bool painted = cur[7] == 456u;
 		ps.apply_values(0, 0, cur.data(), nullptr, nullptr);
 		CHECK(painted && cur[7] == 5u << 27 && ps.empty(), "E1: colour values are repainted and taken back exactly");
+	}
+
+	// ---------------------------------------------------------------- waterfalls, displacement
+	{
+		{ // full momentum: still water over a rough bed, half of it dry, stays still
+			RiverSim s;
+			s.resize(40, 40);
+			for (int i = 0; i < 1600; i++) {
+				s.b[i] = 1.5f * value_noise(5, (i % 40) * 0.4f, (i / 40) * 0.4f);
+				s.kind[i] = i % 40 > 0 && i % 40 < 39 && i / 40 > 0 && i / 40 < 39 ? RiverSim::WATER : RiverSim::INACTIVE;
+				s.b[i] += s.kind[i] == RiverSim::INACTIVE ? 5.f : 0.f;
+				s.d[i] = s.kind[i] == RiverSim::INACTIVE ? 0.f : std::max(0.f, 0.9f - s.b[i]);
+			}
+			s.finish_setup();
+			SweCpu w;
+			w.setup(s);
+			const double v0 = w.volume();
+			for (int k = 0; k < 400; k++) w.step();
+			w.finish(s);
+			printf("      swe: still water moves at most %.6f m/s, volume %.6f -> %.6f\n", s.max_speed, v0, w.volume());
+			CHECK(s.max_speed < 1e-2f && std::fabs(w.volume() - v0) < 1e-3 * v0, "swe: still water stays still, over a bed and beside dry ground");
+		}
+		{ // a dam break on a dry flat bed: Ritter's solution
+			RiverSim s;
+			s.resize(403, 3);
+			s.cell = 0.5f;
+			for (int i = 0; i < 403 * 3; i++) {
+				const int x = i % 403;
+				s.kind[i] = i / 403 == 1 && x > 0 && x < 402 ? RiverSim::WATER : RiverSim::INACTIVE;
+				s.b[i] = s.kind[i] == RiverSim::INACTIVE ? 50.f : 0.f;
+				s.d[i] = s.kind[i] == RiverSim::WATER && x <= 201 ? 1.f : 0.f;
+			}
+			s.manning = 0.f;
+			s.finish_setup();
+			SweCpu w;
+			w.setup(s);
+			while (w.time < 8.0) w.step();
+			w.finish(s);
+			double err = 0.0;
+			int c = 0;
+			for (int x = 120; x < 280; x++, c++) {
+				const float X = (x - 201.5f) * 0.5f, c0 = std::sqrt(9.81f), xt = X / (float)w.time;
+				const float ex = xt < -c0 ? 1.f : (xt > 2 * c0 ? 0.f : (2 * c0 - xt) * (2 * c0 - xt) / (9.f * 9.81f));
+				err += std::fabs(s.d[s.idx(x, 1)] - ex);
+			}
+			printf("      swe: dam break, mean depth error %.4f m (of 1 m)\n", err / c);
+			CHECK(err / c < 0.012, "swe: a dam break matches the exact solution");
+		}
+		for (float slope : { 0.01f, 0.1f }) { // steady flow down a channel: Manning's depth
+			RiverSim s;
+			const int nx = 9, nz = 120;
+			s.resize(nx, nz);
+			s.manning = 0.05f;
+			s.inflow = 5.f; // 1 m2/s over 5 cells
+			for (int i = 0; i < nx * nz; i++) {
+				const int x = i % nx, z = i / nx;
+				s.b[i] = -slope * z + (x < 2 || x > 6 ? 5.f : 0.f);
+				s.kind[i] = x < 1 || x > 7 || z < 1 || z > nz - 2 ? RiverSim::INACTIVE : (z < 3 && x >= 2 && x <= 6 ? RiverSim::SOURCE : (z > nz - 4 ? RiverSim::OUTLET : RiverSim::WATER));
+				s.outlet_level[i] = s.b[i] + 0.1f;
+				if (z == 0) s.b[i] += 5.f;
+			}
+			s.finish_setup();
+			SweCpu w;
+			w.setup(s);
+			SweSettle st;
+			while (w.time < 400.0 && !st.done(w.time)) {
+				w.step(st.averaging());
+				st.update(w.time, w.drained + w.spilled, w.volume(), 5.f);
+			}
+			w.finish(s);
+			const float h = s.d[s.idx(4, 60)], ex = std::pow(0.05f / std::sqrt(slope), 0.6f);
+			printf("      swe: %.0f %% slope: depth %.3f m, Manning %.3f m, settled after %.0f s\n", slope * 100, h, ex, st.since);
+			CHECK(st.done(w.time) && std::fabs(h - ex) < 0.06f * ex, "swe: steady water runs at Manning's depth");
+			CHECK(std::fabs(w.volume() + w.drained + w.spilled - 5.0 * w.time) < 0.01 * 5.0 * w.time, "swe: water is conserved");
+		}
+		{ // momentum: a jet entering a wide pool goes straight on; a hydraulic jump makes foam; a rock sheds a wake
+			RiverSim s;
+			const int nx = 41, nz = 90;
+			s.resize(nx, nz);
+			s.manning = 0.03f;
+			s.inflow = 6.f;
+			for (int i = 0; i < nx * nz; i++) {
+				const int x = i % nx, z = i / nx;
+				const bool ch = std::abs(x - 20) <= 2;
+				s.b[i] = z < 30 ? (ch ? 2.f - 0.06f * z : 6.f) : -0.6f;
+				s.kind[i] = x < 1 || x > nx - 2 || z < 1 || z > nz - 2 ? RiverSim::INACTIVE : (z < 3 && ch ? RiverSim::SOURCE : (z > nz - 4 ? RiverSim::OUTLET : RiverSim::WATER));
+				s.outlet_level[i] = 0.3f;
+				if (s.kind[i] == RiverSim::INACTIVE) s.b[i] = 8.f;
+			}
+			s.finish_setup();
+			SweCpu w;
+			w.setup(s);
+			while (w.time < 200.0) w.step(w.time > 160.0);
+			w.finish(s);
+			const float mid = s.v[s.idx(20, 45)], side = s.v[s.idx(6, 45)];
+			float foam = 0.f;
+			for (int z = 24; z < 45; z++) foam = std::max(foam, s.foam[s.idx(20, z)]);
+			printf("      swe: jet 15 m into the pool %.2f m/s, at its side %.2f m/s, foam at the jump %.2f\n", mid, side, foam);
+			CHECK(mid > 0.6f && side < 0.5f * mid, "swe: a jet keeps its momentum across a pool, with a back eddy or slack beside it");
+			CHECK(foam > 0.2f, "swe: foam where the flow breaks");
+		}
+		{ // the open 60 degree face again, with full momentum
+			RiverSim s;
+			const int nx = 51, nz = 44;
+			s.resize(nx, nz);
+			s.manning = 0.05f;
+			s.inflow = 4.f;
+			for (int i = 0; i < nx * nz; i++) {
+				const float X = (float)(i % nx) - 25.f, Z = (float)(i / nx), c = std::fabs(X);
+				s.b[i] = Z <= 20.f ? -0.01f * Z + (c < 3.f ? 0.f : (c < 4.f ? c - 3.f : 1.f)) : -std::min(10.f, (Z - 20.f) * 1.732f) - 0.2f;
+				s.kind[i] = Z < 2.f && c < 3.f ? RiverSim::SOURCE : (Z > 40.f ? RiverSim::OUTLET : RiverSim::WATER);
+				s.outlet_level[i] = -9.8f;
+			}
+			s.finish_setup();
+			SweCpu w;
+			w.setup(s);
+			while (w.time < 120.0) w.step(w.time > 100.0);
+			w.finish(s);
+			int w0 = 0, w1 = 0;
+			float fast = 0.f;
+			for (int x = 0; x < nx; x++) {
+				w0 += s.d[s.idx(x, 19)] > 0.025f;
+				w1 += s.d[s.idx(x, 25)] > 0.025f;
+				fast = std::max(fast, s.v[s.idx(x, 24)]);
+			}
+			printf("      swe: 60 degree face: %d m wide at the lip, %d m near the foot, %.1f m/s\n", w0, w1, fast);
+			CHECK(w1 <= w0 + 2 && fast > 2.5f, "swe: water falls down an open face without fanning out");
+			CHECK(std::fabs(w.volume() + w.drained + w.spilled - 4.0 * w.time) < 0.01 * 4.0 * w.time, "swe: water is conserved on a face");
+		}
+		{ // water from a 6 m channel down an open 60 degree face: it must not fan out
+			RiverSim s;
+			const int nx = 51, nz = 40;
+			s.resize(nx, nz);
+			s.manning = 0.05f;
+			s.inflow = 4.f;
+			for (int i = 0; i < nx * nz; i++) {
+				const float X = (float)(i % nx) - 25.f, Z = (float)(i / nx), c = std::fabs(X);
+				s.b[i] = Z <= 20.f ? -0.01f * Z + (c < 3.f ? 0.f : (c < 4.f ? c - 3.f : 1.f)) : -std::min(10.f, (Z - 20.f) * 1.732f) - 0.2f;
+				s.kind[i] = Z < 2.f && c < 3.f ? RiverSim::SOURCE : (Z > 37.f ? RiverSim::OUTLET : RiverSim::WATER);
+				s.outlet_level[i] = -9.8f;
+			}
+			s.finish_setup();
+			while (s.time < 120.0) s.step(s.stable_dt());
+			int w0 = 0, w1 = 0;
+			for (int x = 0; x < nx; x++) {
+				w0 += s.d[s.idx(x, 19)] > 0.025f;
+				w1 += s.d[s.idx(x, 25)] > 0.025f;
+			}
+			float fast = 0.f;
+			for (int x = 0; x < nx; x++) fast = std::max(fast, s.v[s.idx(x, 24)]);
+			printf("      fall: %d m wide at the lip, %d m near the foot, %.1f m/s\n", w0, w1, fast);
+			CHECK(w1 <= w0 + 2 && fast > 2.5f, "fall: water doesn't fan out over an open face");
+			CHECK(std::fabs(s.added - s.drained - s.spilled - s.water_volume()) < 0.01 * s.added, "fall: water is conserved on a face");
+		}
+		FallDetectParams fp;
+		std::vector<float> y;
+		for (int i = 0; i < 200; i++) y.push_back(i < 100 ? 10.f : 8.5f); // a 1.5 m step, 0.5 m samples
+		auto f = detect_falls(y, 0.5f, fp);
+		CHECK(f.size() == 1 && f[0].lip == 99 && f[0].foot == 100 && std::fabs(f[0].height - 1.5f) < 1e-4f, "fall: a 1.5 m step is found, lip to foot");
+		for (int i = 0; i < 200; i++) y[i] = 10.f - 0.2f * 0.5f * i; // a 20 % slope
+		CHECK(detect_falls(y, 0.5f, fp).empty(), "fall: a 20 % slope is rapids, not a fall");
+		for (int i = 0; i < 200; i++) y[i] = i < 100 ? 10.f : 9.6f;
+		CHECK(detect_falls(y, 0.5f, fp).empty(), "fall: a 0.4 m step stays part of the surface");
+		for (int i = 0; i < 200; i++) y[i] = i < 60 ? 20.f : (i < 70 ? 20.f - 0.5f * (i - 60) : (i < 72 ? 15.f : (i < 82 ? 15.f - 0.5f * (i - 71) : 10.f)));
+		f = detect_falls(y, 0.5f, fp);
+		CHECK(f.size() == 1 && f[0].height > 9.f, "fall: a short ledge does not split a cascade");
+		for (int i = 0; i < 200; i++) y[i] = i < 60 ? 20.f : (i < 120 ? 16.f : 12.f);
+		f = detect_falls(y, 0.5f, fp);
+		CHECK(f.size() == 2 && f[0].foot <= f[1].lip, "fall: two steps with a pool between are two falls");
+
+		for (int i = 0; i < 200; i++) y[i] = (i < 100 ? 20.f : 16.f) + 0.1f * ((i * 7) % 3); // a 4 m cliff on bumpy ground
+		f = detect_falls(y, 1.f, fp);
+		std::vector<float> ys = y;
+		per_reach(ys, f, [](std::vector<float> &part, int) { smooth_heights(part, 10); });
+		CHECK(f.size() == 1 && ys[f[0].lip] - ys[f[0].foot] > 3.8f && std::fabs(ys[50] - 20.1f) < 0.05f, "fall: keep_cliffs smooths the reaches and keeps the cliff");
+		{ // a Fall point with bed_steps off: every sample No fall, one mark
+			std::vector<float> g2(200);
+			for (int i = 0; i < 200; i++) g2[i] = 20.f - 0.05f * i;
+			const std::vector<float> was = g2;
+			StepBedParams sb;
+			StepMark mk;
+			mk.i = 80; mk.height = 2.f; mk.pool_depth = 0.f;
+			const auto sf = step_bed(g2, 1.f, sb, std::vector<uint8_t>(200, STEP_NONE), { mk }, nullptr);
+			bool same = true;
+			for (int i = 0; i < 80; i++) same = same && std::fabs(g2[i] - was[i]) < 1e-4f;
+			for (int i = 140; i < 200; i++) same = same && std::fabs(g2[i] - was[i]) < 1e-4f;
+			CHECK(sf.size() == 1 && std::fabs(sf[0].height - 2.f) < 0.02f && same, "fall: a Fall point alone changes only the stretch below it");
+		}
+		FallParams q;
+		q.lip_y = 10.f; q.pool_y = 6.f; q.speed = 1.5f; q.foot = 1.f;
+		auto face = [](float s) { return s < 1.f ? 9.7f - 4.5f * s : 5.2f; };
+		auto pr = fall_profile(q, face);
+		bool down = true, clear = true;
+		for (size_t k = 1; k < pr.size(); k++) {
+			down = down && pr[k].y <= pr[k - 1].y && pr[k].s > pr[k - 1].s && pr[k].flow > pr[k - 1].flow;
+			clear = clear && pr[k].y >= face(pr[k].s);
+		}
+		CHECK(down && clear && pr.front().y == 10.f && pr.back().y == 6.f, "fall: the sheet runs from lip to pool, only down, never inside the rock");
+		CHECK(pr.back().s >= 1.2f, "fall: it lands past the rock's foot");
+		q.speed = 0.1f;
+		CHECK(fall_profile(q, face).back().s >= 1.2f, "fall: slow water clears a steep face too");
+		q.lip_y = 10.f; q.pool_y = 0.f; q.foot = 12.f; q.speed = 1.f; // 40 degrees, 10 m: a cascade
+		auto slope = [](float s) { return 9.8f - 9.8f * std::min(1.f, s / 12.f); };
+		pr = fall_profile(q, slope);
+		float off = 0.f;
+		for (const FallPoint &k : pr)
+			if (k.t > 0.3f && k.t < 0.95f) off = std::max(off, k.y - slope(k.s));
+		CHECK(off < 0.3f && std::fabs(pr.back().s - 12.f) < 0.01f, "fall: a long slope is followed, not jumped");
+		q.throw_mult = 0.f;
+		CHECK(!fall_profile(q, slope).empty() && std::isfinite(fall_profile(q, slope).back().y), "fall: no throw clings and stays finite");
+		q.pool_y = 10.f;
+		CHECK(fall_profile(q, slope).empty(), "fall: a drowned fall has no sheet");
+		CHECK(std::fabs(critical_depth(1.f) - 0.467f) < 0.01f, "fall: critical depth of 1 m2/s is 0.47 m");
+
+		// Terrain3D's displacement: 2 x scale x 0.04 / (uv scale) x (height - 0.5 + offset)
+		CHECK(std::fabs(t3d_displacement(1.f, 0.f, 1.f, 0.1f, 1.f) - 0.4f) < 1e-5f, "displacement: white at uv 0.1 rises 0.4 m");
+		CHECK(std::fabs(t3d_displacement(0.5f, 0.f, 1.f, 0.1f, 1.f)) < 1e-6f, "displacement: mid grey does not move");
+		CHECK(std::fabs(t3d_displacement(1.f, 0.f, 100.f, 0.1f, 1.f) - 1.f) < 1e-5f, "displacement: clamped to 1 m like the shader");
 	}
 
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);

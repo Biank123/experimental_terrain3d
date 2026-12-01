@@ -75,6 +75,8 @@ public:
 	// P8: the selected path point's depth offset
 	bool get_selected_depth_offset(float &r_offset) const;
 	void set_selected_depth_offset(float p_offset);
+	bool get_selected_flow_speed(float &r_speed) const;
+	void set_selected_flow_speed(float p_speed);
 	// stepped bed: the selected path point's step mode (ScatterPath::StepMode), -1 without a point
 	int get_selected_step() const;
 	void set_selected_step(int p_mode);

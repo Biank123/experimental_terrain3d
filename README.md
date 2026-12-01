@@ -377,6 +377,17 @@ group, passed as instance uniforms so all rivers share one material: `preset` (C
 Dark forest creek, Muddy, or Custom), `flow_direction`, and multipliers for flow speed, waves, foam, rapids,
 refraction, reflectivity, caustics and shore softness.
 
+### Waterfalls
+
+Waterfalls are automatic. Wherever the river bed drops steeply (cliffs in your terrain, **Fall here** points, `bed_steps`,
+Follow curve) the water gets a sheet of its own, for fixed-level and simulated water alike. `fall_whiteness` and
+`fall_breakup` set the look; streak size and speed are in the material. `get_waterfalls()` lists the falls (position,
+direction, bed drop, width) for your own mist or sound. **Fall here** works without `bed_steps`.
+
+Rivers shape their own channel: on a side slope it sits as low as its downhill edge, cliffs stay cliffs, and the
+smoothing, cut limit, bank angle, narrowing and flat bed are fixed, so those settings are hidden for rivers (roads keep
+them). `water_displacement` makes the water use the ground as Terrain3D's displacement draws it.
+
 ### River simulation
 
 > [!WARNING]
@@ -384,19 +395,20 @@ refraction, reflectivity, caustics and shore softness.
 > saved data may change between versions. Check the result before relying on it, and keep the river's undo history
 > or a backup of the scene until you are happy with it.
 
-Press **Simulate river** (or `sim_simulate_now`) to run a 2D shallow-water simulation of the carved channel in the
-background. It uses the local inertial scheme (as in LISFLOOD-FP) with Manning bed friction (`sim_roughness`, n =
-0.05 by default: a stony stream). Steady water settles at Manning's normal depth for the channel, and the result
-does not depend on `sim_resolution`. A Froude limit keeps the flow critical at a fall's lip, like a real overfall, and the limit counts the whole flow, so water falls instead of spreading sideways along the face,
-so water on steep stretches stays a sheet instead of a film a few millimetres thick. The water mesh is then built from the result: pools in wide or flat stretches, fast shallow water on
-slopes, slower water at the banks, whitewater where the flow nears critical (falls, chutes, lips) rather than wherever
-it is fast, and waves that follow the current.
+Press **Simulate river** (or `sim_simulate_now`) to run a 2D simulation of the carved channel in the background. The
+water mesh is then built from it: pools, fast water on slopes, currents that cross pools and eddy behind rocks,
+hydraulic jumps, and foam that forms where the flow breaks and drifts downstream.
 
+The solver (shallow water with full momentum, second-order finite volume) runs as compute shaders, or on the CPU when
+there is no GPU compute. The bed's roughness follows its slope (Jarrett 1984: steep streams are rough), and once the
+outflow matches the inflow the mean of the next 20 s is kept. Water is never drawn up a bank above the river's level.
+
+- `sim_quality`: Draft, Normal or High (cells across the river).
 - `sim_discharge`: inflow at the spring in m³/s (0 = derived from the channel size).
-- `sim_roughness`: how rough the bed is (Manning's n). Rougher means deeper, slower, calmer water that hides the
-  bed's bumps. Typical values are 0.035 for a lowland river, 0.05 for stones, and 0.07–0.1 for boulders and
-  step-pool streams. If simulated water looks too thin or choppy, raise it.
-- `sim_resolution`, `sim_corridor`, `sim_max_time`: grid cell size, simulated area beside the banks, time limit.
+- `sim_live_preview`, `sim_live_speed`, `sim_start_dry`: watch the water while it simulates, how fast, and whether it
+  floods in from the spring.
+- `sim_obstacle_group`, `sim_obstacle_dilation`: meshes the water flows around.
+- `water_debug_view` shows flow, speed, depth, foam or steepness. `sim_resimulate_on_change` simulates again by itself.
 - Overflow is marked in red in the viewport and reported as a warning.
 - When the path or terrain changes, the result is marked out of date; `sim_resimulate_on_change` re-runs it
   automatically. `sim_clear_now` returns to the fixed-level water.
@@ -407,7 +419,8 @@ below the lower bank): green, yellow under 15 cm, red when it spills. Select a r
 **Fix all spills** for every point at once. Alternatives: more `depth`, lowering the stretch, or less `sim_discharge`.
 Without a simulation, **Lower water level to fit** adjusts `water_level`.
 
-Per point, **Depth ±** deepens (pool) or shallows (riffle) the channel without changing the water level.
+Per point, **Depth ±** deepens (pool) or shallows (riffle) the channel without changing the water level, and **Speed**
+sets how fast fixed-level water runs there.
 
 ### River networks
 
@@ -511,10 +524,10 @@ default); undo restores it. Nodes freed from a script are not cleaned up: call `
   smaller one.
 - **Shape river and point pins are removed.** Rivers it already shaped keep their points, widths and depths.
   Saved Shape river settings and pins are ignored when the scene loads, and disappear the next time it is saved.
-- **River simulation physics changed** (Manning friction with `sim_roughness`, Froude limit, whitewater by Froude
+- **River simulation physics changed** (Manning friction, Froude limit, whitewater by Froude
   number). Existing simulated water stays as it is and is marked out of date. Press **Simulate again** for the new
   result: water is fuller on falls and steep stretches. On gentle stretches it is shallower and faster than the old
-  simulation's ponded water; raise `sim_roughness` for a calmer look.
+  simulation's ponded water.
 - The `*_now` properties are inspector buttons. Scripts that set them (`set("scatter_all_now", true)`) must call the
   method instead: `scatter_all()`, `clear_all()`, `start_simulation()`, `rebuild_surface_mesh()`, and so on.
 

@@ -70,6 +70,14 @@ uniform float rapids_foam : hint_range(0.0, 1.0) = 0.6;
 /** Steepness (0..1, 1 = 45 degrees) where the surface turns into a waterfall: soft white streaks along the flow. */
 uniform float waterfall_steepness : hint_range(0.0, 1.0) = 0.8;
 
+group_uniforms waterfalls;
+/** Metres per tile of a waterfall's streaks, across and along the fall. */
+uniform vec2 fall_scale = vec2(1.3, 5.0);
+/** How fast a waterfall's streaks run (m/s, on average over the fall). */
+uniform float fall_speed = 5.0;
+/** How thick a waterfall looks (m of water the light passes through). */
+uniform float fall_depth = 0.25;
+
 group_uniforms caustics;
 uniform float caustics : hint_range(0.0, 3.0) = 0.7;
 /** Metres per tile of the caustic pattern on the bed. */
@@ -91,12 +99,15 @@ instance uniform float shore_mult = 1.0;
 instance uniform vec3 river_absorption = vec3(-1.0);
 instance uniform vec3 river_scatter = vec3(-1.0); // linear colour
 instance uniform float river_turbidity = -1.0;
+instance uniform float fall_white_mult = 1.0;
+instance uniform float fall_breakup = 0.5;
+instance uniform float debug_view = 0.0;
 
 uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap, repeat_disable;
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest, repeat_disable;
 
 varying vec4 flow_data; // xy flow direction (UV2 space), z speed factor (< 0: simulated speed in m/s, negated), w steepness 0..1
-varying vec4 sim_data; // simulated meshes (P4): x foam 0..1, y depth (m)
+varying vec4 sim_data; // x foam 0..1 (simulated whitewater, a fall's impact), y depth (m, simulated), z 1 = a waterfall's sheet, w 0 lip .. 1 landing
 
 void vertex() {
 	flow_data = CUSTOM0;
@@ -201,6 +212,8 @@ void fragment() {
 	vec3 absorb = river_absorption.x >= 0.0 ? river_absorption : absorption;
 	vec3 scat = river_scatter.x >= 0.0 ? river_scatter : scatter_color;
 	float turb = river_turbidity >= 0.0 ? river_turbidity : turbidity;
+	bool sheet = sim_data.z > 0.5; // a waterfall: thin, with air or rock close behind it
+	if (sheet) path = min(path, fall_depth);
 	vec3 sigma = absorb * (1.0 + turb);
 	vec3 trans = exp(-sigma * path);
 	vec3 inscatter = scat * (1.0 + turb * 0.6) * (1.0 - trans);
@@ -218,18 +231,36 @@ void fragment() {
 	float macro = texture(foam_noise, UV2 / (foam_scale * 9.0) + vec2(0.31, 0.77) + vec2(TIME * 0.004, -TIME * 0.003)).r;
 	float vary = mix(0.55, 1.25, macro);
 	foam = max(foam, smoothstep(0.5, 1.0, fn + rapid * 0.45 * vary) * rapid * 0.85); // patches that break and re-form
-	if (simulated) { // P4: foam where the simulation found whitewater (near-critical flow, falls)
+	if (sim_data.x > 0.0) { // P4: foam where the simulation found whitewater (near-critical flow), and where a fall lands
 		float sf = clamp(sim_data.x * rapids_mult, 0.0, 1.0);
 		foam = max(foam, smoothstep(0.45, 1.0, fn + sf * 0.5 * vary) * sf);
 	}
 	// waterfalls: soft streaks along the river (UV2.y), at most 3x longer than wide, moved like the foam
 	// (path meshes only: their UV2.y runs along the river; a simulated mesh's UV2 is world X / Z)
-	float fall = simulated ? 0.0 : smoothstep(waterfall_steepness, min(1.0, waterfall_steepness + 0.15), steep);
+	float fall = simulated || sheet ? 0.0 : smoothstep(waterfall_steepness, min(1.0, waterfall_steepness + 0.15), steep);
 	if (fall > 0.0) {
 		vec2 suv = vec2(UV2.x / (foam_scale * 0.6), UV2.y / (foam_scale * 1.8));
 		vec2 sflow = vec2(flow.x / (foam_scale * 0.6), flow.y / (foam_scale * 1.8));
 		float streak = flow_noise(suv, sflow, t + 0.3) * 0.6 + flow_noise(suv * 2.1 + 0.3, sflow * 2.1, t + 0.8) * 0.4;
 		foam = max(foam, smoothstep(0.25, 0.85, streak) * 0.75 * fall);
+	}
+	float sheet_alpha = 1.0;
+	if (sheet) {
+		// UV2.y is the travel time down the fall (x its mean speed), so a plain scroll never shears and the streaks stretch
+		// as the water speeds up, like real ones. Two layers at different speeds.
+		float drop = sim_data.w;
+		vec2 suv = vec2(UV2.x / fall_scale.x, (UV2.y - TIME * fall_speed * flow_speed_mult) / fall_scale.y);
+		float s1 = texture(foam_noise, suv).r;
+		float s2 = texture(foam_noise, vec2(suv.x * 2.3 + 0.37, (UV2.y - TIME * fall_speed * 1.35 * flow_speed_mult) / fall_scale.y * 1.7)).r;
+		float s = s1 * 0.6 + s2 * 0.4;
+		float white = smoothstep(0.0, 0.45, drop) * 0.75 + 0.15; // clear over the lip, white further down
+		foam = clamp(smoothstep(0.75 - 0.6 * white, 1.0 - 0.35 * white, s) * (0.5 + 0.5 * white) * fall_white_mult + 0.25 * white * fall_white_mult, 0.0, 1.0);
+		// it tears into strands on its way down, first at its sides
+		float side = clamp(COLOR.a * 6.0, 0.0, 1.0);
+		float tear = fall_breakup * smoothstep(0.15, 1.0, drop);
+		float strand = smoothstep(tear * 0.55 - 0.12, tear * 0.55 + 0.12, s);
+		float ragged = smoothstep(0.0, 0.35, side - (1.0 - s) * 0.5 * (0.3 + 0.7 * drop));
+		sheet_alpha = mix(1.0, strand, step(0.001, tear)) * mix(side, ragged, 0.7);
 	}
 	foam = clamp(foam, 0.0, 1.0) * (1.0 - far * 0.5); // less far away (it would only shimmer)
 
@@ -245,4 +276,20 @@ void fragment() {
 	NORMAL_MAP = n * 0.5 + 0.5;
 	NORMAL_MAP_DEPTH = normal_strength * wave_strength_mult * (1.0 - foam * 0.6) * (1.0 + steep * 0.5);
 	ALPHA = clamp(depth_here / max(0.001, shore_fade * shore_mult), 0.0, 1.0); // soft where it meets the ground
+	if (sheet) ALPHA = sheet_alpha * clamp(depth_here / 0.03, 0.0, 1.0);
+
+	int dbg = int(debug_view + 0.5);
+	if (dbg > 0) { // the river's debug view: what the mesh tells the shader
+		vec3 c = vec3(0.0);
+		if (dbg == 1) c = sheet ? vec3(1.0) : vec3(fdir * 0.5 + 0.5, 0.15);
+		else if (dbg == 2) { float k = clamp(speed / 4.0, 0.0, 1.0); c = mix(vec3(0.0, 0.1, 0.6), mix(vec3(0.1, 0.8, 0.2), vec3(1.0, 0.2, 0.0), clamp(k * 2.0 - 1.0, 0.0, 1.0)), clamp(k * 2.0, 0.0, 1.0)); }
+		else if (dbg == 3) c = mix(vec3(0.7, 0.95, 1.0), vec3(0.0, 0.05, 0.45), clamp((simulated ? sim_data.y : depth_here) / 2.0, 0.0, 1.0));
+		else if (dbg == 4) c = vec3(foam);
+		else c = vec3(steep, 0.2 * (1.0 - steep), 0.0);
+		ALBEDO = vec3(0.0);
+		SPECULAR = 0.0;
+		ROUGHNESS = 1.0;
+		EMISSION = c;
+		ALPHA = 1.0;
+	}
 }

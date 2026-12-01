@@ -691,6 +691,22 @@ void ScatterOutlineEditor::set_selected_depth_offset(float p_offset) {
 	redraw();
 }
 
+bool ScatterOutlineEditor::get_selected_flow_speed(float &r_speed) const {
+	const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	if (!p || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return false;
+	r_speed = p->get_point_flow_speed(selected);
+	return true;
+}
+
+void ScatterOutlineEditor::set_selected_flow_speed(float p_speed) {
+	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	if (!p || !std::isfinite(p_speed) || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return;
+	const Array before = p->get_curve_data();
+	p->set_point_flow_speed(selected, p_speed);
+	commit("Change path point speed", before, p->get_curve_data(), UndoRedo::MERGE_ENDS);
+	redraw();
+}
+
 int ScatterOutlineEditor::get_selected_step() const {
 	const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
 	if (!p || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return -1;

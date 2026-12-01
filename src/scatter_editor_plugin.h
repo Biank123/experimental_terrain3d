@@ -98,6 +98,8 @@ private:
 	SpinBox *point_width = nullptr;
 	Label *point_depth_label = nullptr; // P8: depth offset of the selected path point
 	SpinBox *point_depth = nullptr;
+	HBoxContainer *point_speed_box = nullptr; // the current's speed at the selected point
+	SpinBox *point_speed = nullptr;
 	OptionButton *step_mode = nullptr; // stepped bed: Auto / Fall / No fall at the selected point
 	HBoxContainer *step_value_box[3] = {}; // a Fall point's height, pool depth, pool length
 	Label *step_value_label[3] = {};
@@ -134,6 +136,7 @@ private:
 	void on_branch_pressed();
 	void on_widen_pressed();
 	void on_point_depth_changed(double p_value);
+	void on_point_speed_changed(double p_value);
 	void on_step_value_changed(double p_value, int p_which);
 	void on_step_mode_selected(int p_index);
 	void on_fix_spills_pressed();
