@@ -69,7 +69,7 @@ uniform float foam_scale = 2.5;
 uniform float rapids_foam : hint_range(0.0, 1.0) = 0.6;
 /** Foam cells (a cellular noise, dark at the cells' borders): the lace foam tears into. Without it the foam noise is used. */
 uniform sampler2D foam_lace : filter_linear_mipmap_anisotropic, repeat_enable, hint_default_black;
-/** How much fast water draws foam out into streaks along the current (m). */
+/** How much foam on sloping water is drawn out into streaks along the current (m). On flat water it is bubbles. */
 uniform float foam_streak : hint_range(0.0, 3.0) = 1.0;
 /** How fast water falls down steep faces (its strands are about 4 to 7 m/s at 1). */
 uniform float fall_speed : hint_range(0.0, 3.0) = 1.0;
@@ -155,6 +155,32 @@ vec3 foam_pattern(vec2 p_pos, vec2 p_dir, float p_stretch) {
 	}
 	float grain = texture(foam_noise, p_pos / (foam_scale * 0.17) + bend).r; // bubbles: breaks the edges up
 	return vec3(s, clamp(coarse * 0.5 + fine * 0.35 + grain * 0.3 - 0.05, 0.0, 1.0), rolls * 0.6 + grain * 0.4);
+}
+
+// Foam on water that lies flat: rafts of small bubbles, the same in every direction. (Drawn out along the current, as on a
+// slope, it traces every eddy: an oil painting.) x where the rafts are, y the bubbles' walls.
+vec2 foam_bubbles(vec2 p_pos) {
+	const mat2 R1 = mat2(vec2(0.799, 0.602), vec2(-0.602, 0.799));
+	const mat2 R2 = mat2(vec2(0.391, -0.921), vec2(0.921, 0.391));
+	float a = texture(foam_noise, R1 * p_pos / (foam_scale * 1.7)).r;
+	float b = texture(foam_noise, R2 * p_pos / (foam_scale * 0.55) + 0.3).r;
+	float c = texture(foam_noise, R1 * p_pos / (foam_scale * 0.19) + 0.7).r;
+	float raft = clamp((a * 0.42 + b * 0.38 + c * 0.2 - 0.5) * 2.0 + 0.5, 0.0, 1.0);
+	float walls;
+	// too small to see from far away: a plain grey there, not a shimmer
+	float px = length(fwidth(p_pos));
+	if (textureSize(foam_lace, 0).x < 8) { // an older material
+		walls = smoothstep(0.45, 0.75, texture(foam_noise, p_pos / (foam_scale * 0.11)).r);
+	} else {
+		vec2 q = p_pos + (vec2(b, c) - 0.5) * 0.15;
+		vec3 cell = vec3(texture(foam_lace, R2 * q / (foam_scale * 0.72)).r, texture(foam_lace, R1 * q / (foam_scale * 0.31)).r, texture(foam_lace, R2 * q / (foam_scale * 0.14) + 0.4).r); // bubbles of 10, 4 and 2 cm
+		vec3 wall = 1.0 - smoothstep(vec3(0.02), vec3(0.22, 0.28, 0.34), cell);
+		vec3 seen = 1.0 - smoothstep(vec3(0.02, 0.01, 0.005), vec3(0.06, 0.03, 0.015), vec3(px));
+		wall = mix(vec3(0.4), wall, seen);
+		// the small ones gather where the raft is thick
+		walls = clamp(wall.x * 0.55 + wall.y * 0.6 * smoothstep(0.3, 0.6, raft) + wall.z * 0.6 * smoothstep(0.45, 0.8, raft), 0.0, 1.0);
+	}
+	return vec2(raft, walls);
 }
 
 // Falling water on a steep face, at p_h metres across it and p_y metres up: torn sheets, strands in them and fine threads, at
@@ -306,7 +332,9 @@ void fragment() {
 	float face = smoothstep(0.88, 0.66, surf_n.y); // about 28 to 49 degrees
 	float foam = 0.0;
 	float foam_body = 0.0; // its relief
-	if (total > 0.02 && face < 0.99) {
+	// how much of a slope it is: 0 flat (bubbles) .. 1 from about 20 degrees (foam drawn out down it)
+	float slope = smoothstep(0.985, 0.94, surf_n.y);
+	if (total > 0.02 && face < 0.99 && slope > 0.01) {
 		// each place starts its cycle at another time, so the crossfade doesn't pulse over the whole river at once
 		// (very gradually: a difference between neighbours shears the pattern into marbling), and short cycles, for the same
 		const float CYCLE = 0.8; // s
@@ -328,6 +356,28 @@ void fragment() {
 		foam *= foam * mix(0.65, 0.95, total); // soft into the water, dense in the middle
 		foam = max(foam, smoothstep(limit - 0.28, limit + 0.15, h) * 0.28 * smoothstep(0.1, 0.6, total)); // a veil of bubbles around it
 		foam_body = foam * (0.35 + 0.65 * h);
+	}
+	if (total > 0.02 && face < 0.99 && slope < 0.99) {
+		// drifts slowly and in short cycles: in an eddy neighbouring places drift different ways, and anything more tears
+		// the bubbles into swirls
+		const float CYCLE = 0.6; // s
+		vec2 ff = fdir * min(speed, 0.7) * CYCLE;
+		float ft = TIME / CYCLE + textureLod(foam_noise, UV2 / 160.0, 4.0).r * 2.0;
+		float p0 = fract(ft), p1 = fract(ft + 0.5);
+		float w0 = 1.0 - abs(1.0 - 2.0 * p0);
+		vec2 pa = foam_bubbles(UV2 - ff * p0);
+		vec2 pb = foam_bubbles(UV2 - ff * p1 + vec2(3.7, 6.1));
+		// each phase is cut on its own and then faded, so bubbles form and pop instead of blurring
+		float limit = mix(0.88, 0.04, pow(total, 0.75));
+		vec2 raft = smoothstep(limit - 0.14, limit + 0.5, vec2(pa.x, pb.x)); // soft: foam thins out, it has no outline
+		vec2 wall = vec2(pa.y, pb.y);
+		// thin: the open walls of the bubbles; thick: they close up, still grainy
+		vec2 fa = raft * mix(wall, vec2(0.55) + 0.45 * wall, raft * raft * smoothstep(0.3, 0.95, total));
+		float flat_foam = mix(fa.y, fa.x, w0) * mix(0.75, 0.9, total);
+		flat_foam = max(flat_foam, mix(raft.y, raft.x, w0) * 0.1); // a little haze of the smallest ones
+		float flat_body = flat_foam * (0.45 + 0.55 * mix(wall.y, wall.x, w0));
+		foam = mix(flat_foam, foam, slope);
+		foam_body = mix(flat_body, foam_body, slope);
 	}
 	if (face > 0.01) {
 		float amount = clamp(rapids_mult * rapids_foam / 0.6, 0.0, 1.5);
