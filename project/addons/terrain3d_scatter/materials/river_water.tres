@@ -77,3 +77,4 @@ shader_parameter/fall_speed = 1.0
 shader_parameter/aeration = 0.8
 shader_parameter/caustics = 2.4250001151875
 shader_parameter/caustics_scale = 2.585
+shader_parameter/live_rect = Vector4(0, 0, 0, 0)

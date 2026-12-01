@@ -8,6 +8,7 @@
 #include "../src/core/river_fall.h"
 #include "../src/core/river_swe.h"
 #include "../src/core/river_obstacle.h"
+#include "../src/core/river_live.h"
 #include "../src/core/terrain_displacement_math.h"
 #include <chrono>
 #include <cstdio>
@@ -1888,6 +1889,170 @@ int main() {
 		CHECK(std::fabs(t3d_displacement(1.f, 0.f, 1.f, 0.1f, 1.f) - 0.4f) < 1e-5f, "displacement: white at uv 0.1 rises 0.4 m");
 		CHECK(std::fabs(t3d_displacement(0.5f, 0.f, 1.f, 0.1f, 1.f)) < 1e-6f, "displacement: mid grey does not move");
 		CHECK(std::fabs(t3d_displacement(1.f, 0.f, 100.f, 0.1f, 1.f) - 1.f) < 1e-5f, "displacement: clamped to 1 m like the shader");
+	}
+
+	{ // live interaction
+		auto water = [](float flow, float bank) { // a channel along x, level 10, |z| < bank
+			WaterMap m;
+			auto V = [&](float x, float z) { return WaterMap::Vert{ x, 10.f, z, flow, 0.f, 2.2f }; };
+			m.add_triangle(V(-40, -bank), V(40, -bank), V(40, bank));
+			m.add_triangle(V(-40, -bank), V(40, bank), V(-40, bank));
+			return m;
+		};
+		auto body = [](float x, float y, float z) {
+			LiveShape b;
+			b.type = LiveShape::CAPSULE;
+			b.radius = 0.4f;
+			b.half[1] = 0.85f;
+			b.now.o[0] = x; b.now.o[1] = y; b.now.o[2] = z;
+			b.before = b.now;
+			return b;
+		};
+		auto at = [](const RiverLive &L, const std::vector<float> &f, float x, float z) { return f[((int)std::floor(z / L.DX) - L.oz) * L.N + (int)std::floor(x / L.DX) - L.ox]; };
+		auto range = [&](const RiverLive &L, float x0, float x1, float z0, float z1) {
+			float lo = 0.f, hi = 0.f;
+			for (float x = x0; x < x1; x += L.DX)
+				for (float z = z0; z < z1; z += L.DX) { lo = std::min(lo, at(L, L.h, x, z)); hi = std::max(hi, at(L, L.h, x, z)); }
+			return hi - lo;
+		};
+		const WaterMap still = water(0.f, 11.f), stream = water(1.5f, 11.f);
+		WaterMap::Sample w;
+		CHECK(stream.at(3.2f, -1.7f, w) && std::fabs(w.y - 10.f) < 1e-4f && std::fabs(w.fx - 1.5f) < 1e-4f, "live: level and current looked up");
+		CHECK(!stream.at(0.f, 14.f, w), "live: no water beyond the bank");
+		{
+			RiverLive L;
+			L.follow(0.f, 0.f, still);
+			for (int k = 0; k < 60; k++) L.run({ body(0.f, 10.f, 0.f) }, 1);
+			CHECK(range(L, -3, 3, -3, 3) < 1e-3f, "live: standing in still water makes no waves");
+			RiverLive A;
+			A.follow(0.f, 0.f, still);
+			LiveShape hi = body(0.f, 14.f, 0.f);
+			for (int k = 0; k < 30; k++) { hi.before = hi.now; hi.now.o[0] += 0.05f; A.run({ hi }, 1); }
+			CHECK(A.energy == 0.f, "live: nothing from a body above the water");
+		}
+		{ // jump in
+			RiverLive L;
+			L.follow(0.f, 0.f, still);
+			LiveShape b = body(0.f, 11.5f, 0.f);
+			for (int k = 0; k < 20; k++) { b.before = b.now; b.now.o[1] -= 0.1f; L.run({ b }, 1); }
+			b.before = b.now;
+			for (int k = 0; k < 40; k++) L.run({ b }, 1);
+			const float r = range(L, 1.2f, 2.8f, -0.2f, 0.2f), r2 = range(L, -0.2f, 0.2f, 1.2f, 2.8f);
+			printf("  jump in: ring %.3f m after 0.7 s\n", r);
+			CHECK(r > 0.01f && std::fabs(r - r2) < 0.3f * r, "live: jumping in makes a ring, the same all around");
+			CHECK(range(L, 8.f, 9.f, -0.2f, 0.2f) < 0.002f, "live: it travels at the wave speed");
+			for (int k = 0; k < 900; k++) L.run({ b }, 1);
+			CHECK(L.energy < 0.05f, "live: calm again 15 s later");
+		}
+		{ // wade
+			RiverLive L;
+			LiveShape b = body(-6.f, 10.f, 0.f);
+			for (int k = 0; k < 180; k++) {
+				b.before = b.now;
+				b.now.o[0] += 3.5f / 60.f;
+				L.follow(b.now.o[0], 0.f, still);
+				L.run({ b }, 1);
+			}
+			const float x = b.now.o[0];
+			const float ahead = range(L, x + 2.f, x + 3.f, -1, 1), behind = range(L, x - 4.f, x - 1.f, -3, 3), bow = range(L, x, x + 0.8f, -0.3f, 0.3f);
+			printf("  wading 3.5 m/s: bow %.3f m, wake %.3f m, ahead %.3f m, foam behind %.2f\n", bow, behind, ahead, at(L, L.foam, x - 1.5f, 0.1f));
+			CHECK(bow > 0.02f && behind > 0.03f && ahead < 0.2f * behind, "live: a bow wave and a wake behind, nothing far ahead");
+			CHECK(std::fabs(range(L, x - 4, x - 1, 0.5f, 3) - range(L, x - 4, x - 1, -3, -0.5f)) < 0.35f * behind, "live: the wake is the same on both sides");
+			CHECK(at(L, L.foam, x - 1.f, 0.1f) > 0.1f, "live: foam behind");
+		}
+		{ // stand in a current
+			RiverLive L;
+			L.follow(0.f, 0.f, stream);
+			const LiveShape b = body(0.f, 10.f, 0.f);
+			for (int k = 0; k < 240; k++) L.run({ b }, 1);
+			const float up = at(L, L.h, -0.6f, 0.f), down = at(L, L.h, 0.6f, 0.f);
+			printf("  standing in 1.5 m/s: upstream %+.3f m, downstream %+.3f m\n", up, down);
+			CHECK(up > 0.01f && down < -0.005f, "live: the current piles up before a standing body and dips behind it");
+			float mx = 0.f;
+			for (float q : L.h) mx = std::max(mx, std::fabs(q));
+			CHECK(mx < 0.39f, "live: stays bounded");
+		}
+		{ // ripples are carried without being washed out, and scrolling keeps them in place
+			RiverLive L;
+			L.follow(0.f, 0.f, stream);
+			for (int j = 0; j < L.N; j++)
+				for (int i = 0; i < L.N; i++) {
+					const float x = L.x_of(i), z = L.z_of(j);
+					L.foam[j * L.N + i] = std::exp(-(x * x + z * z) * 4.f);
+				}
+			for (int k = 0; k < 60; k++) L.run({}, 1);
+			CHECK(at(L, L.foam, 1.5f, 0.f) > 3.f * at(L, L.foam, 0.2f, 0.f), "live: foam drifts with the current");
+			const float was = at(L, L.foam, 1.5f, 0.f);
+			L.follow(4.f, 3.f, stream);
+			CHECK(std::fabs(at(L, L.foam, 1.5f, 0.f) - was) < 1e-6f, "live: following the player keeps the water where it is");
+		}
+		{ // left alone, waves die out, whatever the current does at the banks (they used to feed on it and grow for ever)
+			auto field = [](auto f) {
+				WaterMap m;
+				for (int z = -40; z < 40; z++)
+					for (int x = -40; x < 40; x++) {
+						auto V = [&](float X, float Z) {
+							WaterMap::Vert q{ X, 10.f, Z, 0.f, 0.f, 0.f };
+							f(X, Z, q.fx, q.fz, q.c);
+							return q;
+						};
+						const float X = x * 0.5f, Z = z * 0.5f;
+						m.add_triangle(V(X, Z), V(X + 0.5f, Z), V(X + 0.5f, Z + 0.5f));
+						m.add_triangle(V(X, Z), V(X + 0.5f, Z + 0.5f), V(X, Z + 0.5f));
+					}
+				return m;
+			};
+			float worst = 0.f;
+			for (float c : { 2.2f, 3.f })
+				for (float u : { 1.5f, 2.5f })
+					for (int type = 0; type < 4; type++) {
+						RiverLive L;
+						L.follow(0.f, 0.f, field([&](float x, float z, float &fx, float &fz, float &cc) {
+							const float r = std::hypot(x, z) + 0.01f;
+							fx = type == 0 ? u * 0.8f : type == 1 ? -u * z / r : u;
+							fz = type == 0 ? u * 0.6f : type == 1 ? u * x / r : 0.f;
+							const bool rock = std::fmod(x + 40.f, 4.f) < 1.2f && std::fmod(z + 41.f, 4.f) < 1.2f;
+							cc = (type == 0 ? std::fabs(z) < 5.f : type == 1 ? r < 7.f : type == 2 ? std::fabs(z) < 4.f + std::sin(x * 1.3f) : std::fabs(z) < 8.f && !rock) ? c : 0.f;
+						}));
+						LiveShape b = body(0.f, 10.f, 0.f);
+						for (int k = 0; k < 240; k++) {
+							b.before = b.now;
+							b.now.o[0] = 2.f * std::sin(k * 0.05f);
+							L.run({ b }, 1);
+						}
+						for (int k = 0; k < 900; k++) L.run({}, 1);
+						worst = std::max(worst, L.energy);
+					}
+			printf("  energy 15 s later, at worst %.4f\n", worst);
+			CHECK(worst < 0.02f, "live: waves die out beside banks and rocks in any current");
+		}
+		{ // noisy: many bodies for a long time
+			RiverLive L;
+			L.follow(0.f, 0.f, water(2.5f, 5.f));
+			std::vector<LiveShape> bs;
+			for (int q = 0; q < 12; q++) bs.push_back(body(-5.f + q, 10.f, -4.f + 0.7f * q));
+			for (int k = 0; k < 1200; k++) {
+				for (int q = 0; q < 12; q++) {
+					bs[q].before = bs[q].now;
+					bs[q].now.o[0] = -5.f + q + 2.f * std::sin(k * 0.07f + q);
+					bs[q].now.o[1] = 10.f + std::sin(k * 0.11f * (1 + q % 3));
+				}
+				L.run(bs, 1);
+			}
+			bool ok = true;
+			for (float q : L.h) ok = ok && std::isfinite(q);
+			float rough = 0.f, total = 1e-6f;
+			for (int j = 2; j < L.N - 2; j++)
+				for (int i = 2; i < L.N - 2; i++) {
+					const int k = j * L.N + i;
+					rough += std::fabs(L.h[k] - 0.5f * (L.h[k - 1] + L.h[k + 1]));
+					total += std::fabs(L.h[k]);
+				}
+			CHECK(ok && rough < 0.35f * total, "live: no blow-up, no cell-to-cell noise");
+			const auto t0 = std::chrono::steady_clock::now();
+			for (int k = 0; k < 100; k++) L.run({ bs[0] }, 1);
+			printf("  a step with waves everywhere: %.2f ms (roughness %.2f)\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() * 10.0, rough / total);
+		}
 	}
 
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);

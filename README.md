@@ -410,6 +410,13 @@ outflow matches the inflow the mean of the next 20 s is kept. Water is never dra
   automatically. `sim_clear_now` returns to the fixed-level water.
 - Simulating and clearing are undo steps. The simulation never changes the terrain.
 
+**Live interaction:** in the running game, nodes in the group `river_interact` push the water around: waves around a
+player standing in the current, a wake when they move, a ring when they jump in. Select the player, open the **Node** dock,
+**Groups**, add `river_interact`; there is nothing else to set. Collision shapes are used (a visible mesh if there are
+none). `live_group` changes the group, `live_strength` 0 turns it off for a river. Works on simulated and fixed-level
+water, within 12 m of the player (the one nearest the camera). It only changes how the water looks: it doesn't push the
+player, and bodies in the group don't change the simulated flow (`sim_obstacle_group` does, when simulating).
+
 **Bank check:** while a river with a water mesh is selected, each point shows its freeboard (the water's distance
 below the lower bank): green, yellow under 15 cm, red when it spills. Select a red point and use **Widen +x m**, or
 **Fix all spills** for every point at once. Alternatives: more `depth`, lowering the stretch, or less `sim_discharge`.

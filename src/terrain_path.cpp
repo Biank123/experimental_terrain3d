@@ -22,6 +22,7 @@
 #include "core/river_swe.h"
 #include "core/river_obstacle.h"
 #include "river_gpu.h"
+#include "river_live.h"
 #include "terrain_displacement.h"
 #include "scatter_editor_plugin.h"
 #include <godot_cpp/classes/editor_undo_redo_manager.hpp>
@@ -653,7 +654,12 @@ void TerrainPath::_notification(int p_what) {
 		else if (sim_job) update_live_mesh();
 		return;
 	}
+	if (p_what == NOTIFICATION_INTERNAL_PROCESS) {
+		river_live::tick(this, get_process_delta_time());
+		return;
+	}
 	if (p_what == NOTIFICATION_EXIT_TREE) {
+		river_live::remove(this);
 		free_mesh_instance(); // out of the world (it is made again on entering)
 		if (sim_job) { // removed while simulating: stop it (the river that runs it waits and frees the others)
 			std::shared_ptr<SimJob> job = sim_job;
@@ -673,6 +679,7 @@ void TerrainPath::_notification(int p_what) {
 	}
 	if (p_what == NOTIFICATION_ENTER_TREE && is_node_ready()) { // moved in the tree, or the scene came back
 		ensure_mesh_node();
+		river_live::add(this);
 		show_mesh();
 		return;
 	}
@@ -682,6 +689,10 @@ void TerrainPath::_notification(int p_what) {
 	}
 	if (p_what == NOTIFICATION_READY) {
 		ensure_mesh_node();
+		if (!Engine::get_singleton()->is_editor_hint()) {
+			river_live::add(this);
+			set_process_internal(true);
+		}
 		show_mesh();
 		// nothing saved yet (older scene or a new path): build it once the terrain is loaded
 		if (mesh_type != 0 && surface_mesh.is_null() && Engine::get_singleton()->is_editor_hint()) call_deferred("rebuild_surface_mesh");
@@ -717,6 +728,7 @@ void TerrainPath::show_mesh() {
 	rs->instance_geometry_set_cast_shadows_setting(mesh_instance, mesh_cast_shadows ? RenderingServer::SHADOW_CASTING_SETTING_ON : RenderingServer::SHADOW_CASTING_SETTING_OFF);
 	rs->instance_set_visible(mesh_instance, on && is_visible_in_tree());
 	push_water_params();
+	river_live::changed(this);
 }
 
 // P3: colour presets for the water shader: absorption per metre (r, g, b), scattered colour (sRGB), turbidity
@@ -809,6 +821,11 @@ void TerrainPath::set_mesh_material(const Ref<Material> &v) {
 	} else {
 		on_mesh_setting_changed();
 	}
+}
+
+void TerrainPath::set_live_strength(float v) {
+	live_strength = std::max(0.f, v);
+	river_live::changed(this);
 }
 
 void TerrainPath::set_surface_mesh(const Ref<ArrayMesh> &v) {
@@ -2896,6 +2913,9 @@ void TerrainPath::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_point_flow_speed", "index", "speed"), &TerrainPath::set_point_flow_speed);
 	ClassDB::bind_method(D_METHOD("get_live_mesh"), &TerrainPath::get_live_mesh);
 	ClassDB::bind_method(D_METHOD("reverse_path"), &TerrainPath::reverse_path);
+	ADD_GROUP("Live interaction", "live_");
+	SP_BIND(live_group, Variant::STRING_NAME)
+	SP_BIND_RANGE(live_strength, Variant::FLOAT, "0,3,0.01,or_greater")
 	ADD_GROUP("Simulation", "sim_");
 	SP_BIND_RANGE(sim_discharge, Variant::FLOAT, "0,500,0.01,or_greater,suffix:m³/s")
 	ClassDB::bind_method(D_METHOD("set_sim_quality", "value"), &TerrainPath::set_sim_quality);

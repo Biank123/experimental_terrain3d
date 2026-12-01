@@ -110,6 +110,9 @@ private:
 	float water_caustics = 1.f;
 	float water_shore_softness = 1.f;
 	int water_debug_view = 0; // 0 Off, 1 Flow direction, 2 Speed, 3 Depth, 4 Foam, 5 Steepness (editor only, not saved)
+	// live interaction (a running game): what is in this node group pushes the water around (river_live.h)
+	StringName live_group = "river_interact";
+	float live_strength = 1.f; // 0 = off
 	float water_displacement = 1.f; // how much of Terrain3D's displacement the water counts as ground (0 = none, 1 = as drawn)
 	std::unique_ptr<GroundDisplacement> make_displacement() const;
 	void push_water_params();
@@ -323,6 +326,10 @@ public:
 	SP_WATER_PROP(float, water_shore_softness)
 	SP_WATER_PROP(int, water_debug_view)
 #undef SP_WATER_PROP
+	void set_live_group(const StringName &v) { live_group = v; }
+	StringName get_live_group() const { return live_group; }
+	void set_live_strength(float v);
+	float get_live_strength() const { return live_strength; }
 	void set_surface_mesh(const Ref<ArrayMesh> &v);
 	Ref<ArrayMesh> get_surface_mesh() const { return surface_mesh; }
 	// Builds the surface mesh from the terrain as it is now (call after the carve is written). Clears it for mesh_type

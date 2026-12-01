@@ -99,6 +99,10 @@ instance uniform vec3 river_scatter = vec3(-1.0); // linear colour
 instance uniform float river_turbidity = -1.0;
 instance uniform float debug_view = 0.0;
 
+// live interaction (set by the addon while the game runs): r wave height, g foam, ba slope along x and z
+uniform sampler2D live_tex : filter_linear, repeat_disable, hint_default_black;
+uniform vec4 live_rect = vec4(0.0); // corner x, z (m), size (m), 1 when there is something
+
 uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap, repeat_disable;
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest, repeat_disable;
 
@@ -203,12 +207,27 @@ void fragment() {
 	float dist = length(VERTEX);
 	float far = clamp(dist / 250.0, 0.0, 1.0);
 	n = normalize(mix(n, vec3(0.0, 0.0, 1.0), far * 0.75)); // calmer far away: no shimmering
+	// --- live interaction: waves around the player and others
+	vec3 geo_n = NORMAL;
+	vec4 live = vec4(0.0);
+	vec2 live_tilt = vec2(0.0); // along TANGENT, BINORMAL
+	if (live_rect.w > 0.0) {
+		vec2 luv = ((INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xz - live_rect.xy) / live_rect.z;
+		vec2 le = min(luv, 1.0 - luv);
+		float lw = smoothstep(0.0, 0.06, min(le.x, le.y));
+		if (lw > 0.0) {
+			live = texture(live_tex, luv) * lw;
+			vec3 lg = (VIEW_MATRIX * vec4(live.b, 0.0, live.a, 0.0)).xyz * 1.5;
+			live_tilt = vec2(dot(lg, TANGENT), dot(lg, BINORMAL));
+			NORMAL = normalize(NORMAL - lg * (FRONT_FACING ? 1.0 : -1.0));
+		}
+	}
 	vec3 nv = normalize(TANGENT * n.x + BINORMAL * n.y + NORMAL * n.z); // view space, for Fresnel
 
 	// --- depth of the water under this pixel, measured at right angles to the water surface (not straight down): on a
 	// river running down a slope, seen from below, the ground behind a pixel is higher than the pixel itself, so a
 	// height difference reads 0 there. The geometric normal (before the waves), turned to face up (back faces too).
-	vec3 surf_n = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	vec3 surf_n = normalize((INV_VIEW_MATRIX * vec4(geo_n, 0.0)).xyz);
 	if (surf_n.y < 0.0) surf_n = -surf_n;
 	vec3 surf_v = VERTEX;
 	vec3 surf_w = (INV_VIEW_MATRIX * vec4(surf_v, 1.0)).xyz;
@@ -217,7 +236,7 @@ void fragment() {
 	float depth_here = max(0.0, dot(surf_w - bed_w, surf_n));
 
 	// --- refraction: the bed shifted by the waves, less in very shallow water and far away
-	vec2 ruv = SCREEN_UV + n.xy * refraction * refraction_mult * clamp(depth_here * 1.5, 0.0, 1.0) / (1.0 + dist * 0.04);
+	vec2 ruv = SCREEN_UV + (n.xy - live_tilt * 1.2) * refraction * refraction_mult * clamp(depth_here * 1.5, 0.0, 1.0) / (1.0 + dist * 0.04);
 	vec3 rbed_v = scene_view(ruv, INV_PROJECTION_MATRIX);
 	if (rbed_v.z > surf_v.z - 0.01) { // that pixel is in front of the water (a rock above it): don't refract it in
 		ruv = SCREEN_UV;
@@ -244,6 +263,10 @@ void fragment() {
 	vec3 trans = exp(-sigma * path);
 	vec3 inscatter = scat * (1.0 + turb * 0.6) * (1.0 - trans);
 
+	// live waves: light shines through the crests, the troughs are darker
+	inscatter *= clamp(1.0 + live.r * 3.0, 0.6, 1.6);
+	bed *= clamp(1.0 + live.r * 1.5, 0.75, 1.3);
+
 	// --- foam. How much there is (cover) comes from the mesh: simulated foam, carried by the flow, or on fixed-level water
 	// the steep stretches and what trails behind them; plus a little where moving water laps at the banks and rocks. What
 	// it looks like: the pattern moves with the current, stretched along it, and is torn away hole by hole as it thins:
@@ -261,6 +284,7 @@ void fragment() {
 	float patches = clamp((macro - 0.5) * 1.6 + (tongue * 0.25 - 0.5) * 2.6, -1.0, 1.0);
 	cover = clamp(cover * (0.78 + 0.5 * patches * (1.15 - cover * 0.5)), 0.0, 0.95);
 	lap = clamp(lap * (1.0 + patches * 0.8), 0.0, 1.0);
+	cover = max(cover, clamp(live.g, 0.0, 1.0) * 0.8 * min(foam_mult, 1.5));
 	float total = 1.0 - (1.0 - cover) * (1.0 - lap);
 	// steep faces are drawn as falling water instead: mapped from the side (from above there is nothing to make strands
 	// of, whatever falls is squeezed into a point)

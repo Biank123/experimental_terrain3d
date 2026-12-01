@@ -269,6 +269,12 @@
 		<member name="sim_quality" type="int" setter="set_sim_quality" getter="get_sim_quality" default="1">
 			How finely the water is simulated: about 6, 12 or 20 cells across the narrowest river (never coarser than the terrain, never under 0.25 m). [member sim_resolution] overrides it.
 		</member>
+		<member name="live_group" type="StringName" setter="set_live_group" getter="get_live_group" default="&amp;&quot;river_interact&quot;">
+			Name of a node group. While the game runs, nodes in it (the player, animals, thrown things) disturb the water with their collision shapes: waves around them, a wake behind them, rings where they jump in, all carried by the current. Put the player in this group (Node dock, Groups). [Area3D] shapes don't count. Nothing is changed in the editor or saved. Different from [member sim_obstacle_group], which is part of the simulated water. Needs this addon's water shader.
+		</member>
+		<member name="live_strength" type="float" setter="set_live_strength" getter="get_live_strength" default="1.0">
+			How strongly the nodes in [member live_group] disturb the water. 0 turns it off for this river. Rivers share one wave grid: the strongest river's value is used for all of them that have it on.
+		</member>
 		<member name="sim_obstacle_group" type="StringName" setter="set_sim_obstacle_group" getter="get_sim_obstacle_group" default="&amp;&quot;&quot;">
 			Name of a node group. Meshes in it (MeshInstance3D and MultiMeshInstance3D, and those under them) stand in the water and the flow goes around them. Rocks may be open shells without a bottom (photoscans), as long as their rim reaches the ground all around. What water can get under, like bridges, is ignored.
 		</member>
