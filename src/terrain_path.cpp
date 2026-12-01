@@ -1073,6 +1073,22 @@ void TerrainPath::rebuild_surface_mesh() {
 	if (water) st->set_custom_format(0, SurfaceTool::CUSTOM_RGBA_FLOAT); // flow x, flow y (UV2 space), speed, steepness
 	const float uvs = std::max(0.01f, uv_scale);
 	const std::vector<float> speeds = flow_speeds_along(n);
+	// whitewater of fixed-level water: made on steep stretches, carried on with the flow and fading (about 8 m), so it
+	// trails into the pool below a rapid instead of stopping where the slope does
+	std::vector<float> white(n, 0.f);
+	if (water) {
+		st->set_custom_format(1, SurfaceTool::CUSTOM_RGBA_FLOAT); // x foam
+		float f = 0.f;
+		for (int k = 0; k < n; k++) {
+			const int i = flow_sign < 0.f ? n - 1 - k : k;
+			const int b = std::max(0, std::min(n - 1, flow_sign < 0.f ? i + 1 : i - 1));
+			const float ds = std::fabs(along[i] - along[b]);
+			const float s = std::min(1.f, std::max(0.f, (steep[i] - 0.05f) / 0.3f));
+			const float make = s * s * (3.f - 2.f * s) / 5.f; // per metre
+			f = (f + ds * make) / (1.f + ds * (make + 1.f / 8.f));
+			white[i] = f;
+		}
+	}
 	for (int i = 0; i < n; i++) {
 		for (int j = 0; j <= segs; j++) {
 			const float q = (float)j / (float)segs;
@@ -1084,6 +1100,7 @@ void TerrainPath::rebuild_surface_mesh() {
 			st->set_color(Color(1.f, 1.f, 1.f, 1.f - std::fabs(2.f * q - 1.f))); // alpha 1 at the centre, 0 at the edges
 			if (water) {
 				st->set_custom(0, Color(0.f, flow_sign, std::max(0.01f, speeds[i]), steep[i]));
+				st->set_custom(1, Color(white[i], 0.f, 0.f, 0.f));
 			}
 			st->add_vertex(Vector3(x, y, z));
 		}
@@ -1723,7 +1740,7 @@ void TerrainPath::SimJob::snapshot(const sc::SweGrid &G, const std::vector<float
 		snap_d[c] = h[i];
 		snap_u[c] = hu[i] / h[i];
 		snap_v[c] = hv[i] / h[i];
-		snap_f[c] = hf[i] / h[i];
+		snap_f[c] = hf[i] / sc::foam_layer(h[i]);
 	}
 	want.store(false);
 	fresh.store(true);
@@ -2350,6 +2367,28 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 				}
 			foam_c[i] = c > 0 ? s / (float)c : 0.f;
 		}
+	}
+	{ // where falling water lands it churns the pool: whitewater spreads about 5 m over the flat water from the foot of a fall
+		std::vector<float> churn(n, 0.f), next;
+		for (int i : S.cells)
+			if (wet[i] && drop[i] > 0.6f && !S.foam.empty()) churn[i] = std::min(1.f, 1.3f * S.foam[i] * std::min(1.f, (drop[i] - 0.4f) / 0.6f));
+		const int reach = std::max(1, (int)std::lround(5.f / S.cell));
+		for (int k = 0; k < reach; k++) {
+			next = churn;
+			for (int i : S.cells) {
+				if (!wet[i]) continue;
+				const int x = i % nx, z = i / nx;
+				for (int q = 0; q < 8; q++) {
+					static const int DX[] = { -1, 1, 0, 0, -1, 1, -1, 1 }, DZ[] = { 0, 0, -1, 1, -1, -1, 1, 1 };
+					if (!in(x + DX[q], z + DZ[q])) continue;
+					const int j = S.idx(x + DX[q], z + DZ[q]);
+					if (wet[j]) next[i] = std::max(next[i], churn[j] - (q < 4 ? 1.f : 1.414f) / (float)reach);
+				}
+			}
+			churn.swap(next);
+		}
+		for (int i : S.cells)
+			if (wet[i]) foam_c[i] = std::max(foam_c[i], std::min(1.f, churn[i] * 1.15f));
 	}
 	std::vector<int> vi(n, -1);
 	Ref<SurfaceTool> st;

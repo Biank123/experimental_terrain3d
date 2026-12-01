@@ -11,7 +11,8 @@
 //   - the pressure and the bed's push count cos^2 of the bed's angle (the thickness of a sheet on a slope is measured at
 //     right angles to it), so on a steep face water neither accelerates nor spreads as a level pool would;
 //   - Manning friction, implicit;
-//   - foam: made where the flow breaks (it slows abruptly, or runs far above critical), carried along, fading.
+//   - foam: made where the flow breaks (it slows abruptly, or runs far above critical) and where a rough, steep bed tears
+//     it up (rapids), carried along, fading.
 // It works on a RiverSim's grid, cells, springs, outlets and spill, and leaves the result in it.
 #pragma once
 
@@ -19,12 +20,15 @@
 
 namespace sc {
 
+// Foam floats: what is carried is foam x the depth of the layer it is in, so it isn't diluted in a deep plunge pool.
+inline float foam_layer(float p_h) { return std::min(p_h, 0.4f); }
+
 struct SweParams {
 	float cfl = 0.25f;
 	float dt_max = 0.1f;
 	float dry = 1e-3f; // m: thinner water doesn't move by itself
 	float max_speed = 20.f;
-	float foam_decay = 0.3f; // per second
+	float foam_decay = 0.22f; // per second
 };
 
 // The active cells in a row, then the inactive ones beside them (dry ground that swallows what flows there).
@@ -127,7 +131,7 @@ inline void swe_store(RiverSim &S, const SweGrid &G, const std::vector<float> &p
 		S.d[c] = h;
 		S.u[c] = h > 1e-3f ? p_hu[i] / h : 0.f;
 		S.v[c] = h > 1e-3f ? p_hv[i] / h : 0.f;
-		S.foam[c] = h > 1e-3f ? std::min(1.f, std::max(0.f, p_hf[i] / h)) : 0.f;
+		S.foam[c] = h > 1e-3f ? std::min(1.f, std::max(0.f, p_hf[i] / foam_layer(h))) : 0.f;
 		S.max_depth = std::max(S.max_depth, h);
 		S.max_speed = std::max(S.max_speed, std::sqrt(S.u[c] * S.u[c] + S.v[c] * S.v[c]));
 	}
@@ -318,10 +322,12 @@ private:
 					V *= cap / m;
 				}
 				const float froude = sp / std::sqrt(g * H);
-				const float make = 1.2f * std::max(0.f, -div - 0.25f) + 0.5f * std::min(1.f, std::max(0.f, (froude - 1.2f) / 1.5f));
-				float foam = std::min(1.f, F / H);
+				const float rough = g * G.n2[i] * sp * sp * sp / std::pow(H, 4.f / 3.f); // W/kg the bed takes out of the flow: rapids whiten
+				const float tear = std::min(1.f, std::max(0.f, (rough - 0.8f) / 5.f));
+				const float make = 0.35f * tear * tear * (3.f - 2.f * tear) + 1.2f * std::max(0.f, -div - 0.25f) + 0.5f * std::min(1.f, std::max(0.f, (froude - 1.2f) / 1.5f));
+				float foam = std::min(1.f, F / foam_layer(H));
 				foam = (foam + dt * make * (1.f - foam)) / (1.f + dt * p.foam_decay);
-				F = foam * H;
+				F = foam * foam_layer(H);
 			} else U = V = F = 0.f;
 			if (p_mix < 1.f) {
 				H = (1.f - p_mix) * h0[i] + p_mix * H;

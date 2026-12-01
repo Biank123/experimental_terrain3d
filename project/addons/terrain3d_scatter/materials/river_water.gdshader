@@ -8,7 +8,7 @@
 //     grazing angles, the water is see-through when you look down into it;
 //   - two layers of wave normals flow with the current, faster in the middle than at the banks, without the stretching
 //     of a plain scroll;
-//   - foam where the water is shallow, whitewater on rapids, streaks on waterfalls, soft edges at the ground;
+//   - foam carried by the current: solid where the water breaks, lace and threads as it thins, milky water under it;
 //   - caustics flickering on the bed in shallow water.
 //
 // Two levels of settings:
@@ -67,8 +67,14 @@ uniform float foam_amount : hint_range(0.0, 1.0) = 0.55;
 uniform float foam_scale = 2.5;
 /** Whitewater on rapids (steep or fast water). */
 uniform float rapids_foam : hint_range(0.0, 1.0) = 0.6;
-/** Steepness (0..1, 1 = 45 degrees) where the surface turns into a waterfall: soft white streaks along the flow. */
-uniform float waterfall_steepness : hint_range(0.0, 1.0) = 0.8;
+/** Foam cells (a cellular noise, dark at the cells' borders): the lace foam tears into. Without it the foam noise is used. */
+uniform sampler2D foam_lace : filter_linear_mipmap_anisotropic, repeat_enable, hint_default_black;
+/** How much fast water draws foam out into streaks along the current (m). */
+uniform float foam_streak : hint_range(0.0, 3.0) = 1.0;
+/** How fast water falls down steep faces (its strands are about 4 to 7 m/s at 1). */
+uniform float fall_speed : hint_range(0.0, 3.0) = 1.0;
+/** How milky the water gets under whitewater. */
+uniform float aeration : hint_range(0.0, 1.0) = 0.8;
 
 group_uniforms caustics;
 uniform float caustics : hint_range(0.0, 3.0) = 0.7;
@@ -97,7 +103,7 @@ uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap, repeat
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest, repeat_disable;
 
 varying vec4 flow_data; // xy flow direction (UV2 space), z speed factor (< 0: simulated speed in m/s, negated), w steepness 0..1
-varying vec4 sim_data; // simulated meshes: x foam 0..1, y depth (m)
+varying vec4 sim_data; // x foam 0..1, y depth (m, simulated meshes)
 
 void vertex() {
 	flow_data = CUSTOM0;
@@ -111,17 +117,49 @@ vec3 scene_view(vec2 p_uv, mat4 p_inv_proj) {
 	return v.xyz / v.w;
 }
 
-// The foam noise moved along p_flow the same way (two phases, crossfaded). A plain scroll (uv - flow * TIME) shears
-// into thin sharp lines wherever the speed changes across the river, worse every second. The contrast is restored
-// after the crossfade, so the foam doesn't pulse.
-float flow_noise(vec2 p_uv, vec2 p_flow, float p_t) {
-	float p0 = fract(p_t);
-	float p1 = fract(p_t + 0.5);
-	float w0 = 1.0 - abs(1.0 - 2.0 * p0);
-	float a = texture(foam_noise, p_uv - p_flow * p0).r;
-	float b = texture(foam_noise, p_uv - p_flow * p1 + vec2(0.37, 0.61)).r;
-	float v = mix(b, a, w0) - 0.5;
-	return clamp(v / max(0.5, sqrt(w0 * w0 + (1.0 - w0) * (1.0 - w0))) + 0.5, 0.0, 1.0);
+// Foam at p_pos (metres): x streaks (noise averaged along the current, so it draws out along it without turning the
+// pattern), y lace (cell walls at two sizes, bent by the streaks so they don't look tiled).
+vec3 foam_pattern(vec2 p_pos, vec2 p_dir, float p_stretch) {
+	// turned against the grid and bent a little over a few metres, so the noise's tiles don't line up into rows of dots
+	const mat2 R1 = mat2(vec2(0.799, 0.602), vec2(-0.602, 0.799));
+	const mat2 R2 = mat2(vec2(0.391, -0.921), vec2(0.921, 0.391));
+	const mat2 R3 = mat2(vec2(-0.669, 0.743), vec2(-0.743, -0.669));
+	p_pos += (vec2(textureLod(foam_noise, p_pos / 37.0, 2.0).r, textureLod(foam_noise, p_pos.yx / 43.0 + 0.3, 2.0).r) - 0.5) * 3.0;
+	float s1 = 0.0;
+	float s2 = 0.0;
+	float s3 = 0.0;
+	for (int k = 0; k < 6; k++) {
+		vec2 q = p_pos + p_dir * (float(k) - 2.5) * p_stretch * 0.42;
+		s1 += texture(foam_noise, R1 * q / (foam_scale * 4.1)).r;
+		s2 += texture(foam_noise, R2 * q / (foam_scale * 1.9)).r;
+		s3 += texture(foam_noise, R3 * (p_pos + p_dir * (float(k) - 2.5) * p_stretch * 0.12) / (foam_scale * 0.47)).r;
+	}
+	float s = clamp((s1 * 0.4 + s2 * 0.35 + s3 * 0.25) / 6.0 * 3.2 - 1.1, 0.0, 1.0);
+	float rolls = clamp((s2 * 0.45 + s3 * 0.55) / 6.0 * 3.0 - 1.0, 0.0, 1.0);
+	vec2 bend = (vec2(s, texture(foam_noise, p_pos.yx / (foam_scale * 0.9)).r) - 0.5) * 0.3;
+	float fine;
+	float coarse;
+	if (textureSize(foam_lace, 0).x < 8) { // an older material
+		coarse = texture(foam_noise, p_pos / foam_scale + bend).r;
+		fine = texture(foam_noise, p_pos / (foam_scale * 0.37) + bend).r;
+	} else {
+		coarse = 1.0 - texture(foam_lace, p_pos / foam_scale + bend).r;
+		fine = 1.0 - texture(foam_lace, p_pos / (foam_scale * 0.37) + bend * 1.7).r;
+	}
+	float grain = texture(foam_noise, p_pos / (foam_scale * 0.17) + bend).r; // bubbles: breaks the edges up
+	return vec3(s, clamp(coarse * 0.5 + fine * 0.35 + grain * 0.3 - 0.05, 0.0, 1.0), rolls * 0.6 + grain * 0.4);
+}
+
+// Falling water on a steep face, at p_h metres across it and p_y metres up: torn sheets, strands in them and fine threads, at
+// different speeds, all running straight down.
+float fall_strands(float p_h, float p_y, float p_t) {
+	float bend = (texture(foam_noise, vec2(p_h / 11.0, (p_y + p_t * 2.5) / 34.0)).r - 0.5) * 0.5;
+	float h = p_h + bend;
+	float sheets = texture(foam_noise, vec2(h / 4.0, (p_y + p_t * 4.2) / 31.0)).r;
+	float strands = texture(foam_noise, vec2(h / 1.1 + 0.37, (p_y + p_t * 5.6) / 21.0)).r;
+	float threads = texture(foam_noise, vec2(h / 0.42 + 0.11, (p_y + p_t * 7.0) / 9.0)).r;
+	float spray = texture(foam_noise, vec2(h / 0.9, (p_y + p_t * 6.3) / 2.1)).r;
+	return clamp((sheets * 0.28 + strands * 0.32 + threads * 0.26 + spray * 0.14 - 0.5) * 2.7 + 0.5, 0.0, 1.0);
 }
 
 // A normal map moved along p_flow (uv units per cycle) in two phases half a cycle apart, crossfaded, so the speed
@@ -206,46 +244,85 @@ void fragment() {
 	vec3 trans = exp(-sigma * path);
 	vec3 inscatter = scat * (1.0 + turb * 0.6) * (1.0 - trans);
 
-	// --- foam: shallow spots and the banks, drifting with the current
+	// --- foam. How much there is (cover) comes from the mesh: simulated foam, carried by the flow, or on fixed-level water
+	// the steep stretches and what trails behind them; plus a little where moving water laps at the banks and rocks. What
+	// it looks like: the pattern moves with the current, stretched along it, and is torn away hole by hole as it thins:
+	// solid white where much, lace, then threads.
 	float shallow = 1.0 - smoothstep(0.0, foam_depth, depth_here);
-	vec2 fuv = UV2 / foam_scale;
-	vec2 fflow = flow / foam_scale; // per cycle, in foam tiles
-	float fn = flow_noise(fuv, fflow, t + 0.1) * 0.65 + flow_noise(fuv * 2.3 + 0.5, fflow * 2.3, t + 0.6) * 0.35;
-	float famount = clamp(foam_amount * foam_mult, 0.0, 1.0);
-	float foam = smoothstep(1.0 - famount, 1.0, fn * (0.35 + shallow)) * shallow;
-	// whitewater on rapids: steep or fast water breaks up
-	float rapid = clamp(steep * 2.0 + max(0.0, speed - 2.0) * 0.15, 0.0, 1.0) * clamp(rapids_foam * rapids_mult, 0.0, 2.0);
-	// a slow, much larger pattern varies how much breaks where, so long rapids don't repeat the same tile of foam
-	float macro = texture(foam_noise, UV2 / (foam_scale * 9.0) + vec2(0.31, 0.77) + vec2(TIME * 0.004, -TIME * 0.003)).r;
-	float vary = mix(0.55, 1.25, macro);
-	foam = max(foam, smoothstep(0.5, 1.0, fn + rapid * 0.45 * vary) * rapid * 0.85); // patches that break and re-form
-	if (sim_data.x > 0.0) { // P4: foam where the simulation found whitewater (near-critical flow)
-		float sf = clamp(sim_data.x * rapids_mult, 0.0, 1.0);
-		foam = max(foam, smoothstep(0.45, 1.0, fn + sf * 0.5 * vary) * sf);
+	float made = max(sim_data.x, smoothstep(0.05, 0.3, steep) * 0.65); // a sloping surface is a rapid, however slow the simulation
+	made = 1.0 - pow(1.0 - clamp(made, 0.0, 1.0), 2.0);
+	float cover = clamp(made * rapids_mult * rapids_foam / 0.6, 0.0, 1.0);
+	float lap = shallow * clamp(foam_amount * foam_mult, 0.0, 1.0) * mix(0.25, 0.8, smoothstep(0.15, 2.0, speed));
+	// large patches (they drift slowly) so a long rapid isn't one even carpet
+	// and tongues of clear water between them, drawn out along the current
+	float macro = texture(foam_noise, UV2 / (foam_scale * 9.0) + vec2(0.31, 0.77) - fdir * TIME * 0.02).r;
+	float tongue = 0.0;
+	for (int k = 0; k < 4; k++) tongue += texture(foam_noise, (UV2 - fdir * (TIME * 0.35 + float(k) * 1.6)) / (foam_scale * 3.1)).r;
+	float patches = clamp((macro - 0.5) * 1.6 + (tongue * 0.25 - 0.5) * 2.6, -1.0, 1.0);
+	cover = clamp(cover * (0.78 + 0.5 * patches * (1.15 - cover * 0.5)), 0.0, 0.95);
+	lap = clamp(lap * (1.0 + patches * 0.8), 0.0, 1.0);
+	float total = 1.0 - (1.0 - cover) * (1.0 - lap);
+	// steep faces are drawn as falling water instead: mapped from the side (from above there is nothing to make strands
+	// of, whatever falls is squeezed into a point)
+	float face = smoothstep(0.88, 0.66, surf_n.y); // about 28 to 49 degrees
+	float foam = 0.0;
+	float foam_body = 0.0; // its relief
+	if (total > 0.02 && face < 0.99) {
+		// each place starts its cycle at another time, so the crossfade doesn't pulse over the whole river at once
+		// (very gradually: a difference between neighbours shears the pattern into marbling), and short cycles, for the same
+		const float CYCLE = 0.8; // s
+		vec2 ff = fdir * min(speed, max_flow_speed) * CYCLE;
+		float ft = TIME / CYCLE + textureLod(foam_noise, UV2 / 160.0, 4.0).r * 2.0;
+		float p0 = fract(ft), p1 = fract(ft + 0.5);
+		float w0 = 1.0 - abs(1.0 - 2.0 * p0);
+		float stretch = foam_streak * clamp(0.5 + speed * 0.5, 0.5, 2.4);
+		vec3 pa = foam_pattern(UV2 - ff * p0, fdir, stretch);
+		vec3 pb = foam_pattern(UV2 - ff * p1 + vec2(3.7, 6.1), fdir, stretch);
+		vec3 pat = mix(pb, pa, w0);
+		// crossfading flattens the pattern half way: restore it
+		pat = clamp((pat - 0.5) / max(0.5, sqrt(w0 * w0 + (1.0 - w0) * (1.0 - w0))) + 0.5, 0.0, 1.0);
+		// much foam is clumps and rolls, thin foam is lace
+		float h = mix(pat.x * 0.45 + pat.y * 0.55, pat.x * 0.62 + pat.z * 0.38, smoothstep(0.12, 0.45, total));
+		float edge = mix(0.2, 0.3, total);
+		float limit = mix(0.84, 0.28, total);
+		foam = smoothstep(limit, limit + edge, h);
+		foam *= foam * mix(0.65, 0.95, total); // soft into the water, dense in the middle
+		foam = max(foam, smoothstep(limit - 0.28, limit + 0.15, h) * 0.28 * smoothstep(0.1, 0.6, total)); // a veil of bubbles around it
+		foam_body = foam * (0.35 + 0.65 * h);
 	}
-	// waterfalls: soft streaks along the river (UV2.y), at most 3x longer than wide, moved like the foam
-	// (path meshes only: their UV2.y runs along the river; a simulated mesh's UV2 is world X / Z)
-	float fall = simulated ? 0.0 : smoothstep(waterfall_steepness, min(1.0, waterfall_steepness + 0.15), steep);
-	if (fall > 0.0) {
-		vec2 suv = vec2(UV2.x / (foam_scale * 0.6), UV2.y / (foam_scale * 1.8));
-		vec2 sflow = vec2(flow.x / (foam_scale * 0.6), flow.y / (foam_scale * 1.8));
-		float streak = flow_noise(suv, sflow, t + 0.3) * 0.6 + flow_noise(suv * 2.1 + 0.3, sflow * 2.1, t + 0.8) * 0.4;
-		foam = max(foam, smoothstep(0.25, 0.85, streak) * 0.75 * fall);
+	if (face > 0.01) {
+		float amount = clamp(rapids_mult * rapids_foam / 0.6, 0.0, 1.5);
+		vec2 side = pow(abs(surf_n.xz), vec2(3.0)) + 1e-5; // seen along x or along z, blended between
+		side /= side.x + side.y;
+		float ft = TIME * fall_speed * clamp(flow_speed_mult, 0.2, 1.6);
+		float f = fall_strands(surf_w.z, surf_w.y, ft) * side.x + fall_strands(surf_w.x + 13.7, surf_w.y, ft) * side.y;
+		float white = smoothstep(0.62 - 0.5 * min(1.0, amount), 1.0 - 0.28 * min(1.0, amount), f + 0.12 * cover);
+		float ff = clamp(amount, 0.0, 1.0) * (0.42 + 0.58 * white); // torn white over milky water
+		foam = mix(foam, ff, face);
+		foam_body = mix(foam_body, ff * (0.25 + 0.75 * f), face);
+		cover = max(cover, face * min(1.0, amount));
 	}
-	foam = clamp(foam, 0.0, 1.0) * (1.0 - far * 0.5); // less far away (it would only shimmer)
+	foam = clamp(foam, 0.0, 1.0) * (1.0 - far * 0.4 * (1.0 - face));
+	n = normalize(mix(n, vec3(0.0, 0.0, 1.0), face * 0.8)); // the waves are mapped from above too
+	// water full of air under and around the foam: milky, the bed doesn't show through
+	float air = smoothstep(0.1, 0.9, cover) * aeration;
+	inscatter = mix(inscatter, mix(scat * 2.5 + vec3(0.05), foam_color, 0.22), air * 0.45);
+	trans *= 1.0 - air * 0.6;
 
 	// --- Fresnel (F0 of water = 0.02): what isn't reflected is the light coming out of the water
 	float ndv = clamp(dot(nv, VIEW), 0.0, 1.0);
 	float fres = clamp((0.02 + 0.98 * pow(1.0 - ndv, 5.0)) * reflectivity_mult, 0.0, 1.0);
 
 	EMISSION = bed * trans * (1.0 - fres) * (1.0 - foam); // already lit: the scene behind, seen through the water
-	ALBEDO = mix(inscatter, foam_color, foam); // lit by the sun and sky like any surface
+	ALBEDO = mix(inscatter, foam_color * mix(0.7, 1.0, foam_body), foam); // lit by the sun and sky like any surface
 	METALLIC = 0.0;
 	SPECULAR = clamp(0.25 * reflectivity_mult, 0.0, 1.0); // F0 0.02 at 1
-	ROUGHNESS = mix(roughness + far * 0.04 + steep * 0.08, 0.75, foam);
+	ROUGHNESS = mix(roughness + far * 0.04 + steep * 0.08 + air * 0.15, 0.9, foam);
 	NORMAL_MAP = n * 0.5 + 0.5;
 	NORMAL_MAP_DEPTH = normal_strength * wave_strength_mult * (1.0 - foam * 0.6) * (1.0 + steep * 0.5);
 	ALPHA = clamp(depth_here / max(0.001, shore_fade * shore_mult), 0.0, 1.0); // soft where it meets the ground
+	// whitewater isn't see-through, however thin the water and soft the shore are
+	ALPHA = max(ALPHA, max(foam, air * 0.85) * clamp(depth_here / 0.05, 0.0, 1.0));
 
 	int dbg = int(debug_view + 0.5);
 	if (dbg > 0) { // the river's debug view: what the mesh tells the shader

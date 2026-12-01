@@ -371,7 +371,7 @@ run and saved with the scene.
 - `mesh_spacing`, `mesh_cross_segments`, `uv_scale`: resolution and UVs (UV.x across, UV.y along; UV2 in metres;
   vertex alpha fades to the edges). `rebuild_mesh_now` rebuilds manually.
 
-The river shader provides depth-based absorption, refraction, Fresnel reflection, flowing waves, foam, caustics,
+The river shader provides depth-based absorption, refraction, Fresnel reflection, flowing waves, foam, caustics, foam that streaks and tears with the current,
 rapids on steep stretches and waterfalls on very steep ones. Each river can look different through its **Water**
 group, passed as instance uniforms so all rivers share one material: `preset` (Clear stream, Turquoise, Green river,
 Dark forest creek, Muddy, or Custom), `flow_direction`, and multipliers for flow speed, waves, foam, rapids,

@@ -2,6 +2,17 @@
 
 [ext_resource type="Shader" uid="uid://dh3r1nm24vmkg" path="res://addons/terrain3d_scatter/materials/river_water.gdshader" id="1_shader"]
 
+[sub_resource type="FastNoiseLite" id="FastNoiseLite_lace"]
+noise_type = 2
+seed = 12
+frequency = 0.035
+fractal_octaves = 2
+cellular_return_type = 4
+
+[sub_resource type="NoiseTexture2D" id="NoiseTexture2D_lace"]
+noise = SubResource("FastNoiseLite_lace")
+seamless = true
+
 [sub_resource type="FastNoiseLite" id="FastNoiseLite_foam"]
 seed = 41
 frequency = 0.025
@@ -60,6 +71,9 @@ shader_parameter/foam_depth = 0.3
 shader_parameter/foam_amount = 0.6430000305425
 shader_parameter/foam_scale = 2.5
 shader_parameter/rapids_foam = 0.6
-shader_parameter/waterfall_steepness = 0.75
+shader_parameter/foam_lace = SubResource("NoiseTexture2D_lace")
+shader_parameter/foam_streak = 1.0
+shader_parameter/fall_speed = 1.0
+shader_parameter/aeration = 0.8
 shader_parameter/caustics = 2.4250001151875
 shader_parameter/caustics_scale = 2.585

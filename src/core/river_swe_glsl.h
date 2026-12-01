@@ -130,9 +130,11 @@ void main() {
 		float cap = pc.max_speed * n.x, m = length(n.yz);
 		if (m > cap) n.yz *= cap / m;
 		float froude = sp / sqrt(pc.g * n.x);
-		float make = 1.2 * max(0.0, -div - 0.25) + 0.5 * clamp((froude - 1.2) / 1.5, 0.0, 1.0);
-		float foam = min(1.0, n.w / n.x);
-		n.w = (foam + dt * make * (1.0 - foam)) / (1.0 + dt * pc.foam_decay) * n.x;
+		float rough = pc.g * B.w * sp * sp * sp / pow(n.x, 4.0 / 3.0);
+		float tear = smoothstep(0.8, 5.8, rough);
+		float make = 0.35 * tear + 1.2 * max(0.0, -div - 0.25) + 0.5 * clamp((froude - 1.2) / 1.5, 0.0, 1.0);
+		float foam = min(1.0, n.w / min(n.x, 0.4));
+		n.w = (foam + dt * make * (1.0 - foam)) / (1.0 + dt * pc.foam_decay) * min(n.x, 0.4);
 	} else n.yzw = vec3(0.0);
 	lost_at[i].x += 0.5 * lost * dt * pc.dx;
 	if (pc.stage == 0) {
