@@ -8,6 +8,7 @@
 #include <godot_cpp/classes/editor_undo_redo_manager.hpp>
 #include <godot_cpp/classes/font.hpp>
 #include <godot_cpp/classes/geometry2d.hpp>
+#include <godot_cpp/classes/input.hpp>
 #include <godot_cpp/classes/input_event_key.hpp>
 #include <godot_cpp/classes/input_event_mouse_button.hpp>
 #include <godot_cpp/classes/input_event_mouse_motion.hpp>
@@ -65,21 +66,26 @@ void ScatterOutlineEditor::set_volume(TerrainArea *p_volume) {
 	const uint64_t id = p_volume ? p_volume->get_instance_id() : 0;
 	if (id == volume_id) return;
 	if (dragging) end_drag(true);
+	cancel_extrude();
 	volume_id = id;
 	hover_kind = HIT_NONE;
 	hover_index = -1;
 	selected = -1;
+	if (id != 0 && id == select_point_of) selected = select_point; // a branch that was just pulled out
+	select_point_of = 0;
 	redraw();
 }
 
 TerrainArea *ScatterOutlineEditor::get_volume() const {
 	if (volume_id == 0) return nullptr;
-	return Object::cast_to<TerrainArea>(UtilityFunctions::instance_from_id((int64_t)volume_id));
+	TerrainArea *v = Object::cast_to<TerrainArea>(UtilityFunctions::instance_from_id((int64_t)volume_id));
+	return v && v->is_inside_tree() ? v : nullptr; // undoing a new branch takes the edited node out of the tree
 }
 
 void ScatterOutlineEditor::set_enabled(bool p_enabled) {
 	if (enabled == p_enabled) return;
 	if (dragging) end_drag(true);
+	cancel_extrude();
 	enabled = p_enabled;
 	hover_kind = HIT_NONE;
 	redraw();
@@ -413,6 +419,8 @@ void ScatterOutlineEditor::begin_drag(HitKind p_kind, int p_index, const Vector3
 	if (c.is_null()) return;
 	dragging = true;
 	drag_axis = -1;
+	drag_name = String();
+	drag_selected = selected;
 	drag_kind = p_kind;
 	drag_index = p_index;
 	drag_before = v->get_curve_data();
@@ -544,6 +552,7 @@ void ScatterOutlineEditor::end_drag(bool p_commit) {
 	const bool height = drag_kind == HIT_HEIGHT && pth && drag_old_height_mode >= 0;
 	if (!p_commit || (height && v->get_curve_data() == drag_before)) {
 		v->set_curve_data(drag_before);
+		if (!p_commit) selected = drag_selected;
 		if (height && drag_old_height_mode != 1) pth->set_height_mode(drag_old_height_mode); // a click without a move changes nothing
 		redraw();
 		return;
@@ -554,7 +563,7 @@ void ScatterOutlineEditor::end_drag(bool p_commit) {
 		return;
 	}
 	static const char *names[] = { "", "Move scatter volume point", "Move scatter volume", "Resize scatter volume", "Bend scatter volume curve", "Bend scatter volume curve", "Change path point height", "Change path width" };
-	commit(names[drag_kind], drag_before, v->get_curve_data());
+	commit(drag_name.is_empty() ? String(names[drag_kind]) : drag_name, drag_before, v->get_curve_data());
 	redraw();
 }
 
@@ -890,6 +899,61 @@ void ScatterOutlineEditor::selected_to_ground() {
 	set_selected_height(g);
 }
 
+Array ScatterOutlineEditor::with_point(const Array &p_before, int p_at, const Vector3 &p_local, const Vector3 &p_in, const Vector3 &p_out) const {
+	PackedVector3Array pos = p_before[0], in = p_before[1], out = p_before[2];
+	const int n = pos.size();
+	pos.insert(p_at, p_local);
+	in.insert(p_at, p_in);
+	out.insert(p_at, p_out);
+	Array after;
+	after.push_back(pos);
+	after.push_back(in);
+	after.push_back(out);
+	if (p_before.size() > 3) { // D3: a new path point gets the width offset of its neighbours (their average)
+		PackedFloat32Array w = p_before[3];
+		w.resize(n);
+		float o = 0.f;
+		if (n > 0) {
+			const int a = std::max(0, std::min(n - 1, p_at - 1)), b = std::max(0, std::min(n - 1, p_at));
+			o = 0.5f * (w[a] + w[b]);
+		}
+		w.insert(p_at, o);
+		after.push_back(w);
+	}
+	if (p_before.size() > 4) { // P2: a new path point is smooth (Auto) and its tangents come from its neighbours
+		PackedInt32Array m = p_before[4];
+		m.resize(n);
+		m.insert(p_at, TerrainPath::HANDLE_AUTO);
+		after.push_back(m);
+	}
+	if (p_before.size() > 5) { // P8: the neighbours' average depth offset
+		PackedFloat32Array dep = p_before[5];
+		dep.resize(n);
+		float o = 0.f;
+		if (n > 0) {
+			const int a = std::max(0, std::min(n - 1, p_at - 1)), b = std::max(0, std::min(n - 1, p_at));
+			o = 0.5f * (dep[a] + dep[b]);
+		}
+		dep.insert(p_at, o);
+		after.push_back(dep);
+	}
+	if (p_before.size() > 6) { // stepped bed: a new point is Auto
+		PackedInt32Array stp = p_before[6];
+		stp.resize(n);
+		stp.insert(p_at, 0);
+		after.push_back(stp);
+	}
+	for (int e = 7; e < p_before.size(); e++) { // a Fall's height and pool: automatic
+		PackedFloat32Array a = p_before[e];
+		const int old = a.size();
+		a.resize(n);
+		for (int i = old; i < n; i++) a.set(i, -1.f);
+		a.insert(p_at, -1.f);
+		after.push_back(a);
+	}
+	return after;
+}
+
 void ScatterOutlineEditor::insert_point(const Vector3 &p_hit) {
 	TerrainArea *v = get_volume();
 	if (!v) return;
@@ -957,56 +1021,7 @@ void ScatterOutlineEditor::insert_point(const Vector3 &p_hit) {
 			tin = -tout;
 		}
 	}
-	PackedVector3Array pos = pos0, in = in0, out = out0;
-	pos.insert(insert_at, local);
-	in.insert(insert_at, tin);
-	out.insert(insert_at, tout);
-	Array after;
-	after.push_back(pos);
-	after.push_back(in);
-	after.push_back(out);
-	if (before.size() > 3) { // D3: a new path point gets the width offset of its neighbours (their average)
-		PackedFloat32Array w = before[3];
-		w.resize(n);
-		float o = 0.f;
-		if (n > 0) {
-			const int a = std::max(0, std::min(n - 1, insert_at - 1)), b = std::max(0, std::min(n - 1, insert_at));
-			o = 0.5f * (w[a] + w[b]);
-		}
-		w.insert(insert_at, o);
-		after.push_back(w);
-	}
-	if (before.size() > 4) { // P2: a new path point is smooth (Auto) and its tangents come from its neighbours
-		PackedInt32Array m = before[4];
-		m.resize(n);
-		m.insert(insert_at, TerrainPath::HANDLE_AUTO);
-		after.push_back(m);
-	}
-	if (before.size() > 5) { // P8: the neighbours' average depth offset
-		PackedFloat32Array dep = before[5];
-		dep.resize(n);
-		float o = 0.f;
-		if (n > 0) {
-			const int a = std::max(0, std::min(n - 1, insert_at - 1)), b = std::max(0, std::min(n - 1, insert_at));
-			o = 0.5f * (dep[a] + dep[b]);
-		}
-		dep.insert(insert_at, o);
-		after.push_back(dep);
-	}
-	if (before.size() > 6) { // stepped bed: a new point is Auto
-		PackedInt32Array stp = before[6];
-		stp.resize(n);
-		stp.insert(insert_at, 0);
-		after.push_back(stp);
-	}
-	for (int e = 7; e < before.size(); e++) { // a Fall's height and pool: automatic
-		PackedFloat32Array a = before[e];
-		const int old = a.size();
-		a.resize(n);
-		for (int i = old; i < n; i++) a.set(i, -1.f);
-		a.insert(insert_at, -1.f);
-		after.push_back(a);
-	}
+	const Array after = with_point(before, insert_at, local, tin, tout);
 	v->set_curve_data(after);
 	selected = insert_at;
 	commit("Add scatter volume point", before, after);
@@ -1056,7 +1071,7 @@ void ScatterOutlineEditor::delete_point(int p_index) {
 		after.push_back(a);
 	}
 	v->set_curve_data(after);
-	selected = -1;
+	selected = std::min(p_index, (int)pos.size() - 1); // the next point: Delete again goes on with it, not with the node
 	hover_kind = HIT_NONE;
 	commit("Delete scatter volume point", before, after);
 	redraw();
@@ -1153,6 +1168,158 @@ void ScatterOutlineEditor::reset_to_circle(float p_radius) {
 	redraw();
 }
 
+// ------------------------------------------------------------------ extrude (Alt+drag, paths)
+// Alt+drag on a point pulls a new point out of it. From an end the path grows; from any other point a branch starts
+// there. Alt can be let go once the drag runs. A click without a drag only selects the point.
+static constexpr float EXTRUDE_DRAG_PX = 6.f;
+
+// Keeps a key from reaching Godot's own shortcut as well (Delete deletes the node): returning STOP alone doesn't.
+static void swallow_key(Camera3D *p_camera) {
+	Viewport *sub = p_camera ? p_camera->get_viewport() : nullptr; // the 3D view's SubViewport
+	Node *holder = sub ? sub->get_parent() : nullptr;
+	Viewport *window = holder ? holder->get_viewport() : nullptr; // the editor window it is in
+	if (window) window->set_input_as_handled();
+}
+
+int ScatterOutlineEditor::pick_point(Camera3D *p_camera, const Vector2 &p_mouse) const {
+	TerrainArea *v = get_volume();
+	Ref<Curve3D> c = v ? v->get_curve() : Ref<Curve3D>();
+	if (c.is_null() || !p_camera) return -1;
+	const Transform3D xf = v->get_global_transform();
+	int found = -1;
+	float best = PICK_PX;
+	for (int i = 0; i < c->get_point_count(); i++) {
+		Vector2 s;
+		if (!to_screen(p_camera, xf.xform(c->get_point_position(i)), s)) continue;
+		const float d = s.distance_to(p_mouse);
+		if (d < best) {
+			best = d;
+			found = i;
+		}
+	}
+	return found;
+}
+
+bool ScatterOutlineEditor::is_end_point(int p_index) const {
+	TerrainArea *v = get_volume();
+	Ref<Curve3D> c = v ? v->get_curve() : Ref<Curve3D>();
+	return c.is_valid() && (p_index == 0 || p_index == c->get_point_count() - 1);
+}
+
+bool ScatterOutlineEditor::drag_target(Camera3D *p_camera, const Vector2 &p_mouse, float p_level, bool p_ground, Vector3 &r_hit) const {
+	if (is_path() && keeps_heights() && !p_ground) return ray_plane_y(p_camera, p_mouse, p_level, r_hit);
+	return ray_hit(p_camera, p_mouse, r_hit);
+}
+
+void ScatterOutlineEditor::cancel_extrude() {
+	if (!extrude_armed && extrude_index < 0) return;
+	extrude_armed = false;
+	extrude_index = -1;
+	extrude_branch = false;
+	hover_kind = HIT_NONE;
+	hover_index = -1;
+	redraw();
+}
+
+void ScatterOutlineEditor::arm_extrude(bool p_on) {
+	if (extrude_armed == p_on || extrude_index >= 0) return;
+	extrude_armed = p_on;
+	hover_kind = HIT_NONE;
+	hover_index = -1;
+	redraw();
+}
+
+// The mouse moved while a point is pressed. Returns PASS once an end's pull became an ordinary point drag.
+int32_t ScatterOutlineEditor::extrude_motion(Camera3D *p_camera, const Ref<InputEventMouseMotion> &p_event) {
+	TerrainArea *v = get_volume();
+	Ref<Curve3D> c = v ? v->get_curve() : Ref<Curve3D>();
+	if (c.is_null() || extrude_index >= c->get_point_count()) {
+		cancel_extrude();
+		return STOP;
+	}
+	if (!p_event->get_button_mask().has_flag(MOUSE_BUTTON_MASK_LEFT)) { // released outside the viewport
+		if (extrude_branch) finish_extrude_branch();
+		else extrude_index = -1;
+		return STOP;
+	}
+	const Vector2 mp = p_event->get_position();
+	if (!extrude_branch && mp.distance_to(extrude_press) < EXTRUDE_DRAG_PX) return STOP;
+	const Vector3 from = v->get_global_transform().xform(c->get_point_position(extrude_index));
+	const bool ground = p_event->is_command_or_control_pressed();
+	const TerrainPath *path = Object::cast_to<TerrainPath>(v);
+	Vector3 hit;
+	if (!is_end_point(extrude_index)) { // a branch: only its line is shown until the release
+		// a river's branch follows the terrain whatever this river does; other paths keep this one's height mode
+		const bool ok = path && path->get_path_mode() == 1 ? ray_hit(p_camera, mp, hit) : drag_target(p_camera, mp, from.y, ground, hit);
+		if (ok) {
+			extrude_branch = true;
+			extrude_to = hit;
+			redraw();
+		}
+		return STOP;
+	}
+	if (!drag_target(p_camera, mp, from.y, ground, hit)) return STOP;
+	const Array before = v->get_curve_data();
+	const int n = c->get_point_count();
+	const int old = extrude_index;
+	const int at = old == 0 ? 0 : n;
+	const float y = keeps_heights() ? from.y : draped_y(hit.x, hit.z, hit.y + v->get_surface_offset());
+	const Vector3 local = v->get_global_transform().affine_inverse().xform(Vector3(hit.x, y, hit.z));
+	cancel_extrude();
+	v->set_curve_data(with_point(before, at, local, Vector3(), Vector3()));
+	selected = at;
+	begin_drag(HIT_POINT, at, hit); // from here it is the new end being dragged: one undo step, Esc takes it back
+	drag_before = before;
+	drag_selected = old;
+	drag_name = "Extrude path";
+	return PASS;
+}
+
+int32_t ScatterOutlineEditor::extrude_button(Camera3D *p_camera, const Ref<InputEventMouseButton> &p_event) {
+	const MouseButton button = p_event->get_button_index();
+	if (extrude_index >= 0) { // a point is pressed
+		if (button == MOUSE_BUTTON_LEFT && !p_event->is_pressed()) {
+			if (extrude_branch) finish_extrude_branch();
+			else extrude_index = -1; // a click
+			redraw();
+		} else if (button == MOUSE_BUTTON_RIGHT && p_event->is_pressed()) {
+			cancel_extrude();
+		}
+		return STOP;
+	}
+	if (button != MOUSE_BUTTON_LEFT || !p_event->is_pressed()) return PASS;
+	if (!p_event->is_alt_pressed() || p_event->is_shift_pressed() || p_event->is_command_or_control_pressed()) return PASS;
+	const int idx = pick_point(p_camera, p_event->get_position());
+	if (idx < 0) return PASS; // a normal viewport click
+	selected = idx;
+	extrude_index = idx;
+	extrude_armed = true;
+	extrude_branch = false;
+	extrude_press = p_event->get_position();
+	redraw();
+	return STOP;
+}
+
+void ScatterOutlineEditor::finish_extrude_branch() {
+	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
+	const int index = extrude_index;
+	const Vector3 to = extrude_to;
+	cancel_extrude();
+	Ref<Curve3D> c = p ? p->get_curve() : Ref<Curve3D>();
+	if (c.is_null() || index < 0 || index >= c->get_point_count()) return;
+	const Vector3 from = p->get_global_transform().xform(c->get_point_position(index));
+	int pulled = 0;
+	TerrainPath *b = p->extrude_branch(from, to, pulled);
+	if (!b) return;
+	if (volume_id == b->get_instance_id()) { // already switched to it
+		selected = pulled;
+	} else {
+		select_point_of = b->get_instance_id();
+		select_point = pulled;
+	}
+	set_message(String("Added '") + String(b->get_name()) + "'. Alt+drag its end to continue it.");
+}
+
 // ------------------------------------------------------------------ input
 int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent> &p_event) {
 	TerrainArea *v = get_volume();
@@ -1164,11 +1331,30 @@ int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent
 			end_drag(false);
 			return STOP;
 		}
+		if (extrude_index >= 0 && key->is_pressed() && key->get_keycode() == KEY_ESCAPE) {
+			swallow_key(p_camera);
+			cancel_extrude();
+			return STOP;
+		}
+		if (key->get_keycode() == KEY_ALT && v->is_path() && !dragging) { // show at once what Alt+drag does
+			arm_extrude(key->is_pressed() && (int64_t)Input::get_singleton()->get_mouse_button_mask() == 0);
+			return PASS;
+		}
+		// Delete / Backspace: the selected point. Never let it through to Godot then: it would delete the whole node.
+		if ((key->get_keycode() == KEY_DELETE || key->get_keycode() == KEY_BACKSPACE) && (int64_t)key->get_modifiers_mask() == 0) {
+			Ref<Curve3D> c = v->get_curve();
+			const bool has_point = c.is_valid() && selected >= 0 && selected < c->get_point_count();
+			if (!has_point && !dragging && extrude_index < 0) return PASS;
+			swallow_key(p_camera);
+			if (key->is_pressed() && !key->is_echo() && has_point && !dragging && extrude_index < 0) delete_point(selected);
+			return STOP;
+		}
 		return PASS;
 	}
 
 	Ref<InputEventMouseMotion> mm = p_event;
 	if (mm.is_valid()) {
+		if (extrude_index >= 0 && extrude_motion(p_camera, mm) == STOP) return STOP;
 		if (dragging) {
 			if (!(mm->get_button_mask().has_flag(MOUSE_BUTTON_MASK_LEFT))) { // the release happened outside the viewport
 				end_drag(true);
@@ -1199,8 +1385,15 @@ int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent
 			if (ray_hit(p_camera, mm->get_position(), hit)) update_drag(hit);
 			return STOP;
 		}
+		arm_extrude(v->is_path() && mm->is_alt_pressed() && (int64_t)mm->get_button_mask() == 0); // Alt may have changed elsewhere
 		int idx = -1;
-		const HitKind k = pick(p_camera, mm->get_position(), idx);
+		HitKind k = HIT_NONE;
+		if (extrude_armed) { // only points count
+			idx = pick_point(p_camera, mm->get_position());
+			if (idx >= 0) k = HIT_POINT;
+		} else {
+			k = pick(p_camera, mm->get_position(), idx);
+		}
 		const int ax = k == HIT_AXIS ? picked_axis : -1;
 		if (k != hover_kind || idx != hover_index || ax != hover_axis) {
 			hover_kind = k;
@@ -1216,6 +1409,7 @@ int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent
 	const MouseButton button = mb->get_button_index();
 	const Vector2 mp = mb->get_position();
 
+	if (v->is_path() && !dragging && extrude_button(p_camera, mb) == STOP) return STOP;
 	if (dragging) {
 		if (button == MOUSE_BUTTON_LEFT && !mb->is_pressed()) {
 			end_drag(true);
@@ -1270,11 +1464,7 @@ int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent
 	int idx = -1;
 	const HitKind k = pick(p_camera, mp, idx);
 
-	if (mb->is_alt_pressed()) {
-		if (k != HIT_POINT) return PASS;
-		delete_point(idx);
-		return STOP;
-	}
+	if (mb->is_alt_pressed()) return PASS; // Alt+drag on a path's point: extrude_button
 	if (mb->is_shift_pressed()) {
 		Vector3 hit;
 		if (!ray_hit(p_camera, mp, hit)) return PASS;
@@ -1742,6 +1932,49 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera, bool p_h
 		}
 	}
 
+	if (extrude_armed) {
+		const Color green(0.45f, 1.f, 0.5f);
+		const TerrainPath *ep = Object::cast_to<TerrainPath>(v);
+		const bool river = ep && ep->get_path_mode() == 1;
+		if (extrude_branch && ep && extrude_index >= 0 && extrude_index < c->get_point_count()) { // the branch to be
+			const Vector3 a = xf.xform(c->get_point_position(extrude_index));
+			const Vector2 d(extrude_to.x - a.x, extrude_to.z - a.z);
+			const float len = d.length();
+			if (len > 0.05f) {
+				const Vector2 side = Vector2(-d.y, d.x) / len * 0.5f * ep->branch_width();
+				const bool level = !river && keeps_heights();
+				const int steps = std::min(400, std::max(2, (int)std::ceil(len)));
+				std::vector<Vector3> line[3];
+				for (int i = 0; i <= steps; i++) {
+					const float t = (float)i / steps;
+					for (int k = 0; k < 3; k++) {
+						const float o = (float)(k - 1);
+						Vector3 w(a.x + d.x * t + side.x * o, a.y + (extrude_to.y - a.y) * t, a.z + d.y * t + side.y * o);
+						if (!level) w.y = draped_y(w.x, w.z, w.y);
+						line[k].push_back(w);
+					}
+				}
+				pen.open_line(line[0], Color(green, 0.7f), 1.5f, false);
+				pen.open_line(line[2], Color(green, 0.7f), 1.5f, false);
+				pen.open_line(line[1], green, 3.f, true);
+				Vector2 s;
+				if (to_screen(p_camera, line[1].back(), s)) {
+					p_overlay->draw_circle(s, HANDLE_PX + 3.5f, Color(0, 0, 0, 0.7f), true, -1.f, true);
+					p_overlay->draw_circle(s, HANDLE_PX + 2.f, green, true, -1.f, true);
+					text(s + Vector2(14.f, 5.f), String("branch  ") + String::num(len, 1) + " m", HORIZONTAL_ALIGNMENT_LEFT, -1.f, green);
+				}
+			}
+		}
+		for (int i = 0; i < c->get_point_count(); i++) { // a ring on every point that can be pulled
+			Vector2 s;
+			if (!to_screen(p_camera, xf.xform(c->get_point_position(i)), s)) continue;
+			const bool hot = extrude_index == i || (extrude_index < 0 && hover_kind == HIT_POINT && hover_index == i);
+			p_overlay->draw_circle(s, HANDLE_PX + 6.f, green, false, hot ? 3.f : 1.5f, true);
+			if (hot && !extrude_branch) text(s + Vector2(16.f, -12.f), is_end_point(i) ? "drag: extend the path" : "drag: new branch", HORIZONTAL_ALIGNMENT_LEFT, -1.f, green);
+		}
+		text(Vector2(12.f, 64.f + (float)fsize), "Extrude: drag an end point to extend the path, any other point to pull out a branch.", HORIZONTAL_ALIGNMENT_LEFT, -1.f, green);
+	}
+
 	// the last refusal / mode message, near the top (the help line is in the floating outline panel, bottom left)
-	if (!message.is_empty()) text(Vector2(12.f, 64.f + (float)fsize), message, HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(1.f, 0.7f, 0.35f));
+	if (!message.is_empty() && !extrude_armed) text(Vector2(12.f, 64.f + (float)fsize), message, HORIZONTAL_ALIGNMENT_LEFT, -1.f, Color(1.f, 0.7f, 0.35f));
 }

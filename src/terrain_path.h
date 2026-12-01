@@ -172,6 +172,9 @@ private:
 	int last_index = 0;
 	void apply_sim_result(const SimJob &p_job, int p_index);
 	std::vector<TerrainPath *> river_group();
+	// a new branch with this path's settings, not in the tree yet: its points are in p_points (world)
+	TerrainPath *make_branch(const PackedVector3Array &p_points) const;
+	void add_branch_node(TerrainPath *p_branch, bool p_select); // one undo step
 	// the main river's centre line, half widths (fixed-level water of a branch stops at its edge)
 	void parent_channel(PackedVector3Array &r_cl, std::vector<float> &r_hw) const;
 	String compute_sim_signature() const;
@@ -402,6 +405,11 @@ public:
 	void collect_network(std::vector<TerrainPath *> &r_out); // this one and all its branches, recursively
 	// Creates a branch (a child river) ending on this river near p_world (one undo step). Returns it, or null.
 	TerrainPath *add_branch(const Vector3 &p_world);
+	// Pulls a branch out of this path: a new child path between p_from (a point of this one) and p_to, selected (one undo
+	// step). A river's branch is a tributary, so its mouth is at p_from; any other path's starts there, with this path's
+	// look. r_pulled: the branch's point at p_to. Null if it can't.
+	TerrainPath *extrude_branch(const Vector3 &p_from, const Vector3 &p_to, int &r_pulled);
+	float branch_width() const; // the width a new branch gets
 	// For a branch: the nearest point on the main river's centre line to p_world (world), and that river's half width
 	// there. False when this isn't a branch.
 	bool nearest_on_parent(const Vector3 &p_world, Vector3 &r_point, float &r_half_width) const;

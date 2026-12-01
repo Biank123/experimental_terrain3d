@@ -239,7 +239,7 @@ Control *ScatterEditorPlugin::create_outline_panel(TerrainArea *p_volume) {
 	outline_toggle->set_text("Edit outline");
 	outline_toggle->set_toggle_mode(true);
 	outline_toggle->set_pressed_no_signal(!outline || outline->is_enabled());
-	outline_toggle->set_tooltip_text("Edit the volume's outline in the viewport: drag points (they follow the terrain), Shift+click to add, Alt+click to delete, double-click for smooth/sharp, drag the yellow knobs of the selected point to bend the curve, drag the centre to move, drag the diamond or Ctrl+wheel to resize. Turn off to hide the editor (the thin outline stays)");
+	outline_toggle->set_tooltip_text("Edit the volume's outline in the viewport: drag points (they follow the terrain), Shift+click to add, Delete or Backspace to delete the selected one, double-click for smooth/sharp, drag the yellow knobs of the selected point to bend the curve, drag the centre to move, drag the diamond or Ctrl+wheel to resize. Turn off to hide the editor (the thin outline stays)");
 	outline_toggle->connect("toggled", callable_mp(this, &ScatterEditorPlugin::on_outline_toggled));
 	shape_flow->add_child(outline_toggle);
 	smooth_button = memnew(Button);
@@ -249,7 +249,7 @@ Control *ScatterEditorPlugin::create_outline_panel(TerrainArea *p_volume) {
 	point_flow->add_child(smooth_button);
 	delete_point_button = memnew(Button);
 	delete_point_button->set_text("Delete point");
-	delete_point_button->set_tooltip_text("Delete the selected point (a volume keeps at least 3). Same as Alt+clicking it.");
+	delete_point_button->set_tooltip_text("Delete the selected point (a volume keeps at least 3). Same as Delete or Backspace in the 3D view.");
 	delete_point_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_delete_point_pressed));
 	point_flow->add_child(delete_point_button);
 	// P2: handle type of the selected path point, and Smooth all
@@ -757,8 +757,8 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 	outline_collapse->set_text(String::utf8(outline_collapsed ? "▸  " : "▾  ") + (outline->is_path() ? "Path tools" : "Outline tools"));
 	// the mouse help is the header's tip (hover "Path tools" to read it)
 	outline_collapse->set_tooltip_text(String("Click to hide or show these tools (the outline stays editable in the viewport).\nIn the viewport: ") + (outline->is_path() ?
-			String("drag a point, the centre or a handle (Shift: up/down, Ctrl: onto the ground). Arrow knob or Alt+wheel: height. Edge knob or Ctrl+wheel: width. Shift+click: add a point. Alt+click: delete. Double-click: smooth/sharp.") :
-			String("drag a point, the centre, the radius knob or a handle. Shift+click: add a point. Alt+click: delete. Double-click: smooth/sharp. Ctrl+wheel: resize.")));
+			String("drag a point, the centre or a handle (Shift: up/down, Ctrl: onto the ground). Arrow knob or Alt+wheel: height. Edge knob or Ctrl+wheel: width. Shift+click: add a point. Alt+drag a point: extend the path from an end, or branch from any other point. Delete / Backspace: delete the selected point. Double-click: smooth/sharp.") :
+			String("drag a point, the centre, the radius knob or a handle. Shift+click: add a point. Delete / Backspace: delete the selected point. Double-click: smooth/sharp. Ctrl+wheel: resize.")));
 	const bool on = outline->is_enabled();
 	const bool has_point = on && outline->get_selected_point() >= 0;
 	smooth_button->set_disabled(!has_point);

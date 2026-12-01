@@ -111,7 +111,7 @@ for holes, blue for protect, orange for paint, grey when disabled. A live instan
 |---|---|
 | Move a point | Drag it (it follows the terrain) |
 | Add a point | Shift+click near an edge |
-| Delete a point | Alt+click, or **Delete point** (a volume keeps at least 3 points) |
+| Delete a point | Select it, then Delete or Backspace (mouse over the 3D view), or **Delete point** (a volume keeps at least 3 points) |
 | Smooth / sharp point | Double-click, or **Make smooth / Make sharp** |
 | Bend the curve | Drag the yellow tangent knobs of the selected smooth point |
 | Move the shape | Drag the centre cross |
@@ -299,7 +299,8 @@ Set `width`, `shoulder_width`, and optionally `bank_curve` (cross-section) and `
 |---|---|
 | Move a point / the whole path | Drag the point / the centre |
 | Add a point | Shift+click near the line; Shift+click past an end extends the path |
-| Delete a point | Alt+click |
+| Extend the path, or branch it | Alt+drag a point: an end point extends the path, any other point starts a branch. Esc or right-click cancels |
+| Delete a point | Select it, then Delete or Backspace (mouse over the 3D view; a path keeps at least 2) |
 | Bend | Drag a yellow handle; Shift+drag tilts it, Ctrl+drag puts it on the ground |
 | Point height | Drag the green arrow knob above the point, or Alt+wheel (Shift: 1 m steps) |
 | Move along one axis (paths) | Drag an axis arrow: X (red) and Z (blue) on the selected point, X / Y (green) / Z on each of its handles. Shift: fine |
@@ -422,7 +423,8 @@ sets how fast fixed-level water runs there.
 > **Experimental** when simulated: networks use the experimental river simulation (see above).
 
 Where two rivers overlap, their channels merge. Press **Add branch** to add a tributary that joins the river at the
-selected point; any river placed under another river in the Scene dock is a branch.
+selected point, or Alt+drag one out of any point between the ends; any river placed under another river in
+the Scene dock is a branch. (Alt+drag on a road pulls out a side road with the same settings.)
 
 Branches join cleanly without a simulation:
 - **Bed:** over its last stretch (about two channel widths plus the main river's width), the branch's bed eases onto

@@ -26,9 +26,12 @@
 #include "scatter_editor_plugin.h"
 #include <godot_cpp/classes/editor_undo_redo_manager.hpp>
 
+#include <godot_cpp/classes/editor_interface.hpp>
+#include <godot_cpp/classes/editor_selection.hpp>
 #include <atomic>
 #include <chrono>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <godot_cpp/classes/multi_mesh.hpp>
 #include <godot_cpp/classes/multi_mesh_instance3d.hpp>
@@ -1342,77 +1345,129 @@ bool TerrainPath::nearest_on_parent(const Vector3 &p_world, Vector3 &r_point, fl
 	return best < 1e29f;
 }
 
-TerrainPath *TerrainPath::add_branch(const Vector3 &p_world) {
-	if (!is_inside_tree() || get_path_mode() != 1) return nullptr;
-	Node *owner = get_owner() ? get_owner() : get_tree()->get_edited_scene_root();
+float TerrainPath::branch_width() const {
+	return path_mode == 1 ? std::max(1.f, std::round(width * 0.6f * 10.f) / 10.f) : width;
+}
+
+TerrainPath *TerrainPath::make_branch(const PackedVector3Array &p_points) const {
 	TerrainPath *b = memnew(TerrainPath);
 	b->set_name("Branch");
-	b->set_path_mode(1);
-	b->set_width(std::max(1.f, std::round(width * 0.6f * 10.f) / 10.f));
-	b->set_depth(depth);
-	b->set_water_level(water_level);
-	b->set_mesh_type(mesh_type);
-	if (sim_discharge > 0.f) b->set_sim_discharge(std::max(0.05f, std::round(sim_discharge * 0.4f * 100.f) / 100.f));
-	// the mouth on this river's centre line near p_world; the spring 30 m off to the side it was picked on
-	Vector3 mouth;
-	float hw = 0.5f * width;
-	{
-		const PackedVector3Array cl = get_centerline(2.f);
-		float best = 1e30f;
-		int bi = 0;
-		for (int i = 0; i < cl.size(); i++) {
-			const float d = Vector2(cl[i].x - p_world.x, cl[i].z - p_world.z).length();
-			if (d < best) {
-				best = d;
-				bi = i;
-			}
+	if (path_mode == 1) {
+		b->set_path_mode(1);
+		b->set_depth(depth);
+		b->set_water_level(water_level);
+		b->set_mesh_type(mesh_type);
+		if (sim_discharge > 0.f) b->set_sim_discharge(std::max(0.05f, std::round(sim_discharge * 0.4f * 100.f) / 100.f));
+	} else { // a road's side road looks like it: every saved setting but its shape and what is made from it
+		static const char *own[] = { "script", "curve", "surface_mesh", "width_curve", "stroke_offset", "strokes", "baked_bounds", "scatter_node" };
+		std::set<String> skip;
+		for (const char *k : own) skip.insert(k);
+		const TypedArray<Dictionary> base = ClassDB::class_get_property_list("Node3D"); // transform, visibility, processing
+		for (int i = 0; i < base.size(); i++) skip.insert(String(Dictionary(base[i])["name"]));
+		const TypedArray<Dictionary> props = const_cast<TerrainPath *>(this)->get_property_list();
+		for (int i = 0; i < props.size(); i++) {
+			const Dictionary d = props[i];
+			const String name = d["name"];
+			if (!((int64_t)d["usage"] & PROPERTY_USAGE_STORAGE) || skip.count(name) || name.begins_with("point_") || name.begins_with("sim_") || name.begins_with("metadata/")) continue;
+			b->set(name, get(name));
 		}
-		if (cl.size() < 2) return nullptr;
-		mouth = cl[bi];
-		const Vector3 a = cl[std::max(0, bi - 1)], c = cl[std::min((int)cl.size() - 1, bi + 1)];
-		Vector2 dir(c.x - a.x, c.z - a.z);
-		dir = dir.length() > 1e-6f ? dir.normalized() : Vector2(1.f, 0.f);
-		Vector2 side(-dir.y, dir.x);
-		if (Vector2(p_world.x - mouth.x, p_world.z - mouth.z).dot(side) < 0.f) side = -side; // toward where it was picked
-		// it joins the main river at a slant, coming from upstream like real tributaries
-		const Vector2 out = (side * 0.85f - dir * 0.5f).normalized();
-		const Vector3 spring = mouth + Vector3(out.x, 0.f, out.y) * 30.f;
-		const Vector3 mid = mouth + Vector3(out.x, 0.f, out.y) * 15.f;
-		const Transform3D inv = get_global_transform().affine_inverse(); // the branch sits at this river's transform
-		Array data;
-		PackedVector3Array pos, zero;
-		pos.push_back(inv.xform(spring));
-		pos.push_back(inv.xform(mid));
-		pos.push_back(inv.xform(mouth));
-		zero.resize(3);
-		data.push_back(pos);
-		data.push_back(zero);
-		data.push_back(zero);
-		PackedFloat32Array w;
-		w.resize(3);
-		PackedInt32Array modes;
-		for (int i = 0; i < 3; i++) modes.push_back(HANDLE_AUTO);
-		PackedFloat32Array dep;
-		dep.resize(3);
-		data.push_back(w);
-		data.push_back(modes);
-		data.push_back(dep);
-		b->set_curve_data(data);
 	}
-	(void)hw;
+	b->set_width(branch_width());
+	const NodePath sn = get_scatter_node();
+	if (!sn.is_empty()) b->set_scatter_node(sn.is_absolute() ? sn : NodePath("../" + String(sn)));
+	const Transform3D inv = get_global_transform().affine_inverse(); // the branch sits at this path's transform
+	const int n = p_points.size();
+	PackedVector3Array pos, zero;
+	for (int i = 0; i < n; i++) pos.push_back(inv.xform(p_points[i]));
+	zero.resize(n);
+	PackedFloat32Array w, dep;
+	w.resize(n);
+	dep.resize(n);
+	PackedInt32Array modes;
+	for (int i = 0; i < n; i++) modes.push_back(HANDLE_AUTO);
+	Array data;
+	data.push_back(pos);
+	data.push_back(zero);
+	data.push_back(zero);
+	data.push_back(w);
+	data.push_back(modes);
+	data.push_back(dep);
+	b->set_curve_data(data);
+	return b;
+}
+
+void TerrainPath::add_branch_node(TerrainPath *p_branch, bool p_select) {
+	Node *owner = get_owner() ? get_owner() : get_tree()->get_edited_scene_root();
 	ScatterEditorPlugin *pl = ScatterEditorPlugin::get_singleton();
 	EditorUndoRedoManager *ur = pl ? pl->get_undo_redo_manager() : nullptr;
-	if (ur) {
-		ur->create_action("Add river branch", UndoRedo::MERGE_DISABLE, this);
-		ur->add_do_method(this, "add_child", b, true);
-		ur->add_do_method(b, "set_owner", owner);
-		ur->add_do_reference(b);
-		ur->add_undo_method(this, "remove_child", b);
-		ur->commit_action();
-	} else {
-		add_child(b, true);
-		b->set_owner(owner);
+	if (!ur) {
+		add_child(p_branch, true);
+		p_branch->set_owner(owner);
+		return;
 	}
+	ur->create_action(path_mode == 1 ? "Add river branch" : "Add path branch", UndoRedo::MERGE_DISABLE, this);
+	ur->add_do_method(this, "add_child", p_branch, true);
+	ur->add_do_method(p_branch, "set_owner", owner);
+	ur->add_do_reference(p_branch);
+	EditorInterface *ei = EditorInterface::get_singleton();
+	EditorSelection *sel = p_select && ei ? ei->get_selection() : nullptr;
+	if (sel) { // the new one is edited; undo goes back to this path: the branch leaves the tree
+		ur->add_do_method(sel, "clear");
+		ur->add_do_method(sel, "add_node", p_branch);
+		ur->add_do_method(ei, "edit_node", p_branch);
+		ur->add_undo_method(sel, "clear");
+		ur->add_undo_method(sel, "add_node", this);
+		ur->add_undo_method(ei, "edit_node", this);
+	}
+	ur->add_undo_method(this, "remove_child", p_branch);
+	ur->commit_action();
+}
+
+TerrainPath *TerrainPath::extrude_branch(const Vector3 &p_from, const Vector3 &p_to, int &r_pulled) {
+	if (!is_inside_tree() || Vector2(p_to.x - p_from.x, p_to.z - p_from.z).length() < 0.1f) return nullptr;
+	PackedVector3Array pts;
+	if (path_mode == 1) { // water comes down it: spring first, mouth on this river
+		pts.push_back(p_to);
+		pts.push_back(p_from);
+		r_pulled = 0;
+	} else {
+		pts.push_back(p_from);
+		pts.push_back(p_to);
+		r_pulled = 1;
+	}
+	TerrainPath *b = make_branch(pts);
+	add_branch_node(b, true);
+	return b;
+}
+
+TerrainPath *TerrainPath::add_branch(const Vector3 &p_world) {
+	if (!is_inside_tree() || get_path_mode() != 1) return nullptr;
+	// the mouth on this river's centre line near p_world; the spring 30 m off to the side it was picked on
+	const PackedVector3Array cl = get_centerline(2.f);
+	if (cl.size() < 2) return nullptr;
+	float best = 1e30f;
+	int bi = 0;
+	for (int i = 0; i < cl.size(); i++) {
+		const float d = Vector2(cl[i].x - p_world.x, cl[i].z - p_world.z).length();
+		if (d < best) {
+			best = d;
+			bi = i;
+		}
+	}
+	const Vector3 mouth = cl[bi];
+	const Vector3 a = cl[std::max(0, bi - 1)], c = cl[std::min((int)cl.size() - 1, bi + 1)];
+	Vector2 dir(c.x - a.x, c.z - a.z);
+	dir = dir.length() > 1e-6f ? dir.normalized() : Vector2(1.f, 0.f);
+	Vector2 side(-dir.y, dir.x);
+	if (Vector2(p_world.x - mouth.x, p_world.z - mouth.z).dot(side) < 0.f) side = -side; // toward where it was picked
+	// it joins the main river at a slant, coming from upstream like real tributaries
+	const Vector2 out = (side * 0.85f - dir * 0.5f).normalized();
+	PackedVector3Array pts;
+	pts.push_back(mouth + Vector3(out.x, 0.f, out.y) * 30.f);
+	pts.push_back(mouth + Vector3(out.x, 0.f, out.y) * 15.f);
+	pts.push_back(mouth);
+	TerrainPath *b = make_branch(pts);
+	add_branch_node(b, false);
 	return b;
 }
 

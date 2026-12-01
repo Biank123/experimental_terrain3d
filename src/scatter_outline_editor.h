@@ -5,6 +5,8 @@
 #include <godot_cpp/classes/camera3d.hpp>
 #include <godot_cpp/classes/control.hpp>
 #include <godot_cpp/classes/input_event.hpp>
+#include <godot_cpp/classes/input_event_mouse_button.hpp>
+#include <godot_cpp/classes/input_event_mouse_motion.hpp>
 #include <godot_cpp/classes/undo_redo.hpp>
 #include <godot_cpp/variant/array.hpp>
 #include <godot_cpp/variant/string.hpp>
@@ -22,7 +24,7 @@ class TerrainArea;
 // Bindings (the volume is not a Path3D any more, D1, so this is the only editor acting on it):
 //   drag a point          move it; it follows the terrain surface under the mouse
 //   Shift+click           add a point on the nearest edge
-//   Alt+click a point     delete it (refused below 3 points)
+//   Delete / Backspace    delete the selected point (refused below 3 points, 2 for a path); without one the key is Godot's
 //   double-click a point  toggle smooth / sharp
 //   drag a tangent knob   bend the curve at the selected (smooth) point; both sides stay mirrored
 //                         (paths, P2: in 3D on the knob's height; Shift = up/down, Ctrl = onto the ground; the
@@ -33,6 +35,8 @@ class TerrainArea;
 //   Alt+wheel on a point  (paths) raise / lower it 0.1 m, with Shift 1 m
 //   drag the width knob   (paths) widen / narrow the path at the selected point
 //   Ctrl+wheel on a point (paths) its width offset 0.1 m, with Shift 1 m
+//   Alt+drag a point      (paths) pull a new point out of it: from either end the path gets longer, from any point
+//                         between them a branch starts there (its own TerrainPath, a child of this one)
 //   Esc / right-click     cancel the running drag
 // Every edit is one undo step (EditorUndoRedoManager).
 class ScatterOutlineEditor {
@@ -122,6 +126,16 @@ private:
 	int drag_axis = -1;
 	Vector2 drag_axis_dir;
 	float drag_axis_px_per_m = 1.f;
+	String drag_name; // undo step of the running drag, when it isn't the kind's own
+	int drag_selected = -1; // selected point put back when the drag is cancelled
+	// extrude (Alt+drag)
+	bool extrude_armed = false; // Alt is held over a path: its points show that they can be pulled
+	int extrude_index = -1; // the point being pulled (-1 = none pressed yet)
+	bool extrude_branch = false; // pulling a branch: nothing is in the scene until the release
+	Vector2 extrude_press; // where the mouse went down
+	Vector3 extrude_to; // the branch's far end (world)
+	uint64_t select_point_of = 0; // the new branch: when it is edited, select_point is selected on it
+	int select_point = -1;
 	float drag_axis_metres = 0.f;
 	Vector3 drag_axis_origin; // the point or handle where the drag started (world)
 
@@ -168,6 +182,17 @@ private:
 	void set_point_height(int p_index, float p_world_y, const String &p_name, UndoRedo::MergeMode p_merge);
 	void set_point_width_offset(int p_index, float p_offset, UndoRedo::MergeMode p_merge);
 	void insert_point(const Vector3 &p_hit);
+	// p_before with a point at p_at; its width, depth and so on come from its neighbours
+	Array with_point(const Array &p_before, int p_at, const Vector3 &p_local, const Vector3 &p_in, const Vector3 &p_out) const;
+	int pick_point(Camera3D *p_camera, const Vector2 &p_mouse) const; // the path point under the mouse, -1 for none
+	bool is_end_point(int p_index) const;
+	// where point p_index goes while it is dragged (or pulled): on the ground, or level when the path keeps its heights
+	bool drag_target(Camera3D *p_camera, const Vector2 &p_mouse, float p_level, bool p_ground, Vector3 &r_hit) const;
+	void cancel_extrude();
+	void arm_extrude(bool p_on);
+	int32_t extrude_motion(Camera3D *p_camera, const Ref<InputEventMouseMotion> &p_event);
+	int32_t extrude_button(Camera3D *p_camera, const Ref<InputEventMouseButton> &p_event);
+	void finish_extrude_branch();
 	void delete_point(int p_index);
 	void toggle_smooth(int p_index);
 	void scale_about_centre(float p_factor);
