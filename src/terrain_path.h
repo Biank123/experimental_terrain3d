@@ -22,7 +22,6 @@ using namespace godot;
 namespace sc {
 struct RiverSim;
 struct StepMark;
-struct FallPoint;
 }
 class GroundDisplacement;
 
@@ -42,7 +41,9 @@ private:
 	Ref<Curve> width_curve; // along the path: width multiplier from start (left) to end (right)
 	int height_mode = 0; // 0 follow terrain smoothed, 1 follow curve (the points' own height)
 	float smoothing_length = 20.f;
-	int bed_shape = 0; // 0 Bowl (deepest in the middle), 1 Flat (a natural river bed; water spreads across it); bank_curve overrides
+	int bed_shape = 1; // 0 Bowl (deepest in the middle), 1 Flat (a natural river bed; water spreads across it); bank_curve overrides
+	bool keep_cliffs = true; // rivers, Follow terrain: the smoothing stops at cliffs, so they stay cliffs
+	bool seat_low = true; // rivers, Follow terrain: on a side slope the bed sits as low as the ground at its downhill edge
 	float max_cut = 3.f; // P5: the smoothed centre stays within this of the ground below it (Follow terrain)
 	float bank_angle = 40.f; // P5: degrees; the ground beside the path is never steeper (0 = off)
 	float steep_narrowing = 0.f; // P5: narrower on steep stretches (rivers: rapids)
@@ -110,21 +111,6 @@ private:
 	float water_shore_softness = 1.f;
 	int water_debug_view = 0; // 0 Off, 1 Flow direction, 2 Speed, 3 Depth, 4 Foam, 5 Steepness (editor only, not saved)
 	float water_displacement = 1.f; // how much of Terrain3D's displacement the water counts as ground (0 = none, 1 = as drawn)
-	// Waterfalls: a sheet of its own wherever the bed drops steeply, for fixed-level and simulated water alike
-	static constexpr float fall_min_height = 0.6f, fall_min_angle = 30.f; // what counts as a fall
-	static constexpr float fall_throw = 1.f, fall_thickness = 0.12f, fall_lip_depth = 0.5f, fall_width = 1.f;
-	static constexpr float fall_impact_foam = 1.f, fall_impact_length = 4.f;
-	float fall_whiteness = 1.f, fall_breakup = 0.5f;
-	struct FallSite {
-		Vector2 lip, dir; // where the bed starts to drop; horizontal unit direction downstream
-		float foot = 1.f; // m downstream to the rock's foot
-		float bed_lip = 0.f, bed_foot = 0.f;
-		float along = 0.f; // m along the path
-		float hw = 1.f; // half width of the channel
-	};
-	std::vector<FallSite> find_falls(bool p_reverse) const;
-	void emit_fall_sheet(SurfaceTool *p_st, int &r_count, const Vector2 &p_at, const Vector2 &p_dir, const Vector2 &p_side, float p_hl, float p_hr,
-			const std::vector<sc::FallPoint> &p_prof, const std::function<float(float)> &p_lip_y, const std::function<float(float, float)> &p_ground, bool p_normals) const;
 	std::unique_ptr<GroundDisplacement> make_displacement() const;
 	void push_water_params();
 	Ref<Material> surface_material();
@@ -132,12 +118,19 @@ private:
 	// date) when the path or terrain changes, instead of flashing back.
 	float sim_discharge = 0.f; // m3/s; 0 = from the channel (width x water_level x 0.8 m/s)
 	int sim_quality = 1; // 0 Draft, 1 Normal, 2 High: cells across the river
-	static constexpr float sim_corridor = 6.f; // m simulated beyond the banks
-	static constexpr float sim_max_time = 900.f; // simulated seconds at most
+	float sim_resolution = 0.f; // m per cell; 0 = from sim_quality
+	float sim_corridor = 6.f; // m simulated beyond the banks
+	float sim_max_time = 900.f;
+	float sim_roughness = 0.f; // Manning's n; 0 = from the slope // simulated seconds at most
 	bool sim_resimulate_on_change = false;
 	// 
-	static constexpr int sim_smoothing_width = 2;
-	static constexpr float sim_smoothing_cutoff = 0.5f;
+	int sim_solver = 0; // 0 GPU (CPU when there is none), 1 CPU
+	int sim_smoothing_width = 2;
+	float sim_smoothing_cutoff = 0.5f;
+	float sim_match_path_height = 0.f;
+	float sim_remove_outside = 0.f;
+	float sim_source_width = 1.f;
+	bool sim_limit_climb = true; // nothing is drawn above the river's own level beside it
 	StringName sim_obstacle_group; // meshes in this node group stand in the water
 	float sim_obstacle_dilation = 0.f; // m: they count as this much wider
 	// the live view while it runs
@@ -177,7 +170,6 @@ private:
 	void build_sim_mesh(const SimJob &p_job, int p_me);
 	std::shared_ptr<SimJob> last_job; // the last result, while it is in memory: settings of the mesh alone need no new run
 	int last_index = 0;
-	int falls_shown = 0, falls_dry = 0, falls_drowned = 0; // of the last simulated mesh, for its status line
 	void apply_sim_result(const SimJob &p_job, int p_index);
 	std::vector<TerrainPath *> river_group();
 	// the main river's centre line, half widths (fixed-level water of a branch stops at its edge)
@@ -225,28 +217,32 @@ public:
 	SP_PROP(float, width)
 	SP_PROP(float, shoulder_width)
 	SP_PROP(float, depth)
+	void set_keep_cliffs(bool v) { keep_cliffs = v; notify_changed(); }
+	bool get_keep_cliffs() const { return keep_cliffs; }
+	void set_seat_low(bool v) { seat_low = v; notify_changed(); }
+	bool get_seat_low() const { return seat_low; }
 	void set_height_mode(int v);
 	int get_height_mode() const { return height_mode; }
 	void set_smoothing_length(float v) { smoothing_length = v; notify_changed(); update_gizmos(); }
 	float get_smoothing_length() const { return smoothing_length; }
-	float use_smoothing_length() const { return path_mode == 1 ? 20.f : smoothing_length; } // rivers: always this, so the channel holds its water
+	float use_smoothing_length() const { return smoothing_length; }
 	void set_bed_shape(int v) { bed_shape = v; notify_changed(); update_gizmos(); }
 	int get_bed_shape() const { return bed_shape; }
-	int use_bed_shape() const { return path_mode == 1 ? 1 : bed_shape; } // rivers: always this, so the channel holds its water
+	int use_bed_shape() const { return bed_shape; }
 	void set_max_cut(float v) { max_cut = v; notify_changed(); update_gizmos(); }
 	float get_max_cut() const { return max_cut; }
-	float use_max_cut() const { return path_mode == 1 ? 4.f : max_cut; } // rivers: always this, so the channel holds its water
+	float use_max_cut() const { return max_cut; }
 	void set_bank_angle(float v) { bank_angle = v; notify_changed(); update_gizmos(); }
 	float get_bank_angle() const { return bank_angle; }
-	float use_bank_angle() const { return path_mode == 1 ? 40.f : bank_angle; } // rivers: always this, so the channel holds its water
+	float use_bank_angle() const { return bank_angle; }
 	void set_steep_narrowing(float v) { steep_narrowing = v; notify_changed(); update_gizmos(); }
 	float get_steep_narrowing() const { return steep_narrowing; }
-	float use_steep_narrowing() const { return path_mode == 1 ? 0.25f : steep_narrowing; } // rivers: always this, so the channel holds its water
+	float use_steep_narrowing() const { return steep_narrowing; }
 	// P5: metres beyond the shoulder that the laid-back bank (bank_angle) may reach; 0 when bank_angle is off
 	float get_slope_reach() const;
 	void set_downhill(bool v) { downhill = v; notify_changed(); update_gizmos(); }
 	bool get_downhill() const { return downhill; }
-	bool use_downhill() const { return path_mode == 1 ? true : downhill; } // rivers: always this, so the channel holds its water
+	bool use_downhill() const { return downhill; }
 	void set_bed_steps(bool v) { bed_steps = v; notify_property_list_changed(); notify_changed(); update_gizmos(); }
 	bool get_bed_steps() const { return bed_steps; }
 	SP_PROP(float, step_reach_slope)
@@ -323,8 +319,6 @@ public:
 	SP_WATER_PROP(float, water_caustics)
 	SP_WATER_PROP(float, water_shore_softness)
 	SP_WATER_PROP(int, water_debug_view)
-	SP_WATER_PROP(float, fall_whiteness)
-	SP_WATER_PROP(float, fall_breakup)
 #undef SP_WATER_PROP
 	void set_surface_mesh(const Ref<ArrayMesh> &v);
 	Ref<ArrayMesh> get_surface_mesh() const { return surface_mesh; }
@@ -359,6 +353,12 @@ public:
 	T get_##N() const { return N; }
 	SP_SIM_PROP(float, sim_discharge)
 	SP_SIM_PROP(int, sim_quality)
+	SP_SIM_PROP(float, sim_resolution)
+	SP_SIM_PROP(float, sim_corridor)
+	SP_SIM_PROP(float, sim_max_time)
+	SP_SIM_PROP(float, sim_roughness)
+	SP_SIM_PROP(int, sim_solver)
+	SP_SIM_PROP(float, sim_source_width)
 	SP_SIM_PROP(bool, sim_resimulate_on_change)
 	SP_SIM_PROP(StringName, sim_obstacle_group)
 	SP_SIM_PROP(float, sim_obstacle_dilation)
@@ -372,8 +372,17 @@ public:
 	SP_SIM_PROP(PackedFloat32Array, sim_levels)
 	SP_SIM_PROP(bool, sim_in_master)
 #undef SP_SIM_PROP
-	float get_fall_min_height() const { return fall_min_height; }
-	float get_fall_min_angle() const { return fall_min_angle; }
+	// settings of the shown water only (simulated: rebuilt from the last result while it is in memory)
+	void on_sim_look_changed();
+#define SP_LOOK_PROP(T, N) \
+	void set_##N(T v) { N = v; on_sim_look_changed(); } \
+	T get_##N() const { return N; }
+	SP_LOOK_PROP(int, sim_smoothing_width)
+	SP_LOOK_PROP(float, sim_smoothing_cutoff)
+	SP_LOOK_PROP(float, sim_match_path_height)
+	SP_LOOK_PROP(float, sim_remove_outside)
+	SP_LOOK_PROP(bool, sim_limit_climb)
+#undef SP_LOOK_PROP
 	// inspector buttons (tool-button properties, see TerrainArea)
 	Callable get_btn_simulate() const { return Callable(const_cast<TerrainPath *>(this), "start_simulation"); }
 	Callable get_btn_cancel_sim() const { return Callable(const_cast<TerrainPath *>(this), "cancel_simulation"); }
@@ -480,8 +489,6 @@ public:
 	void set_point_flow_speeds(const PackedFloat32Array &v);
 	PackedFloat32Array get_point_flow_speeds() const { return point_flow_speeds; }
 	std::vector<float> flow_speeds_along(int p_count) const;
-	// The waterfalls this path's water has now: [{ position, direction, height, width }] (for mist, sound, gameplay).
-	TypedArray<Dictionary> get_waterfalls() const;
 	void step_params(float p_mean_width, float &r_slope, float &r_max, float &r_min, float &r_spacing, float &r_pool, float &r_pool_len) const;
 	// Called by the carve (build_path_def, main thread) with what it made: pools per centre-line sample, the falls.
 	void store_step_result(const std::vector<float> &p_pools, const PackedVector3Array &p_marks, const PackedFloat32Array &p_heights) const;

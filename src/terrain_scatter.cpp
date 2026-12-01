@@ -1353,7 +1353,7 @@ static bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_t
 			ys[i] = std::isfinite(last) ? last : cl[i].y - p_path->get_surface_offset();
 		}
 		for (int i = 0; i < n && !std::isfinite(last); i++) ys[i] = cl[i].y; // never sampled: keep the curve
-		if (p_path->get_height_mode() == 0 && p_path->get_path_mode() == 1) {
+		if (p_path->get_height_mode() == 0 && p_path->get_path_mode() == 1 && p_path->get_seat_low()) {
 			// a river on a side slope sits as low as the ground at its downhill edge (real ones do): seated on the centre line
 			// its downhill bank would be a thin ridge piled up beside the channel, which the water runs over
 			const std::vector<float> ws = p_path->widths_along(n);
@@ -1374,12 +1374,11 @@ static bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_t
 		if (p_path->get_height_mode() == 0) {
 			const std::vector<float> ground = ys; // P5: the unsmoothed ground, for the cut limit
 			std::vector<sc::RiverFall> cliffs; // keep_cliffs: the smoothing stops at them
-			if (p_path->get_path_mode() == 1) {
+			if (p_path->get_path_mode() == 1 && p_path->get_keep_cliffs()) {
 				float len = 0.f;
 				for (int i = 1; i < n; i++) len += Vector2(cl[i].x - cl[i - 1].x, cl[i].z - cl[i - 1].z).length();
 				sc::FallDetectParams fp;
-				fp.min_height = std::max(0.1f, p_path->get_fall_min_height());
-				fp.min_grade = std::tan(std::min(85.f, std::max(5.f, p_path->get_fall_min_angle())) * 0.017453293f);
+				// (a cliff: at least 0.6 m, about 42 degrees: FallDetectParams)
 				cliffs = sc::detect_falls(ground, len / (float)std::max(1, n - 1), fp);
 			}
 			const int window = (int)std::lround(0.5f * p_path->use_smoothing_length()); // samples are ~1 m apart

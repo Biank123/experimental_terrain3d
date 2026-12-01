@@ -1853,6 +1853,10 @@ int main() {
 		CHECK(f.size() == 1 && f[0].lip == 99 && f[0].foot == 100 && std::fabs(f[0].height - 1.5f) < 1e-4f, "fall: a 1.5 m step is found, lip to foot");
 		for (int i = 0; i < 200; i++) y[i] = 10.f - 0.2f * 0.5f * i; // a 20 % slope
 		CHECK(detect_falls(y, 0.5f, fp).empty(), "fall: a 20 % slope is rapids, not a fall");
+		for (int i = 0; i < 200; i++) y[i] = 50.f - 0.5f * 0.5f * i + 0.05f * ((i * 5) % 3); // 50 m down at 27 degrees, bumpy
+		CHECK(detect_falls(y, 0.5f, fp).empty(), "fall: a long 27 degree slope is a chute, not a waterfall");
+		for (int i = 0; i < 200; i++) y[i] = 50.f - 0.35f * i + (i % 8 == 0 ? 0.15f : 0.f); // 35 degrees
+		CHECK(detect_falls(y, 0.5f, fp).empty(), "fall: nor is a 35 degree one");
 		for (int i = 0; i < 200; i++) y[i] = i < 100 ? 10.f : 9.6f;
 		CHECK(detect_falls(y, 0.5f, fp).empty(), "fall: a 0.4 m step stays part of the surface");
 		for (int i = 0; i < 200; i++) y[i] = i < 60 ? 20.f : (i < 70 ? 20.f - 0.5f * (i - 60) : (i < 72 ? 15.f : (i < 82 ? 15.f - 0.5f * (i - 71) : 10.f)));
@@ -1880,32 +1884,6 @@ int main() {
 			for (int i = 140; i < 200; i++) same = same && std::fabs(g2[i] - was[i]) < 1e-4f;
 			CHECK(sf.size() == 1 && std::fabs(sf[0].height - 2.f) < 0.02f && same, "fall: a Fall point alone changes only the stretch below it");
 		}
-		FallParams q;
-		q.lip_y = 10.f; q.pool_y = 6.f; q.speed = 1.5f; q.foot = 1.f;
-		auto face = [](float s) { return s < 1.f ? 9.7f - 4.5f * s : 5.2f; };
-		auto pr = fall_profile(q, face);
-		bool down = true, clear = true;
-		for (size_t k = 1; k < pr.size(); k++) {
-			down = down && pr[k].y <= pr[k - 1].y && pr[k].s > pr[k - 1].s && pr[k].flow > pr[k - 1].flow;
-			clear = clear && pr[k].y >= face(pr[k].s);
-		}
-		CHECK(down && clear && pr.front().y == 10.f && pr.back().y == 6.f, "fall: the sheet runs from lip to pool, only down, never inside the rock");
-		CHECK(pr.back().s >= 1.2f, "fall: it lands past the rock's foot");
-		q.speed = 0.1f;
-		CHECK(fall_profile(q, face).back().s >= 1.2f, "fall: slow water clears a steep face too");
-		q.lip_y = 10.f; q.pool_y = 0.f; q.foot = 12.f; q.speed = 1.f; // 40 degrees, 10 m: a cascade
-		auto slope = [](float s) { return 9.8f - 9.8f * std::min(1.f, s / 12.f); };
-		pr = fall_profile(q, slope);
-		float off = 0.f;
-		for (const FallPoint &k : pr)
-			if (k.t > 0.3f && k.t < 0.95f) off = std::max(off, k.y - slope(k.s));
-		CHECK(off < 0.3f && std::fabs(pr.back().s - 12.f) < 0.01f, "fall: a long slope is followed, not jumped");
-		q.throw_mult = 0.f;
-		CHECK(!fall_profile(q, slope).empty() && std::isfinite(fall_profile(q, slope).back().y), "fall: no throw clings and stays finite");
-		q.pool_y = 10.f;
-		CHECK(fall_profile(q, slope).empty(), "fall: a drowned fall has no sheet");
-		CHECK(std::fabs(critical_depth(1.f) - 0.467f) < 0.01f, "fall: critical depth of 1 m2/s is 0.47 m");
-
 		// Terrain3D's displacement: 2 x scale x 0.04 / (uv scale) x (height - 0.5 + offset)
 		CHECK(std::fabs(t3d_displacement(1.f, 0.f, 1.f, 0.1f, 1.f) - 0.4f) < 1e-5f, "displacement: white at uv 0.1 rises 0.4 m");
 		CHECK(std::fabs(t3d_displacement(0.5f, 0.f, 1.f, 0.1f, 1.f)) < 1e-6f, "displacement: mid grey does not move");

@@ -263,17 +263,11 @@
 		<member name="water_debug_view" type="int" setter="set_water_debug_view" getter="get_water_debug_view" default="0">
 			Shows what the water mesh holds instead of the water: flow direction, speed, depth, foam or steepness. Editor only, not saved.
 		</member>
-		<member name="fall_whiteness" type="float" setter="set_fall_whiteness" getter="get_fall_whiteness" default="1.0">
-			How white the falling water is.
-		</member>
-		<member name="fall_breakup" type="float" setter="set_fall_breakup" getter="get_fall_breakup" default="0.5">
-			How much the sheet tears into strands on its way down.
-		</member>
 		<member name="point_flow_speeds" type="PackedFloat32Array" setter="set_point_flow_speeds" getter="get_point_flow_speeds" default="PackedFloat32Array()">
 			Per curve point, the current's speed (1 = normal; below 0 = not set) of fixed-level water. Set it with [b]Speed[/b] in the Path tools panel.
 		</member>
 		<member name="sim_quality" type="int" setter="set_sim_quality" getter="get_sim_quality" default="1">
-			How finely the water is simulated: about 6, 12 or 20 cells across the narrowest river (never coarser than the terrain, never under 0.25 m). Everything else (bed roughness from the slope, time, smoothing, waterfalls) is worked out by itself.
+			How finely the water is simulated: about 6, 12 or 20 cells across the narrowest river (never coarser than the terrain, never under 0.25 m). [member sim_resolution] overrides it.
 		</member>
 		<member name="sim_obstacle_group" type="StringName" setter="set_sim_obstacle_group" getter="get_sim_obstacle_group" default="&amp;&quot;&quot;">
 			Name of a node group. Meshes in it (MeshInstance3D and MultiMeshInstance3D, and those under them) stand in the water and the flow goes around them. Rocks may be open shells without a bottom (photoscans), as long as their rim reaches the ground all around. What water can get under, like bridges, is ignored.
@@ -289,6 +283,45 @@
 		</member>
 		<member name="sim_start_dry" type="bool" setter="set_sim_start_dry" getter="get_sim_start_dry" default="true">
 			Start with an empty channel, so the live view shows the river flooding in from its spring. Takes longer to settle.
+		</member>
+		<member name="keep_cliffs" type="bool" setter="set_keep_cliffs" getter="get_keep_cliffs" default="true">
+			Rivers, Follow terrain: the height smoothing stops at cliffs (drops of at least 0.6 m, about 42 degrees or steeper), so they stay cliffs.
+		</member>
+		<member name="seat_low" type="bool" setter="set_seat_low" getter="get_seat_low" default="true">
+			Rivers, Follow terrain: on a side slope the bed sits as low as the ground at its downhill edge, so the bank there isn't a thin ridge.
+		</member>
+		<member name="sim_resolution" type="float" setter="set_sim_resolution" getter="get_sim_resolution" default="0.0">
+			Size of a simulation cell in metres. 0 = from [member sim_quality].
+		</member>
+		<member name="sim_corridor" type="float" setter="set_sim_corridor" getter="get_sim_corridor" default="6.0">
+			How far beyond the banks (metres) the simulation reaches.
+		</member>
+		<member name="sim_max_time" type="float" setter="set_sim_max_time" getter="get_sim_max_time" default="900.0">
+			The most simulated seconds a simulation runs. It usually settles earlier.
+		</member>
+		<member name="sim_roughness" type="float" setter="set_sim_roughness" getter="get_sim_roughness" default="0.0">
+			How rough the bed is (Manning's n): rougher = deeper, slower, calmer water. 0 = from the slope (0.04 on gentle stretches to 0.13 on steep ones).
+		</member>
+		<member name="sim_solver" type="int" setter="set_sim_solver" getter="get_sim_solver" default="0">
+			Where the simulation runs: the graphics card (the CPU when that isn't possible), or the CPU.
+		</member>
+		<member name="sim_source_width" type="float" setter="set_sim_source_width" getter="get_sim_source_width" default="1.0">
+			Width of the spring, relative to the channel's.
+		</member>
+		<member name="sim_smoothing_width" type="int" setter="set_sim_smoothing_width" getter="get_sim_smoothing_width" default="2">
+			How many times the simulated surface is smoothed for display.
+		</member>
+		<member name="sim_smoothing_cutoff" type="float" setter="set_sim_smoothing_cutoff" getter="get_sim_smoothing_cutoff" default="0.5">
+			Cells further apart in height than this (metres) are not smoothed together. 0 = smooth everything.
+		</member>
+		<member name="sim_match_path_height" type="float" setter="set_sim_match_path_height" getter="get_sim_match_path_height" default="0.0">
+			Pulls the simulated surface toward the path's fixed level: 0 = as simulated, 1 = the path's level.
+		</member>
+		<member name="sim_remove_outside" type="float" setter="set_sim_remove_outside" getter="get_sim_remove_outside" default="0.0">
+			Hides simulated water outside the channel: 0 = show all, 1 = only inside the path's width.
+		</member>
+		<member name="sim_limit_climb" type="bool" setter="set_sim_limit_climb" getter="get_sim_limit_climb" default="true">
+			Nothing is drawn above the river's own level beside it, so films on the banks don't show.
 		</member>
 		<member name="sim_discharge" type="float" setter="set_sim_discharge" getter="get_sim_discharge" default="0.0">
 			How much water flows into the river at its first point, in m³/s (a stream: 0.1 to 1; a small river: 1 to 10; a big river: 50 and more). 0 = from the channel: width x [member water_level] x 0.8 m/s.

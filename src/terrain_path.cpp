@@ -55,6 +55,7 @@ struct TerrainPath::SimJob {
 	std::vector<int> owner; // nearest river per cell (spill, overflow)
 	std::vector<int> mesh_owner; // the river whose mesh the cell goes to (a network's main river for all of it)
 	std::vector<int> merged; // per member: the member whose mesh carries its water (-1 = its own)
+	std::vector<float> path_level; // per cell: the path's fixed water level there
 	std::vector<int> sample; // per cell: the nearest sample of its river's centre line
 	std::vector<int> samples; // per river: how many
 	std::vector<float> outside; // per cell: metres beyond the channel's edge (< 0 inside)
@@ -751,8 +752,6 @@ void TerrainPath::push_water_params() {
 	set("reflectivity_mult", water_reflectivity);
 	set("caustics_mult", water_caustics);
 	set("shore_mult", water_shore_softness);
-	set("fall_white_mult", fall_whiteness);
-	set("fall_breakup", fall_breakup);
 	set("debug_view", (float)water_debug_view);
 	if (water_preset == 0) { // the material's colour
 		set("river_absorption", Vector3(-1.f, -1.f, -1.f));
@@ -880,11 +879,7 @@ void TerrainPath::rebuild_surface_mesh() {
 		return;
 	}
 	TerrainScatter *ts = get_scatter();
-	// waterfalls: each gets a sheet of its own; rows close enough to start it at the lip
-	std::vector<FallSite> falls;
-	if (mesh_type == 2 && !preview_build) falls = find_falls(water_flow_direction == 1);
-	const float row_spacing = falls.empty() ? mesh_spacing : std::min(mesh_spacing, 0.5f);
-	const PackedVector3Array cl = get_centerline(std::max(0.25f, row_spacing));
+	const PackedVector3Array cl = get_centerline(std::max(0.25f, mesh_spacing));
 	const int n = cl.size();
 	if (n < 2) {
 		surface_mesh.unref();
@@ -945,7 +940,7 @@ void TerrainPath::rebuild_surface_mesh() {
 	if (disp) { // a bed whose texture is raised or sunk as a whole takes the water with it; its bumps don't move the surface
 		std::vector<float> dm(n);
 		for (int i = 0; i < n; i++) dm[i] = disp->at(cl[i].x, cl[i].z);
-		sc::smooth_heights(dm, std::max(1, (int)std::lround(4.f / std::max(0.05f, row_spacing))));
+		sc::smooth_heights(dm, std::max(1, (int)std::lround(4.f / std::max(0.05f, mesh_spacing))));
 		for (int i = 0; i < n; i++) lvl[i] += dm[i];
 	}
 	if (water && is_branch()) {
@@ -1012,51 +1007,6 @@ void TerrainPath::rebuild_surface_mesh() {
 			}
 		}
 	}
-	// falls: the level above runs to the lip (drawn down as it speeds up), the level below starts at the face
-	struct RowFall {
-		int a, b; // rows of the lip and the foot (path order reversed when the water flows upstream)
-		const FallSite *site;
-		float lip, pool, depth;
-		std::vector<sc::FallPoint> prof;
-	};
-	std::vector<RowFall> rfs;
-	std::vector<uint8_t> cut_after(n, 0); // no quads between this row and the next: a fall's sheet goes there
-	std::vector<int> edge_from(n, -1); // rows inside a fall's face take the foot's width
-	const bool rev = water_flow_direction == 1;
-	auto R = [&](int k) { return rev ? n - 1 - k : k; }; // k-th row going with the water
-	if (!falls.empty()) {
-		auto dist = [&](int k) { return rev ? along[n - 1] - along[R(k)] : along[k]; };
-		int k0 = 0;
-		for (const FallSite &f : falls) {
-			int a = k0;
-			while (a + 1 < n && dist(a + 1) <= f.along + 0.01f) a++;
-			int b = a + 1;
-			while (b < n - 1 && dist(b) < f.along + f.foot) b++;
-			if (b >= n || a >= b) continue;
-			RowFall rf;
-			rf.a = a;
-			rf.b = b;
-			rf.site = &f;
-			rf.depth = std::max(0.02f, water_level * std::min(1.f, std::max(0.05f, fall_lip_depth)));
-			rf.lip = std::min(lvl[R(a)], lvl[R(a)] - water_level + rf.depth);
-			rf.pool = lvl[R(b)];
-			int e = b;
-			while (e + 1 < n && dist(e) < dist(b) + 2.f) e++;
-			for (int k = b; k <= e; k++) rf.pool = std::min(rf.pool, lvl[R(k)]);
-			if (rf.lip - rf.pool < 0.5f * fall_min_height) continue; // drowned: the pool stands up to the lip
-			const float down = lvl[R(a)] - rf.lip, over = std::max(1.f, 3.f * water_level);
-			for (int k = a; k >= k0 && k >= 0; k--) {
-				const float t = (dist(a) - dist(k)) / over;
-				if (t >= 1.f) break;
-				lvl[R(k)] -= down * (1.f - t) * (1.f - t);
-			}
-			for (int k = a + 1; k <= e; k++) lvl[R(k)] = rf.pool;
-			for (int k = a + 1; k < b; k++) edge_from[R(k)] = R(b);
-			cut_after[rev ? R(a + 1) : a] = 1;
-			rfs.push_back(rf);
-			k0 = b;
-		}
-	}
 	for (int i = 0; i < n; i++) {
 		const float hw = 0.5f * ws[i];
 		if (!water || preview_build) { // P6 preview: the channel isn't carved here yet, a fixed width
@@ -1076,11 +1026,6 @@ void TerrainPath::rebuild_surface_mesh() {
 			(side == 0 ? el : er)[i] = e + mesh_extra_width; // a little under the bank, so no gap shows
 		}
 	}
-	for (int i = 0; i < n; i++)
-		if (edge_from[i] >= 0) {
-			el[i] = el[edge_from[i]];
-			er[i] = er[edge_from[i]];
-		}
 	if (water) { // calm the edges a little along the path
 		auto smooth = [&](std::vector<float> &v) {
 			std::vector<float> o(v.size());
@@ -1109,11 +1054,11 @@ void TerrainPath::rebuild_surface_mesh() {
 	if (water) {
 		std::vector<float> g(n, 0.f);
 		for (int i = 0; i < n; i++) {
-			const int a = i > 0 && !cut_after[i - 1] ? i - 1 : i, b = i + 1 < n && !cut_after[i] ? i + 1 : i; // not across a fall
+			const int a = std::max(0, i - 1), b = std::min(n - 1, i + 1);
 			const float run = along[b] - along[a];
 			g[i] = run > 1e-4f ? std::fabs(lvl[b] - lvl[a]) / run : 0.f;
 		}
-		const int win = std::max(1, (int)std::lround(2.f / std::max(0.25f, row_spacing))); // about +-2 m
+		const int win = std::max(1, (int)std::lround(2.f / std::max(0.25f, mesh_spacing))); // about +-2 m
 		for (int i = 0; i < n; i++) {
 			float s = 0.f;
 			int c = 0;
@@ -1126,27 +1071,7 @@ void TerrainPath::rebuild_surface_mesh() {
 	st.instantiate();
 	st->begin(Mesh::PRIMITIVE_TRIANGLES);
 	if (water) st->set_custom_format(0, SurfaceTool::CUSTOM_RGBA_FLOAT); // flow x, flow y (UV2 space), speed, steepness
-	if (water) st->set_custom_format(1, SurfaceTool::CUSTOM_RGBA_FLOAT); // foam, depth, 1 = a fall's sheet, 0 lip .. 1 landing
 	const float uvs = std::max(0.01f, uv_scale);
-	// the sheets' side views, and the foam where they land
-	std::vector<float> impact(n, 0.f);
-	for (RowFall &rf : rfs) {
-		const FallSite &f = *rf.site;
-		sc::FallParams fp;
-		fp.lip_y = rf.lip;
-		fp.pool_y = rf.pool;
-		fp.speed = std::sqrt(9.81f * rf.depth); // critical over the lip
-		fp.foot = f.foot;
-		fp.throw_mult = fall_throw;
-		fp.thickness = fall_thickness;
-		rf.prof = sc::fall_profile(fp, [&](float sd) { return HD(f.lip.x + f.dir.x * sd, f.lip.y + f.dir.y * sd, -1e30f); });
-		if (rf.prof.empty()) continue;
-		const float land = f.along + rf.prof.back().s, reach = std::max(0.5f, fall_impact_length);
-		for (int k = rf.a + 1; k < n; k++) {
-			const float d = std::fabs((rev ? along[n - 1] - along[R(k)] : along[k]) - land);
-			if (d < reach) impact[R(k)] = std::max(impact[R(k)], std::min(1.f, fall_impact_foam * std::min(1.f, 0.4f + 0.3f * (rf.lip - rf.pool)) * (1.f - d / reach) * (1.f - d / reach) * 1.6f));
-		}
-	}
 	const std::vector<float> speeds = flow_speeds_along(n);
 	for (int i = 0; i < n; i++) {
 		for (int j = 0; j <= segs; j++) {
@@ -1159,14 +1084,12 @@ void TerrainPath::rebuild_surface_mesh() {
 			st->set_color(Color(1.f, 1.f, 1.f, 1.f - std::fabs(2.f * q - 1.f))); // alpha 1 at the centre, 0 at the edges
 			if (water) {
 				st->set_custom(0, Color(0.f, flow_sign, std::max(0.01f, speeds[i]), steep[i]));
-				st->set_custom(1, Color(impact[i], 0.f, 0.f, 0.f));
 			}
 			st->add_vertex(Vector3(x, y, z));
 		}
 	}
 	const int row = segs + 1;
 	for (int i = 0; i + 1 < n; i++) {
-		if (cut_after[i]) continue;
 		for (int j = 0; j < segs; j++) {
 			const int a = i * row + j, b = (i + 1) * row + j, c = i * row + j + 1, d = (i + 1) * row + j + 1;
 			st->add_index(a); // clockwise seen from above = front face in Godot
@@ -1176,14 +1099,6 @@ void TerrainPath::rebuild_surface_mesh() {
 			st->add_index(d);
 			st->add_index(b);
 		}
-	}
-	int count = n * row;
-	for (const RowFall &rf : rfs) {
-		const int i = R(rf.a);
-		const float hl = std::max(0.2f, (rev ? er[i] : el[i]) - mesh_extra_width), hr = std::max(0.2f, (rev ? el[i] : er[i]) - mesh_extra_width);
-		const Vector2 side(-rf.site->dir.y, rf.site->dir.x);
-		const Vector2 at(cl[i].x, cl[i].z); // the lip row itself, so the sheet joins the surface above
-		emit_fall_sheet(st.ptr(), count, at, rf.site->dir, side, hl, hr, rf.prof, [&](float) { return rf.lip; }, [&](float x, float z) { return HD(x, z, -1e30f); }, false);
 	}
 	st->generate_normals();
 	st->generate_tangents();
@@ -1240,7 +1155,7 @@ void TerrainPath::_on_sim_result_changed() {
 	update_gizmos();
 }
 
-// ------------------------------------------------------------------ waterfalls
+// ------------------------------------------------------------------ per-point settings, the drawn ground
 bool TerrainPath::has_fall_point() const {
 	const Ref<Curve3D> c = get_curve();
 	const int n = c.is_valid() ? (int)c->get_point_count() : 0;
@@ -1287,107 +1202,13 @@ std::unique_ptr<GroundDisplacement> TerrainPath::make_displacement() const {
 	return g->active() ? std::move(g) : nullptr;
 }
 
-// Where the carved bed drops steeply, going along the path (p_reverse: the other way).
-std::vector<TerrainPath::FallSite> TerrainPath::find_falls(bool p_reverse) const {
-	std::vector<FallSite> out;
-	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
-	if (!ts) return out;
-	PackedVector3Array cl = get_centerline(0.25f);
-	if (cl.size() < 3) return out;
-	std::vector<float> ws = widths_along(cl.size());
-	if (p_reverse) {
-		cl.reverse();
-		std::reverse(ws.begin(), ws.end());
+void TerrainPath::on_sim_look_changed() {
+	if (!is_inside_tree()) return;
+	if (!sim_active) {
+		on_mesh_setting_changed();
+		return;
 	}
-	// evenly along the ground (the curve's own samples bunch up where it dives)
-	const float ds = 0.5f;
-	std::vector<Vector2> pos;
-	std::vector<float> bed, hw;
-	float acc = 0.f, next = 0.f;
-	for (int i = 0; i < cl.size(); i++) {
-		const Vector2 b(cl[i].x, cl[i].z);
-		const Vector2 a = i > 0 ? Vector2(cl[i - 1].x, cl[i - 1].z) : b;
-		const float seg = a.distance_to(b);
-		while (next <= acc + seg + 1e-5f) {
-			const Vector2 p = seg > 1e-6f ? a.lerp(b, std::min(1.f, std::max(0.f, (next - acc) / seg))) : b;
-			const float h = ts->get_terrain_height(Vector3(p.x, 0.f, p.y));
-			pos.push_back(p);
-			bed.push_back(h);
-			hw.push_back(0.5f * ws[i]);
-			next += ds;
-		}
-		acc += seg;
-	}
-	sc::FallDetectParams dp;
-	dp.min_height = std::max(0.1f, fall_min_height);
-	dp.min_grade = std::tan(std::min(85.f, std::max(5.f, fall_min_angle)) * 0.017453293f);
-	for (const sc::RiverFall &f : sc::detect_falls(bed, ds, dp)) {
-		FallSite s;
-		s.lip = pos[f.lip];
-		Vector2 d = pos[f.foot] - pos[f.lip];
-		s.foot = std::max(0.25f, (float)d.length());
-		s.dir = d.length() > 1e-5f ? d.normalized() : Vector2(0.f, 1.f);
-		s.bed_lip = bed[f.lip];
-		s.bed_foot = bed[f.foot];
-		s.along = (float)f.lip * ds;
-		s.hw = hw[f.lip];
-		out.push_back(s);
-	}
-	return out;
-}
-
-TypedArray<Dictionary> TerrainPath::get_waterfalls() const {
-	TypedArray<Dictionary> a;
-	if (path_mode != 1 && mesh_type != 2) return a;
-	for (const FallSite &f : find_falls(!sim_active && water_flow_direction == 1)) {
-		Dictionary d;
-		d["position"] = Vector3(f.lip.x, f.bed_lip, f.lip.y);
-		d["direction"] = Vector3(f.dir.x, 0.f, f.dir.y);
-		d["height"] = f.bed_lip - f.bed_foot;
-		d["width"] = 2.f * f.hw;
-		a.push_back(d);
-	}
-	return a;
-}
-
-// Adds a fall's sheet to the mesh: rows of p_prof from p_at (the lip's middle) along p_dir, p_hl / p_hr metres wide to the
-// left and right. p_lip_y(lateral): the water's height along the lip; p_ground(x, z): the rock.
-void TerrainPath::emit_fall_sheet(SurfaceTool *p_st, int &r_count, const Vector2 &p_at, const Vector2 &p_dir, const Vector2 &p_side, float p_hl, float p_hr,
-		const std::vector<sc::FallPoint> &p_prof, const std::function<float(float)> &p_lip_y, const std::function<float(float, float)> &p_ground, bool p_normals) const {
-	if (p_prof.size() < 2) return;
-	const int segs = std::max(4, std::min(48, (int)std::ceil((p_hl + p_hr) / 0.75f)));
-	const float lip0 = p_prof.front().y, uvs = std::max(0.01f, uv_scale);
-	std::vector<float> over(segs + 1);
-	for (int j = 0; j <= segs; j++) over[j] = p_lip_y(p_hl - (p_hl + p_hr) * (float)j / (float)segs) - lip0;
-	for (size_t i = 0; i < p_prof.size(); i++) {
-		const sc::FallPoint &q = p_prof[i];
-		const float wide = 1.f + (std::max(0.1f, fall_width) - 1.f) * q.t;
-		const sc::FallPoint &pa = p_prof[i > 0 ? i - 1 : 0], &pb = p_prof[std::min(p_prof.size() - 1, i + 1)];
-		const Vector3 nn = Vector3(-p_dir.x * (pb.y - pa.y), std::max(1e-3f, pb.s - pa.s), -p_dir.y * (pb.y - pa.y)).normalized();
-		for (int j = 0; j <= segs; j++) {
-			const float u = (float)j / (float)segs;
-			const float lat = (p_hl - (p_hl + p_hr) * u) * wide;
-			const float x = p_at.x + p_dir.x * q.s + p_side.x * lat, z = p_at.y + p_dir.y * q.s + p_side.y * lat;
-			float y = q.y + over[j] * (1.f - q.t);
-			const float rock = p_ground(x, z);
-			// off the rock, but never above the water it comes from (the banks beside it are higher)
-			if (std::isfinite(rock) && q.t > 0.02f && q.t < 0.98f) y = std::max(y, std::min(lip0 + over[j], rock + fall_thickness * 0.7f));
-			p_st->set_uv(Vector2(u, q.flow / uvs));
-			p_st->set_uv2(Vector2(-lat, q.flow));
-			p_st->set_color(Color(1.f, 1.f, 1.f, 1.f - std::fabs(2.f * u - 1.f)));
-			p_st->set_custom(0, Color(0.f, 1.f, 1.f, 1.f));
-			p_st->set_custom(1, Color(0.f, 0.f, 1.f, q.t));
-			if (p_normals) p_st->set_normal(nn);
-			p_st->add_vertex(Vector3(x, y, z));
-		}
-	}
-	const int row = segs + 1;
-	for (int i = 0; i + 1 < (int)p_prof.size(); i++)
-		for (int j = 0; j < segs; j++) {
-			const int a = r_count + i * row + j, b = a + row, c = a + 1, d = b + 1;
-			for (int k : { a, c, b, c, d, b }) p_st->add_index(k);
-		}
-	r_count += (int)p_prof.size() * row;
+	if (last_job && !sim_stale && !sim_in_master) build_sim_mesh(*last_job, last_index);
 }
 
 // ------------------------------------------------------------------ P4: river simulation
@@ -1424,6 +1245,9 @@ String TerrainPath::compute_sim_signature() const {
 	}
 	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
 	// (only when they differ from the defaults, so simulations made before these settings stay valid)
+	s += String::num(use_max_cut(), 3) + String::num(use_bank_angle(), 3) + String::num(use_smoothing_length(), 3) + String::num(use_steep_narrowing(), 3) + String::num((int)use_downhill() + 2 * (int)keep_cliffs + 4 * (int)seat_low + 8 * use_bed_shape());
+	if (sim_resolution != 0.f || sim_corridor != 6.f || sim_roughness != 0.f || sim_source_width != 1.f || sim_solver != 0)
+		s += "sim:" + String::num(sim_resolution, 3) + "," + String::num(sim_corridor, 3) + "," + String::num(sim_roughness, 4) + "," + String::num(sim_source_width, 3) + "," + String::num(sim_solver);
 	if (!String(sim_obstacle_group).is_empty()) s += "obs:" + String(sim_obstacle_group) + String::num(sim_obstacle_dilation, 3);
 	if (ts) s += GroundDisplacement::signature(ts->get_terrain_object(), water_displacement);
 	const PackedVector3Array cl = get_centerline(5.f);
@@ -1648,7 +1472,7 @@ bool TerrainPath::start_simulation() {
 	for (Member &m : mem) narrow = std::min(narrow, m.p->width);
 	static const float ACROSS[] = { 6.f, 12.f, 20.f };
 	const float want = std::max(0.25f, narrow / ACROSS[std::min(2, std::max(0, sim_quality))]);
-	float cell = std::max(0.25f, vs / std::min(8.f, std::max(1.f, std::ceil(vs / want - 0.01f))));
+	float cell = sim_resolution > 0.f ? std::max(0.25f, sim_resolution) : std::max(0.25f, vs / std::min(8.f, std::max(1.f, std::ceil(vs / want - 0.01f))));
 	float x0 = 1e30f, x1 = -1e30f, z0 = 1e30f, z1 = -1e30f;
 	for (Member &m : mem) {
 		const int n = m.cl.size();
@@ -1725,7 +1549,8 @@ bool TerrainPath::start_simulation() {
 			}
 	}
 	// how rough the bed is: from its slope, along each river (over +-10 m, so a fall doesn't count as a slope by itself)
-	S.manning_at.assign((size_t)nx * nz, 0.05f);
+	S.manning = std::min(0.5f, std::max(0.01f, sim_roughness > 0.f ? sim_roughness : 0.05f));
+	S.manning_at.assign((size_t)nx * nz, S.manning);
 	std::vector<std::vector<float>> rough(mem.size());
 	for (size_t k = 0; k < mem.size(); k++) {
 		const Member &m = mem[k];
@@ -1734,11 +1559,12 @@ bool TerrainPath::start_simulation() {
 		for (int i = 0; i < n; i++) {
 			const int a = std::max(0, i - 10), b = std::min(n - 1, i + 10);
 			const float run = Vector2(m.cl[b].x - m.cl[a].x, m.cl[b].z - m.cl[a].z).length();
-			rough[k][i] = sc::RiverSim::natural_roughness(run > 1e-3f ? std::fabs(m.bed[a] - m.bed[b]) / run : 0.f, 0.5f * m.p->water_level);
+			rough[k][i] = m.p->sim_roughness > 0.f ? m.p->sim_roughness : sc::RiverSim::natural_roughness(run > 1e-3f ? std::fabs(m.bed[a] - m.bed[b]) / run : 0.f, 0.5f * m.p->water_level);
 		}
 		sc::smooth_heights(rough[k], 8);
 	}
 	job->sample.assign((size_t)nx * nz, -1);
+	job->path_level.assign((size_t)nx * nz, NAN);
 	job->samples.clear();
 	for (Member &m : mem) job->samples.push_back(m.cl.size());
 	job->outside.assign((size_t)nx * nz, 0.f);
@@ -1747,6 +1573,7 @@ bool TerrainPath::start_simulation() {
 		if (k < 0) continue;
 		const int s = mem[k].nearest[i];
 		job->sample[i] = s;
+		job->path_level[i] = mem[k].bed[s] + mem[k].p->water_level;
 		S.manning_at[i] = rough[k][s];
 		job->outside[i] = mem[k].dist[i] - 0.5f * mem[k].ws[s];
 	}
@@ -1784,7 +1611,7 @@ bool TerrainPath::start_simulation() {
 		const int src_samples = std::max(2, (int)std::ceil(2.f * cell));
 		const float hw = 0.5f * m.ws[s];
 		if (m.dist[i] <= hw && !sim_start_dry) S.d[i] = std::max(0.f, m.bed[s] + m.p->water_level - S.b[i]);
-		if (s <= src_samples && m.dist[i] <= std::max(hw, cell)) {
+		if (s <= src_samples && m.dist[i] <= std::max(hw * std::min(2.f, std::max(0.05f, m.p->sim_source_width)), cell)) {
 			S.kind[i] = sc::RiverSim::SOURCE;
 			nsrc[k]++;
 		} else if (!m.tributary && s >= n - 1 - src_samples && m.dist[i] <= hw + m.p->shoulder_width) {
@@ -1840,7 +1667,7 @@ bool TerrainPath::start_simulation() {
 		m.p->sim_job = job; // all of them show the progress; this one runs and finishes it
 		m.p->sim_message = String();
 	}
-	job->solver = 0;
+	job->solver = sim_solver == 1 ? 1 : 0;
 	job->live = sim_live_preview && Engine::get_singleton()->is_editor_hint();
 	job->live_speed = job->live ? std::max(0.f, sim_live_speed) : 0.f;
 	job->want.store(job->live);
@@ -2103,10 +1930,6 @@ void TerrainPath::apply_sim_result(const SimJob &p_job, int p_index) {
 	static const char *SOLVERS[] = { " on the GPU", " on the CPU", " (simple)" };
 	sim_message = String("Simulated ") + String::num_int64((int64_t)std::lround(S.time)) + " s" + SOLVERS[p_job.solver] + (S.steady() ? ", steady" : ", not yet steady (raise sim_max_time)") +
 			(others > 0 ? String(", with ") + String::num_int64(others) + (others == 1 ? " other river" : " other rivers") : String()) +
-			(falls_shown > 0 ? String(", ") + String::num_int64(falls_shown) + (falls_shown == 1 ? " waterfall" : " waterfalls") : String()) +
-			(falls_dry > 0 ? String(", ") + String::num_int64(falls_dry) + " dry at the lip" : String()) +
-			(falls_drowned > 0 ? String(", ") + String::num_int64(falls_drowned) + " drowned by the pool" : String()) +
-			(!sim_in_master && falls_shown + falls_dry + falls_drowned == 0 ? String(", no waterfalls found") : String()) +
 			(sim_spill > 0.02f ? String(", ") + String::num_int64((int64_t)std::lround(100.f * sim_spill)) + " % overflows" : String());
 	UtilityFunctions::print("TerrainPath '", get_name(), "': ", sim_message, ".");
 	if (p_index == 0 && !p_job.note.is_empty()) UtilityFunctions::push_warning("TerrainPath '", get_name(), "': simulated on the CPU instead of the GPU: ", p_job.note, ".");
@@ -2366,7 +2189,13 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 			if (c > 0) level[k][q] = s / (float)c;
 		}
 	}
+	if (sim_remove_outside > 0.f) { // only the water within this far of the channel
+		const float keep = (1.f - std::min(1.f, sim_remove_outside)) * (shoulder_width + std::max(0.f, sim_corridor)) + 0.5f * S.cell;
+		for (int i : S.cells)
+			if (p_job.outside[i] > keep) wet[i] = 0;
+	}
 	auto level_at = [&](int i) {
+		if (!sim_limit_climb) return 1e30f;
 		const int k = p_job.owner[i], q = p_job.sample[i];
 		return k >= 0 && q >= 0 && q < (int)level[k].size() && std::isfinite(level[k][q]) ? level[k][q] : 1e30f;
 	};
@@ -2386,28 +2215,6 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 		else if (out > 0.f && S.d[i] < 0.12f) wet[i] = 0; // a film beside the channel
 		else if (out > -0.25f * S.cell && S.b[i] + S.d[i] > lv + 0.5f) wet[i] = 0;
 	}
-	// waterfalls of this river and (a network) its branches
-	std::vector<FallSite> falls;
-	{
-		std::vector<TerrainPath *> net;
-		collect_network(net);
-		for (TerrainPath *p : net) {
-			const std::vector<FallSite> f = p->find_falls(false);
-			falls.insert(falls.end(), f.begin(), f.end());
-		}
-	}
-	// the cells near a fall: f(cell, s downstream of the lip, lateral)
-	auto near_fall = [&](const FallSite &f, float s0, float s1, float side, auto &&fn) {
-		const float r = std::max(std::fabs(s0), std::fabs(s1)) + side + S.cell;
-		const int x0 = std::max(0, (int)((f.lip.x - r - S.ox) / S.cell)), x1 = std::min(nx - 1, (int)((f.lip.x + r - S.ox) / S.cell) + 1);
-		const int z0 = std::max(0, (int)((f.lip.y - r - S.oz) / S.cell)), z1 = std::min(nz - 1, (int)((f.lip.y + r - S.oz) / S.cell) + 1);
-		for (int z = z0; z <= z1; z++)
-			for (int x = x0; x <= x1; x++) {
-				const Vector2 q(S.ox + x * S.cell - f.lip.x, S.oz + z * S.cell - f.lip.y);
-				const float sd = q.dot(f.dir), lat = q.dot(Vector2(-f.dir.y, f.dir.x));
-				if (sd >= s0 && sd <= s1 && std::fabs(lat) <= side) fn(S.idx(x, z), sd, lat);
-			}
-	};
 	// surface: thin sheets (rapids) lifted to at least MIN_SHOWN above the ground, so the water and the terrain don't
 	// flicker through each other; then smoothed twice over the wet 3x3 (the grid's steps would show), never below that
 	const float MIN_SHOWN = 0.06f;
@@ -2415,6 +2222,10 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 	for (int i : S.cells)
 		if (wet[i]) {
 			surf[i] = std::min(S.b[i] + std::max(S.d[i], MIN_SHOWN), level_at(i) + lap_at(i));
+			if (sim_match_path_height > 0.f && p_job.sample[i] >= 0 && drop[i] < 0.5f) { // toward the path's own level
+				const float to = p_job.path_level[i];
+				if (std::isfinite(to)) surf[i] = std::max(S.b[i] + 0.5f * MIN_SHOWN, surf[i] + (to - surf[i]) * std::min(1.f, sim_match_path_height));
+			}
 			fu[i] = S.u[i];
 			fv[i] = S.v[i];
 			inset[i] = 1;
@@ -2459,125 +2270,6 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 			}
 		for (int i : S.cells)
 			if (wet[i]) surf[i] = std::min(tmp[i], level_at(i) + lap_at(i));
-	}
-	// falls: measured on the surface as it is, then the water under each sheet sinks to its pool's level (into the rock)
-	struct SimFall {
-		Vector2 at;
-		const FallSite *site;
-		float hl, hr, back, mid = 0.f;
-		std::vector<sc::FallPoint> prof;
-		std::vector<float> lip; // along the lip from +hl to -hr
-	};
-	std::vector<SimFall> sfs;
-	falls_shown = falls_dry = falls_drowned = 0;
-	if (!falls.empty()) {
-		const std::vector<float> whole = surf;
-		auto sample = [&](const Vector2 &p, float &r_y, float &r_sp, const Vector2 &p_dir) { // wet cells only
-			const float fx = (p.x - S.ox) / S.cell, fz = (p.y - S.oz) / S.cell;
-			const int x0 = (int)std::floor(fx), z0 = (int)std::floor(fz);
-			float w = 0.f, y = 0.f, sp = 0.f;
-			for (int k = 0; k < 4; k++) {
-				const int xx = x0 + (k & 1), zz = z0 + (k >> 1);
-				if (!in(xx, zz) || !wet[S.idx(xx, zz)]) continue;
-				const float wk = ((k & 1) ? fx - x0 : 1.f - fx + x0) * ((k >> 1) ? fz - z0 : 1.f - fz + z0);
-				y += whole[S.idx(xx, zz)] * wk;
-				sp += (fu[S.idx(xx, zz)] * p_dir.x + fv[S.idx(xx, zz)] * p_dir.y) * wk;
-				w += wk;
-			}
-			if (w < 0.35f) return false;
-			r_y = y / w;
-			r_sp = sp / w;
-			return true;
-		};
-		TerrainScatter *ts = get_scatter();
-		const std::unique_ptr<GroundDisplacement> disp = make_displacement();
-		auto rock = [&](float x, float z) {
-			const float h = ts ? ts->get_terrain_height(Vector3(x, 0.f, z)) : NAN;
-			return std::isfinite(h) ? h + (disp ? disp->at(x, z) : 0.f) : -1e30f;
-		};
-		for (const FallSite &f : falls) {
-			const Vector2 side(-f.dir.y, f.dir.x);
-			SimFall sf;
-			sf.site = &f;
-			sf.back = S.cell; // starts a cell upstream, where the surface still is whole: from the lip on that sinks into the rock
-			sf.at = f.lip - f.dir * sf.back;
-			float y0, sp0;
-			const float reach = f.hw + shoulder_width + 1.f;
-			float mid = 0.f; // where the water goes over: the centre line, or the nearest wet place beside it
-			bool found = sample(sf.at, y0, sp0, f.dir);
-			for (float d = 0.25f; !found && d <= reach; d += 0.25f)
-				for (float sg : { 1.f, -1.f })
-					if (!found && sample(sf.at + side * (sg * d), y0, sp0, f.dir)) {
-						found = true;
-						mid = sg * d;
-					}
-			if (!found) {
-				falls_dry++;
-				continue;
-			}
-			sf.at += side * mid;
-			const Vector2 lip = f.lip + side * mid;
-			auto extent = [&](float sg) {
-				float e = 0.f, y, sp;
-				for (float d = 0.25f; d <= reach && sample(sf.at + side * (sg * d), y, sp, f.dir); d += 0.25f) e = d;
-				return std::max(0.25f, e);
-			};
-			sf.hl = extent(1.f);
-			sf.hr = extent(-1.f);
-			const int segs = 32;
-			float sum = 0.f, speed = 0.f;
-			int c = 0;
-			for (int j = 0; j <= segs; j++) {
-				float y = y0, sp = sp0;
-				if (sample(sf.at + side * (sf.hl - (sf.hl + sf.hr) * (float)j / segs), y, sp, f.dir)) {
-					sum += y;
-					speed += std::max(0.f, sp);
-					c++;
-				}
-				sf.lip.push_back(y + 0.01f);
-			}
-			float pool = 0.f;
-			int pc = 0;
-			for (float d : { 0.5f, 1.f, 1.5f, 2.f })
-				for (float l : { -0.5f, 0.f, 0.5f }) {
-					float y, sp;
-					if (sample(f.lip + f.dir * (f.foot + d) + side * (l * f.hw), y, sp, f.dir)) {
-						pool += y;
-						pc++;
-					}
-				}
-			sc::FallParams fp;
-			const float back_y = c > 0 ? sum / (float)c + 0.01f : y0;
-			fp.lip_y = std::min(back_y, std::max(back_y - 0.04f, rock(lip.x, lip.y) + fall_thickness));
-			fp.pool_y = pc > 0 ? pool / (float)pc : f.bed_foot + 0.05f;
-			if (fp.lip_y - fp.pool_y < 0.5f * fall_min_height) { // the pool stands up to the lip
-				falls_drowned++;
-				continue;
-			}
-			fp.speed = c > 0 ? std::max(0.3f, speed / (float)c) : 1.f;
-			fp.foot = f.foot;
-			fp.throw_mult = fall_throw;
-			fp.thickness = fall_thickness;
-			sf.prof = sc::fall_profile(fp, [&](float sd) { return rock(lip.x + f.dir.x * sd, lip.y + f.dir.y * sd); });
-			if (sf.prof.empty()) continue;
-			sc::FallPoint pre; // the run up to the lip
-			pre.s = -sf.back;
-			pre.y = back_y;
-			pre.flow = -sf.back;
-			sf.prof.insert(sf.prof.begin(), pre);
-			sf.at = lip;
-			sf.mid = mid;
-			const float sink = fp.pool_y;
-			near_fall(f, 0.05f * S.cell, f.foot, reach, [&](int i, float, float) {
-				if (wet[i]) surf[i] = std::min(surf[i], sink);
-			});
-			// beside the sheet: what is left of the face's film isn't drawn (the sheet is the whole fall)
-			near_fall(f, S.cell, f.foot - S.cell, reach + std::max(0.f, sim_corridor), [&](int i, float, float lat) {
-				if (std::fabs(lat) > reach) wet[i] = inset[i] = 0;
-			});
-			falls_shown++;
-			sfs.push_back(std::move(sf));
-		}
 	}
 	for (int z = 0; z < nz; z++) // the ring: dry neighbours take the mean flow of their wet neighbours, and a level just
 		// under their own ground, so the water surface dips into the bank and the shoreline is where it meets the terrain
@@ -2658,16 +2350,6 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 				}
 			foam_c[i] = c > 0 ? s / (float)c : 0.f;
 		}
-		for (const SimFall &sf : sfs) { // where a fall lands
-			const float land = sf.prof.back().s, reach = std::max(0.5f, fall_impact_length);
-			const float power = fall_impact_foam * std::min(1.f, 0.4f + 0.3f * (sf.prof.front().y - sf.prof.back().y));
-			near_fall(*sf.site, land - reach, land + reach, std::max(sf.hl, sf.hr) + reach, [&](int i, float sd, float lat) {
-				lat -= sf.mid;
-				const float off = std::max(0.f, lat > 0.f ? lat - sf.hl : -lat - sf.hr);
-				const float d = std::sqrt((sd - land) * (sd - land) + off * off);
-				if (inset[i] && d < reach) foam_c[i] = std::max(foam_c[i], std::min(1.f, power * (1.f - d / reach) * (1.f - d / reach) * 1.6f));
-			});
-		}
 	}
 	std::vector<int> vi(n, -1);
 	Ref<SurfaceTool> st;
@@ -2697,7 +2379,7 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 			st->set_uv2(Vector2(wx, wz)); // metres, world X / Z: the flow below is in the same frame
 			st->set_color(Color(1.f, 1.f, 1.f, 1.f)); // the simulation already slows the banks
 			st->set_custom(0, sp > 1e-4f ? Color(fu[i] / sp, fv[i] / sp, -(sp + 0.001f), steep) : Color(1.f, 0.f, -0.001f, steep));
-			st->set_custom(1, Color(foam, wet[i] ? S.d[i] : 0.f, 0.f, 0.f)); // z, w: a fall's sheet, see emit_fall_sheet // falls: their shown depth, so they look as thick as they are
+			st->set_custom(1, Color(foam, wet[i] ? S.d[i] : 0.f, 0.f, 0.f));
 			// the normal from the shared surface's slope, so two rivers meeting get the same normals at the join (no seam)
 			st->set_normal(Vector3(-gx, 1.f, -gz).normalized());
 			st->add_vertex(Vector3(wx, surf[i], wz));
@@ -2717,24 +2399,6 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 		UtilityFunctions::push_warning("TerrainPath '", get_name(), "': the simulation left no water (is the river over the terrain, with a channel?). The water is unchanged.");
 		return;
 	}
-	if (!sfs.empty()) {
-		TerrainScatter *ts = get_scatter();
-		const std::unique_ptr<GroundDisplacement> disp = make_displacement();
-		for (const SimFall &sf : sfs) {
-			const Vector2 side(-sf.site->dir.y, sf.site->dir.x);
-			emit_fall_sheet(st.ptr(), count, sf.at, sf.site->dir, side, sf.hl, sf.hr, sf.prof,
-					[&](float lat) {
-						const float q = (sf.hl - lat) / std::max(1e-3f, sf.hl + sf.hr) * (float)(sf.lip.size() - 1);
-						const int a = std::min((int)sf.lip.size() - 2, std::max(0, (int)q));
-						return sf.lip[a] + (sf.lip[a + 1] - sf.lip[a]) * (q - (float)a);
-					},
-					[&](float x, float z) {
-						const float h = ts ? ts->get_terrain_height(Vector3(x, 0.f, z)) : NAN;
-						return std::isfinite(h) ? h + (disp ? disp->at(x, z) : 0.f) : -1e30f;
-					},
-					true);
-		}
-	}
 	st->generate_tangents();
 	Ref<ArrayMesh> m = st->commit();
 	if (m.is_null() || m->get_surface_count() == 0) return;
@@ -2746,7 +2410,7 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 // ------------------------------------------------------------------ the live view of a running simulation
 bool TerrainPath::is_live_previewing() const { return sim_job && sim_job->live; }
 
-// The water as the simulation has it now, as a plain grid (no falls' sheets, no smoothing: it is rebuilt many times a
+// The water as the simulation has it now, as a plain grid (no smoothing: it is rebuilt many times a
 // second). Asks the worker for the next state once the mesh of this one is shown.
 void TerrainPath::update_live_mesh() {
 	if (!sim_job || !sim_job->live || sim_task < 0) return;
@@ -2953,11 +2617,7 @@ void TerrainPath::_validate_property(PropertyInfo &p_property) const {
 		if (height_mode != 0) p_property.usage = PROPERTY_USAGE_STORAGE;
 	}
 	if (n == StringName("surface_offset") && height_mode == 1) p_property.usage = PROPERTY_USAGE_STORAGE;
-	if (path_mode == 1 && (n == StringName("smoothing_length") || n == StringName("downhill") || n == StringName("bed_shape") || n == StringName("max_cut") || n == StringName("bank_angle") ||
-				n == StringName("steep_narrowing"))) {
-		p_property.usage = PROPERTY_USAGE_STORAGE; // rivers work these out by themselves
-	}
-	if ((n == StringName("fall_whiteness") || n == StringName("fall_breakup")) && mesh_type != 2) p_property.usage = PROPERTY_USAGE_STORAGE;
+	if ((n == StringName("keep_cliffs") || n == StringName("seat_low")) && (height_mode != 0 || path_mode != 1)) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if (String(n).begins_with("step_") && !uses_bed_steps()) p_property.usage = PROPERTY_USAGE_STORAGE; // stepped bed: its settings when on
 	if (n == StringName("bed_steps") && path_mode != 1) p_property.usage = PROPERTY_USAGE_STORAGE;
 	// E1: the mesh settings that apply to the chosen mesh type only
@@ -3019,6 +2679,8 @@ void TerrainPath::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "height_mode", PROPERTY_HINT_ENUM, "Follow terrain smoothed,Follow curve"), "set_height_mode", "get_height_mode");
 	SP_BIND_RANGE(smoothing_length, Variant::FLOAT, "0,500,0.5,or_greater,suffix:m")
 	SP_BIND(downhill, Variant::BOOL)
+	SP_BIND(keep_cliffs, Variant::BOOL)
+	SP_BIND(seat_low, Variant::BOOL)
 	ADD_GROUP("Banks", "");
 	ClassDB::bind_method(D_METHOD("set_bed_shape", "value"), &TerrainPath::set_bed_shape);
 	ClassDB::bind_method(D_METHOD("get_bed_shape"), &TerrainPath::get_bed_shape);
@@ -3124,21 +2786,31 @@ void TerrainPath::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_water_debug_view", "value"), &TerrainPath::set_water_debug_view);
 	ClassDB::bind_method(D_METHOD("get_water_debug_view"), &TerrainPath::get_water_debug_view);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "water_debug_view", PROPERTY_HINT_ENUM, "Off,Flow direction,Speed,Depth,Foam,Steepness"), "set_water_debug_view", "get_water_debug_view");
-	SP_BIND_RANGE(fall_whiteness, Variant::FLOAT, "0,2,0.01")
-	SP_BIND_RANGE(fall_breakup, Variant::FLOAT, "0,1,0.01")
 	ClassDB::bind_method(D_METHOD("set_point_flow_speeds", "value"), &TerrainPath::set_point_flow_speeds);
 	ClassDB::bind_method(D_METHOD("get_point_flow_speeds"), &TerrainPath::get_point_flow_speeds);
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "point_flow_speeds", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_point_flow_speeds", "get_point_flow_speeds");
 	ClassDB::bind_method(D_METHOD("get_point_flow_speed", "index"), &TerrainPath::get_point_flow_speed);
 	ClassDB::bind_method(D_METHOD("set_point_flow_speed", "index", "speed"), &TerrainPath::set_point_flow_speed);
 	ClassDB::bind_method(D_METHOD("get_live_mesh"), &TerrainPath::get_live_mesh);
-	ClassDB::bind_method(D_METHOD("get_waterfalls"), &TerrainPath::get_waterfalls);
 	ClassDB::bind_method(D_METHOD("reverse_path"), &TerrainPath::reverse_path);
 	ADD_GROUP("Simulation", "sim_");
 	SP_BIND_RANGE(sim_discharge, Variant::FLOAT, "0,500,0.01,or_greater,suffix:m³/s")
 	ClassDB::bind_method(D_METHOD("set_sim_quality", "value"), &TerrainPath::set_sim_quality);
 	ClassDB::bind_method(D_METHOD("get_sim_quality"), &TerrainPath::get_sim_quality);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "sim_quality", PROPERTY_HINT_ENUM, "Draft,Normal,High"), "set_sim_quality", "get_sim_quality");
+	SP_BIND_RANGE(sim_resolution, Variant::FLOAT, "0,8,0.05,or_greater,suffix:m")
+	SP_BIND_RANGE(sim_corridor, Variant::FLOAT, "0,50,0.5,or_greater,suffix:m")
+	SP_BIND_RANGE(sim_max_time, Variant::FLOAT, "10,7200,10,or_greater,suffix:s")
+	SP_BIND_RANGE(sim_roughness, Variant::FLOAT, "0,0.3,0.005,or_greater")
+	ClassDB::bind_method(D_METHOD("set_sim_solver", "value"), &TerrainPath::set_sim_solver);
+	ClassDB::bind_method(D_METHOD("get_sim_solver"), &TerrainPath::get_sim_solver);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "sim_solver", PROPERTY_HINT_ENUM, "GPU,CPU"), "set_sim_solver", "get_sim_solver");
+	SP_BIND_RANGE(sim_source_width, Variant::FLOAT, "0.05,2,0.01")
+	SP_BIND_RANGE(sim_smoothing_width, Variant::INT, "0,20,1")
+	SP_BIND_RANGE(sim_smoothing_cutoff, Variant::FLOAT, "0,5,0.01,or_greater,suffix:m")
+	SP_BIND_RANGE(sim_match_path_height, Variant::FLOAT, "0,1,0.01")
+	SP_BIND_RANGE(sim_remove_outside, Variant::FLOAT, "0,1,0.01")
+	SP_BIND(sim_limit_climb, Variant::BOOL)
 	SP_BIND(sim_resimulate_on_change, Variant::BOOL)
 	SP_BIND(sim_obstacle_group, Variant::STRING_NAME)
 	SP_BIND_RANGE(sim_obstacle_dilation, Variant::FLOAT, "0,5,0.05,or_greater,suffix:m")

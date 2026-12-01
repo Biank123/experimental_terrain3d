@@ -377,16 +377,8 @@ group, passed as instance uniforms so all rivers share one material: `preset` (C
 Dark forest creek, Muddy, or Custom), `flow_direction`, and multipliers for flow speed, waves, foam, rapids,
 refraction, reflectivity, caustics and shore softness.
 
-### Waterfalls
-
-Waterfalls are automatic. Wherever the river bed drops steeply (cliffs in your terrain, **Fall here** points, `bed_steps`,
-Follow curve) the water gets a sheet of its own, for fixed-level and simulated water alike. `fall_whiteness` and
-`fall_breakup` set the look; streak size and speed are in the material. `get_waterfalls()` lists the falls (position,
-direction, bed drop, width) for your own mist or sound. **Fall here** works without `bed_steps`.
-
-Rivers shape their own channel: on a side slope it sits as low as its downhill edge, cliffs stay cliffs, and the
-smoothing, cut limit, bank angle, narrowing and flat bed are fixed, so those settings are hidden for rivers (roads keep
-them). `water_displacement` makes the water use the ground as Terrain3D's displacement draws it.
+Rivers that follow the terrain keep its cliffs (`keep_cliffs`) and on a side slope sit as low as their downhill edge
+(`seat_low`). `water_displacement` makes the water use the ground as Terrain3D's displacement draws it.
 
 ### River simulation
 
@@ -403,7 +395,9 @@ The solver (shallow water with full momentum, second-order finite volume) runs a
 there is no GPU compute. The bed's roughness follows its slope (Jarrett 1984: steep streams are rough), and once the
 outflow matches the inflow the mean of the next 20 s is kept. Water is never drawn up a bank above the river's level.
 
-- `sim_quality`: Draft, Normal or High (cells across the river).
+- `sim_quality`: Draft, Normal or High (cells across the river); `sim_resolution` sets the cell size instead.
+- `sim_roughness`: 0 works it out from the slope; `sim_corridor`, `sim_max_time`, `sim_source_width`, `sim_smoothing_*`,
+  `sim_match_path_height`, `sim_remove_outside`, `sim_limit_climb`, `sim_solver`: rarely needed, see their tooltips.
 - `sim_discharge`: inflow at the spring in m³/s (0 = derived from the channel size).
 - `sim_live_preview`, `sim_live_speed`, `sim_start_dry`: watch the water while it simulates, how fast, and whether it
   floods in from the spring.
