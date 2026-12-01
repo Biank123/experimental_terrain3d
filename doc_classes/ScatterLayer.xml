@@ -118,7 +118,7 @@
 			Changes the terrain around each instance: a small mound under a rock, a dip under a crater. Empty = the terrain is not changed. The change is kept apart from your terrain (see [member TerrainScatter.terrain_changes]), so removing the layer, emptying this field or moving the volume puts your terrain back. Layers placed after this one stand on the mounds; the instance itself is placed on the terrain without its own mound, so it looks slightly bedded in.
 		</member>
 		<member name="path_rule" type="int" setter="set_path_rule" getter="get_path_rule" default="0">
-			What this layer does near [ScatterPath]s. [b]Avoid paths[/b] (0): nothing on the path, thinner and smaller toward it (see the path's clearance, edge_density, edge_scale). [b]Ignore paths[/b] (1). [b]Only on paths[/b] (2): only on the flat part (pebbles on a river bed). [b]Near paths[/b] (3): only within [member path_distance] of the path's edge, densest close to it (reeds along a river).
+			What this layer does near [TerrainPath]s. [b]Avoid paths[/b] (0): nothing on the path, thinner and smaller toward it (see the path's clearance, edge_density, edge_scale). [b]Ignore paths[/b] (1). [b]Only on paths[/b] (2): only on the flat part (pebbles on a river bed). [b]Near paths[/b] (3): only within [member path_distance] of the path's edge, densest close to it (reeds along a river).
 		</member>
 		<member name="path_distance" type="float" setter="set_path_distance" getter="get_path_distance" default="3.0">
 			Near paths only: metres from the edge of the path's flat part.
@@ -130,7 +130,7 @@
 			This layer's [member allowed_textures] / [member forbidden_textures] see the [member ground_paint] of layers placed before it in the same profile, for example mushrooms only on leaf litter. Off: the filters see only your own painting.
 		</member>
 		<member name="collision" type="ScatterCollisionShape" setter="set_collision" getter="get_collision">
-			Collision for this layer's instances (rocks, trees). Empty = no collision, which is what grass wants. Only used by a [ScatterCollider]; setting or changing it never re-scatters anything. A shape here applies to every mesh ID of the layer.
+			Collision for this layer's instances (rocks, trees). Empty = no collision, which is what grass wants. Only used by a [TerrainCollider]; setting or changing it never re-scatters anything. A shape here applies to every mesh ID of the layer.
 		</member>
 		<member name="avoid" type="Array" setter="set_avoid" getter="get_avoid" default="[]">
 			Rules ([ScatterAvoidRule]) that keep this layer away from higher-priority layers. Each rule's layer is picked from a dropdown. In Hard mode [member ScatterAvoidRule.distance] is the overlap offset; in Soft mode this layer shrinks and thins out near the target instead (grass getting smaller toward a rock). No rule for a layer = no effect from it.

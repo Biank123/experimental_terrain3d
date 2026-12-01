@@ -1,6 +1,6 @@
 #include "scatter_inspector.h"
 #include "sculpt_editor.h"
-#include "scatter_path.h"
+#include "terrain_path.h"
 #include "terrain_area.h"
 #include "scatter_variants.h"
 
@@ -492,7 +492,7 @@ bool ScatterInspectorPlugin::_parse_property(Object *p_object, Variant::Type p_t
 		add_property_editor(p_name, memnew(ScatterLayerList)); // B5c
 		return true;
 	}
-	if (Object::cast_to<ScatterPath>(p_object)) { // D3: path textures from thumbnails
+	if (Object::cast_to<TerrainPath>(p_object)) { // D3: path textures from thumbnails
 		if (p_type != Variant::PACKED_INT32_ARRAY || (p_name != "center_textures" && p_name != "shoulder_textures")) return false;
 		ScatterAssetPicker *picker = memnew(ScatterAssetPicker);
 		picker->set_kind(ScatterAssetPicker::KIND_TEXTURE);

@@ -21,7 +21,7 @@
 #include "core/scatter_core.h"
 #include "core/scatter_record.h"
 #include "scatter_resources.h"
-#include "scatter_path.h"
+#include "terrain_path.h"
 #include "terrain_area.h"
 
 using namespace godot;
@@ -353,12 +353,12 @@ private:
 	void on_maps_edited(const AABB &p_area);
 	std::shared_ptr<Snapshot> build_snapshot(bool p_with_terrain);
 	// D3: path fields for the layers, and this node's path carve / paint carved into the snapshot's heights
-	void build_paths(Snapshot &r_snap, const std::vector<ScatterPath *> &p_own, std::map<std::pair<int, int>, float *> &r_heights);
+	void build_paths(Snapshot &r_snap, const std::vector<TerrainPath *> &p_own, std::map<std::pair<int, int>, float *> &r_heights);
 	void queue_rect(float x0, float z0, float x1, float z1);
 	std::vector<TerrainArea *> find_volumes() const; // areas only (no paths)
 	std::vector<TerrainArea *> find_shapes() const; // volumes and paths (D3): everything whose changes are tracked
 public:
-	std::vector<ScatterPath *> find_paths() const; // D3, in scene-tree order
+	std::vector<TerrainPath *> find_paths() const; // D3, in scene-tree order
 private:
 	void connect_volumes();
 	void on_volume_changed(Object *p_volume);

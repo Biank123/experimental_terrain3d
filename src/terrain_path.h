@@ -30,8 +30,8 @@ class GroundDisplacement;
 // child of a TerrainScatter, which carves and paints it through its terrain changes (F1): moving or deleting the path
 // heals the old trench. Paths are applied in scene-tree order; where two overlap, the later one wins (road over river
 // = a ford). Layers react to paths with ScatterLayer.path_rule.
-class ScatterPath : public TerrainArea {
-	GDCLASS(ScatterPath, TerrainArea);
+class TerrainPath : public TerrainArea {
+	GDCLASS(TerrainPath, TerrainArea);
 
 private:
 	int path_mode = 0; // 0 Road, 1 River, 2 Custom
@@ -179,7 +179,7 @@ private:
 	int last_index = 0;
 	int falls_shown = 0, falls_dry = 0, falls_drowned = 0; // of the last simulated mesh, for its status line
 	void apply_sim_result(const SimJob &p_job, int p_index);
-	std::vector<ScatterPath *> river_group();
+	std::vector<TerrainPath *> river_group();
 	// the main river's centre line, half widths (fixed-level water of a branch stops at its edge)
 	void parent_channel(PackedVector3Array &r_cl, std::vector<float> &r_hw) const;
 	String compute_sim_signature() const;
@@ -212,7 +212,7 @@ public:
 		HANDLE_FREE = 2, // each side on its own (a bend with a corner)
 		HANDLE_SHARP = 3, // no handles
 	};
-	ScatterPath();
+	TerrainPath();
 
 	float get_bounds_margin() const override;
 	bool auto_drape() const override { return height_mode == 0; }
@@ -375,24 +375,24 @@ public:
 	float get_fall_min_height() const { return fall_min_height; }
 	float get_fall_min_angle() const { return fall_min_angle; }
 	// inspector buttons (tool-button properties, see TerrainArea)
-	Callable get_btn_simulate() const { return Callable(const_cast<ScatterPath *>(this), "start_simulation"); }
-	Callable get_btn_cancel_sim() const { return Callable(const_cast<ScatterPath *>(this), "cancel_simulation"); }
-	Callable get_btn_clear_sim() const { return Callable(const_cast<ScatterPath *>(this), "clear_simulation"); }
+	Callable get_btn_simulate() const { return Callable(const_cast<TerrainPath *>(this), "start_simulation"); }
+	Callable get_btn_cancel_sim() const { return Callable(const_cast<TerrainPath *>(this), "cancel_simulation"); }
+	Callable get_btn_clear_sim() const { return Callable(const_cast<TerrainPath *>(this), "clear_simulation"); }
 	PackedStringArray _get_configuration_warnings() const override;
-	~ScatterPath();
+	~TerrainPath();
 
 	// P6: flips the path (spring <-> mouth) with its widths, depths, handle types and step settings; one undo step.
 	void reverse_path();
 
-	// River networks: a ScatterPath under another river (in the Scene dock) is a branch of it. A network is simulated as
+	// River networks: a TerrainPath under another river (in the Scene dock) is a branch of it. A network is simulated as
 	// one and, simulated, shown as one water mesh by its main river (the root).
-	ScatterPath *get_parent_river() const;
-	ScatterPath *get_network_root();
+	TerrainPath *get_parent_river() const;
+	TerrainPath *get_network_root();
 	bool is_branch() const { return get_parent_river() != nullptr; }
 	bool has_branches() const;
-	void collect_network(std::vector<ScatterPath *> &r_out); // this one and all its branches, recursively
+	void collect_network(std::vector<TerrainPath *> &r_out); // this one and all its branches, recursively
 	// Creates a branch (a child river) ending on this river near p_world (one undo step). Returns it, or null.
-	ScatterPath *add_branch(const Vector3 &p_world);
+	TerrainPath *add_branch(const Vector3 &p_world);
 	// For a branch: the nearest point on the main river's centre line to p_world (world), and that river's half width
 	// there. False when this isn't a branch.
 	bool nearest_on_parent(const Vector3 &p_world, Vector3 &r_point, float &r_half_width) const;
@@ -411,7 +411,7 @@ public:
 	// Fixed-level water: the highest water_level that stays 10 cm below the banks everywhere (NaN when no report).
 	float suggest_water_level() const;
 	bool uses_simulated_levels() const { return sim_active && !sim_stale && sim_levels.size() > 0; }
-	Callable get_btn_rebuild_mesh() const { return Callable(const_cast<ScatterPath *>(this), "rebuild_surface_mesh"); }
+	Callable get_btn_rebuild_mesh() const { return Callable(const_cast<TerrainPath *>(this), "rebuild_surface_mesh"); }
 
 	Array get_curve_data() const override;
 	// Also recomputes the tangents of Auto points from their neighbours (5th entry: handle modes).

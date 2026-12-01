@@ -4,12 +4,12 @@
 		The old name of [TerrainArea], kept so older scenes load.
 	</brief_description>
 	<description>
-		Works exactly like [TerrainArea]. Convert a node with the button in its inspector, or all of a scene's nodes with Convert to TerrainArea in the Scatter toolbar. Both can be undone.
+		Works exactly like [TerrainArea]. Convert a node with the button in its inspector, or all of a scene's nodes with Convert old nodes in the Scatter toolbar. Both can be undone.
 	</description>
 	<tutorials>
 	</tutorials>
 	<methods>
-		<method name="convert_to_area">
+		<method name="convert_node">
 			<return type="void" />
 			<description>
 				Replaces this node by a [TerrainArea] with the same settings, children and name, as one undo step (editor only).

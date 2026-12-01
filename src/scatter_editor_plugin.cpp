@@ -23,7 +23,8 @@
 #include <godot_cpp/classes/font.hpp>
 #include <godot_cpp/classes/style_box_flat.hpp>
 #include <godot_cpp/classes/input_event_mouse_button.hpp>
-#include "scatter_path.h"
+#include "terrain_path.h"
+#include "legacy_nodes.h"
 #include "terrain_area.h"
 #include "terrain_scatter.h"
 
@@ -112,8 +113,8 @@ void ScatterEditorPlugin::_enter_tree() {
 	outline = new ScatterOutlineEditor(this);
 	sculpt = new ScatterSculptEditor(this); // E1
 	convert_button = memnew(Button);
-	convert_button->set_text("Convert to TerrainArea");
-	convert_button->set_tooltip_text("ScatterVolume is now called TerrainArea. Replaces every ScatterVolume of this scene by a TerrainArea with the same settings, children and name (one undo step). Not required: the old nodes keep working.");
+	convert_button->set_text("Convert old nodes");
+	convert_button->set_tooltip_text("Some nodes have new names: ScatterVolume is TerrainArea, ScatterPath is TerrainPath, ScatterCollider is TerrainCollider. Replaces this scene's old ones by the new, with the same settings, children and name (one undo step). Not required: the old nodes keep working.");
 	convert_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_convert_pressed));
 	convert_button->hide();
 	toolbar->add_child(convert_button);
@@ -488,7 +489,7 @@ bool ScatterEditorPlugin::any_path_working() const {
 	if (!root || !root->get_tree()) return false;
 	TypedArray<Node> nodes = root->get_tree()->get_nodes_in_group(sc_groups::volumes);
 	for (int i = 0; i < nodes.size(); i++) {
-		const ScatterPath *p = Object::cast_to<ScatterPath>((Object *)nodes[i]);
+		const TerrainPath *p = Object::cast_to<TerrainPath>((Object *)nodes[i]);
 		if (p && p->is_simulating()) return true;
 	}
 	return false;
@@ -507,7 +508,7 @@ void ScatterEditorPlugin::_forward_3d_force_draw_over_viewport(Control *p_overla
 	const double t = (double)Time::get_singleton()->get_ticks_msec() / 1000.0;
 	TypedArray<Node> nodes = root->get_tree()->get_nodes_in_group(sc_groups::volumes);
 	for (int i = 0; i < nodes.size(); i++) {
-		ScatterPath *p = Object::cast_to<ScatterPath>((Object *)nodes[i]);
+		TerrainPath *p = Object::cast_to<TerrainPath>((Object *)nodes[i]);
 		if (!p || !p->is_inside_tree() || !p->is_simulating() || p->is_live_previewing()) continue; // the water itself shows it
 		const Vector3 w = p->get_global_position();
 		if (cam->is_position_behind(w)) continue;
@@ -660,7 +661,7 @@ void ScatterEditorPlugin::on_branch_pressed() {
 }
 
 void ScatterEditorPlugin::on_reverse_pressed() {
-	ScatterPath *p = outline ? Object::cast_to<ScatterPath>(outline->get_volume()) : nullptr;
+	TerrainPath *p = outline ? Object::cast_to<TerrainPath>(outline->get_volume()) : nullptr;
 	if (p) p->reverse_path();
 	update_overlays();
 	refresh_outline_toolbar();
@@ -668,7 +669,7 @@ void ScatterEditorPlugin::on_reverse_pressed() {
 
 
 void ScatterEditorPlugin::on_simulate_pressed() {
-	ScatterPath *p = outline ? Object::cast_to<ScatterPath>(outline->get_volume()) : nullptr;
+	TerrainPath *p = outline ? Object::cast_to<TerrainPath>(outline->get_volume()) : nullptr;
 	if (!p) return;
 	if (p->is_simulating()) p->cancel_simulation();
 	else p->start_simulation();
@@ -766,7 +767,7 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 	const bool path = outline->is_path();
 	smooth_button->set_visible(!path); // paths: the handle type below does this and more
 	{ // P4
-		ScatterPath *sp = path ? Object::cast_to<ScatterPath>(outline->get_volume()) : nullptr;
+		TerrainPath *sp = path ? Object::cast_to<TerrainPath>(outline->get_volume()) : nullptr;
 		simulate_button->set_visible(sp != nullptr);
 		sim_label->set_visible(sp != nullptr);
 		reverse_button->set_visible(sp != nullptr);
@@ -845,7 +846,7 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 		point_depth->set_visible(path);
 		point_depth->set_editable(has_depth);
 		if (has_depth && !point_depth->get_line_edit()->has_focus()) point_depth->set_value_no_signal(std::round(dof * 100.0) / 100.0);
-		const ScatterPath *spp = path ? Object::cast_to<ScatterPath>(outline->get_volume()) : nullptr;
+		const TerrainPath *spp = path ? Object::cast_to<TerrainPath>(outline->get_volume()) : nullptr;
 		float fs = 1.f;
 		const bool has_speed = spp && spp->get_mesh_type() == 2 && has_point && outline->get_selected_flow_speed(fs);
 		point_speed_box->set_visible(spp && spp->get_mesh_type() == 2);
@@ -857,9 +858,9 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 		step_mode->set_disabled(sm < 0);
 		if (sm >= 0 && step_mode->get_selected_id() != sm) step_mode->select(step_mode->get_item_index(sm));
 		for (int k = 0; k < 3; k++) { // a Fall point: its height and pool
-			step_value_label[k]->set_visible(sm == ScatterPath::STEP_MODE_FALL); // the box follows them (refresh_outline_sections)
-			step_value[k]->set_visible(sm == ScatterPath::STEP_MODE_FALL);
-			if (sm != ScatterPath::STEP_MODE_FALL || step_value[k]->get_line_edit()->has_focus()) continue;
+			step_value_label[k]->set_visible(sm == TerrainPath::STEP_MODE_FALL); // the box follows them (refresh_outline_sections)
+			step_value[k]->set_visible(sm == TerrainPath::STEP_MODE_FALL);
+			if (sm != TerrainPath::STEP_MODE_FALL || step_value[k]->get_line_edit()->has_focus()) continue;
 			step_value[k]->set_value_no_signal(std::round(outline->get_selected_step_value(k) * 100.0) / 100.0);
 		}
 	}
@@ -875,26 +876,23 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 	refresh_outline_sections();
 }
 
-std::vector<ScatterVolume *> ScatterEditorPlugin::old_volumes() const {
-	std::vector<ScatterVolume *> out;
+std::vector<Node *> ScatterEditorPlugin::old_nodes() const {
+	std::vector<Node *> out;
 	EditorInterface *ei = EditorInterface::get_singleton();
 	Node *root = ei ? ei->get_edited_scene_root() : nullptr;
 	if (!root || !root->get_tree()) return out;
-	TypedArray<Node> nodes = root->get_tree()->get_nodes_in_group(sc_groups::volumes);
+	TypedArray<Node> nodes = root->get_tree()->get_nodes_in_group(legacy_nodes::group);
 	for (int i = 0; i < nodes.size(); i++) {
-		ScatterVolume *v = Object::cast_to<ScatterVolume>((Object *)nodes[i]);
-		// only this scene's own nodes: one inside an instanced scene is converted in that scene
-		if (v && (v == root || v->get_owner() == root)) out.push_back(v);
+		Node *v = Object::cast_to<Node>((Object *)nodes[i]);
+		// only this scene's own nodes: one inside an instanced scene is converted in that scene. The root cannot be swapped.
+		if (v && v != root && v->get_owner() == root) out.push_back(v);
 	}
 	return out;
 }
 
 void ScatterEditorPlugin::on_convert_pressed() {
-	std::vector<ScatterVolume *> v = old_volumes();
-	EditorInterface *ei = EditorInterface::get_singleton();
-	v.erase(std::remove(v.begin(), v.end(), Object::cast_to<ScatterVolume>(ei->get_edited_scene_root())), v.end()); // the scene root cannot be swapped
-	const int n = ScatterVolume::convert_nodes(v);
-	UtilityFunctions::print("TerrainScatter: converted ", n, " ScatterVolume node(s) to TerrainArea. Ctrl+Z undoes it.");
+	const int n = legacy_nodes::convert(old_nodes());
+	UtilityFunctions::print("TerrainScatter: converted ", n, " node(s) to their new names. Ctrl+Z undoes it.");
 	if (convert_button) convert_button->hide();
 }
 
@@ -1026,7 +1024,7 @@ void ScatterEditorPlugin::_process(double p_delta) {
 	if (warnings_timer <= 0.f) {
 		warnings_timer = 0.5f;
 		refresh_warnings_label();
-		if (convert_button) convert_button->set_visible(!old_volumes().empty());
+		if (convert_button) convert_button->set_visible(!old_nodes().empty());
 	}
 	TerrainScatter *t = get_target();
 	const bool busy = t && t->is_busy();

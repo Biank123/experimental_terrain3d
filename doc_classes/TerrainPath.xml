@@ -1,0 +1,333 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="TerrainPath" inherits="TerrainArea" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		A road or river that carves the terrain, paints it, and keeps scatter off it.
+	</brief_description>
+	<description>
+		Add it as a child of a [TerrainScatter] and draw its centre line in the viewport with the same tools as a [TerrainArea]. It is an open line: Shift+click past either end extends it, Shift+click near the line adds a point, Alt+click deletes one (at least 2 stay). The viewport shows the centre line and both edges of the flat part (orange: road, blue: river).
+		The carve and paint go through the node's terrain changes ([member TerrainScatter.terrain_changes]), so moving or deleting the path heals the old trench and restores the old textures, and what you sculpt beside it afterwards stays. It is applied before objects are placed, so objects stand on the carved terrain. Paths are applied in Scene dock order; where two overlap, the later one wins (a road over a river makes a ford). Protect-terrain volumes block it.
+		Layers react to paths with [member ScatterLayer.path_rule]. Paths of TerrainScatter nodes higher in the Scene dock count too.
+		Road and water meshes are not part of this; [method get_cross_section_at] is there for a tool that adds them.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_centerline" qualifiers="const">
+			<return type="PackedVector3Array" />
+			<param index="0" name="spacing" type="float" default="1.0" />
+			<description>
+				The centre line in world space about every [param spacing] metres (heights are the curve's own).
+			</description>
+		</method>
+		<method name="get_length" qualifiers="const">
+			<return type="float" />
+			<description>
+				Length of the centre line in metres.
+			</description>
+		</method>
+		<method name="get_cross_section_at" qualifiers="const">
+			<return type="Dictionary" />
+			<param index="0" name="offset" type="float" />
+			<description>
+				At [param offset] metres along the path: [code]position[/code] (on the terrain, which already contains the carve), [code]tangent[/code], [code]half_width[/code], [code]shoulder_width[/code] and [code]depth[/code]. Empty when the path has fewer than 2 points.
+			</description>
+		</method>
+		<method name="get_point_width_offset" qualifiers="const">
+			<return type="float" />
+			<param index="0" name="index" type="int" />
+			<description>
+				Width offset of curve point [param index] in metres (see [member point_width_offsets]).
+			</description>
+		</method>
+		<method name="set_point_width_offset">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="offset" type="float" />
+			<description>
+				Sets the width offset of curve point [param index]: positive widens the path there, negative narrows it.
+			</description>
+		</method>
+		<method name="add_branch">
+			<return type="TerrainPath" />
+			<param index="0" name="near" type="Vector3" />
+			<description>
+				Adds a branch (a tributary) under this river, ending on it near [param near] (world). One undo step. A river and its branches are one network: their channels merge where they meet, they are simulated together, and the simulated water is one mesh drawn by the main river. Without a simulation the branch still joins cleanly: its bed eases onto the main bed over its last stretch, and its water eases into the main river's level and runs just under the main surface where they overlap.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="path_mode" type="int" setter="set_path_mode" getter="get_path_mode" default="0">
+			[b]Road[/b] (0): flat ([member depth] 0), heights follow the terrain smoothed. [b]River[/b] (1): sets [member depth] to 1.5 m if it was 0 and turns [member downhill] on. [b]Custom[/b] (2): changes nothing. Picking a mode is only a starting point; every value stays editable.
+		</member>
+		<member name="width" type="float" setter="set_width" getter="get_width" default="4.0">
+			Metres: width of the flat part (the road surface, the river channel).
+		</member>
+		<member name="shoulder_width" type="float" setter="set_shoulder_width" getter="get_shoulder_width" default="3.0">
+			Metres on each side over which the path blends back into your terrain.
+		</member>
+		<member name="depth" type="float" setter="set_depth" getter="get_depth" default="0.0">
+			Metres below the centre height in the middle of the channel. 0 = flat. Below 0 raises a ridge (a causeway).
+		</member>
+		<member name="bank_curve" type="Curve" setter="set_bank_curve" getter="get_bank_curve">
+			Optional cross profile of the channel: depth fraction from the centre (left) to the edge of the flat part (right). Empty = a round bowl. A curve at 1 everywhere gives a flat-bottomed channel with a step at the edge (soften it with [member shoulder_width]).
+		</member>
+		<member name="width_curve" type="Curve" setter="set_width_curve" getter="get_width_curve">
+			Optional width multiplier along the path, from its first point (left) to its last (right), for a river that widens.
+		</member>
+		<member name="carve" type="bool" setter="set_carve" getter="get_carve" default="true">
+			Off: the path only paints and keeps scatter off, the terrain height is not changed.
+		</member>
+		<member name="height_mode" type="int" setter="set_height_mode" getter="get_height_mode" default="0">
+			[b]Follow terrain smoothed[/b] (0): the centre height is your terrain along the line, averaged over [member smoothing_length] so the path doesn't copy every bump; the points are draped on the terrain. [b]Follow curve[/b] (1): the points' own height (minus [member TerrainArea.surface_offset]) for ramps and embankments; the points are not draped. Set their height in the viewport (the arrow knob above the selected point, or Alt+wheel over a point) or in the toolbar's Height field; doing so switches to Follow curve.
+		</member>
+		<member name="smoothing_length" type="float" setter="set_smoothing_length" getter="get_smoothing_length" default="20.0">
+			Metres over which the terrain height along the path is averaged. Longer = a calmer road. Sculpting near the path updates the whole path.
+		</member>
+		<member name="downhill" type="bool" setter="set_downhill" getter="get_downhill" default="false">
+			The centre never rises along the path, from its first point to its last: a river flows that way. Draw rivers from the spring to the mouth.
+		</member>
+		<member name="bed_steps" type="bool" setter="set_bed_steps" getter="get_bed_steps" default="false">
+			Rivers: a stepped bed (pool and drop). Real rivers are almost flat in their reaches and gather the drop into steps and falls with calm pools between, instead of running as one steep ramp (which also makes thin, fast water the simulation and the water mesh handle badly). The carve keeps every reach at most [member step_reach_slope] steep and puts the rest of the drop into falls of up to [member step_max_height], with a plunge pool below each. Follow terrain steps the smoothed ground, Follow curve steps your points' heights. Per point, [b]Step[/b] in the Path tools panel picks Auto, Fall here (with its own height and pool) or No fall. Off by default: turn it on for a river that should step down a slope. The falls show in the viewport as cyan arrows with their height.
+		</member>
+		<member name="step_reach_slope" type="float" setter="set_step_reach_slope" getter="get_step_reach_slope" default="1.0">
+			Stepped bed: the steepest (in %) a reach runs between falls. Lowland rivers fall well under 1 %, gravel rivers 1 to 2 %. A river whose ground is gentler than this is left as it is (no falls). 0 = flat reaches (terraces).
+		</member>
+		<member name="step_max_height" type="float" setter="set_step_max_height" getter="get_step_max_height" default="1.5">
+			Stepped bed: the tallest automatic fall in metres. Steeper ground gets more falls, closer together, rather than taller ones. A point set to Fall can gather a taller one.
+		</member>
+		<member name="step_min_height" type="float" setter="set_step_min_height" getter="get_step_min_height" default="0.3">
+			Stepped bed: a smaller drop stays in the reach (a riffle) until the last fall is [member step_spacing] away; then it becomes a step. Medium slopes get many small steps (a step-pool stream) instead of one tall fall far apart.
+		</member>
+		<member name="step_spacing" type="float" setter="set_step_spacing" getter="get_step_spacing" default="0.0">
+			Stepped bed: metres between falls at the least, unless the drop forces one sooner. 0 = 3 x the width (step-pool streams have steps 2 to 4 channel widths apart).
+		</member>
+		<member name="step_pool_depth" type="float" setter="set_step_pool_depth" getter="get_step_pool_depth" default="0.5">
+			Stepped bed: the plunge pool below each fall is this x the fall's height deeper, rising back over about the channel's width. The water level stays the same over it (deeper water, not lower water). 0 = no pools.
+		</member>
+		<member name="point_steps" type="PackedInt32Array" setter="set_point_steps" getter="get_point_steps" default="PackedInt32Array()">
+			Per curve point, what the stepped bed ([member bed_steps]) does there: 0 Auto (falls where the drop needs them), 1 Fall here (a waterfall at this point of exactly its own height, [member point_fall_heights], with its own plunge pool; only the stretch just below it changes), 2 No fall (no fall half way to the neighbours on either side; the bed follows the slope, a rapid). Set it with [b]Step[/b] in the Path tools panel.
+		</member>
+		<member name="point_fall_heights" type="PackedFloat32Array" setter="set_point_fall_heights" getter="get_point_fall_heights" default="PackedFloat32Array()">
+			Per curve point set to Fall here ([member point_steps]): the fall's height in metres; below 0 or missing = [member step_max_height]. The bed drops exactly this much at the point: its lip stays on the ground and the stretch just below is cut that much lower, running at [member step_reach_slope] until it meets the ground again (on a 10 % slope a 1 m fall changes about 10 m below it; on gentle ground the same fall needs a much longer cut, so put falls where the ground drops). The automatic falls around it are unchanged. Set it with [b]Fall[/b] in the Path tools panel.
+		</member>
+		<member name="point_pool_depths" type="PackedFloat32Array" setter="set_point_pool_depths" getter="get_point_pool_depths" default="PackedFloat32Array()">
+			Per Fall point: the extra depth of its plunge pool in metres (0 = none); below 0 or missing = [member step_pool_depth] x the fall's height. Deepest just below the fall, rising back over [member point_pool_lengths]. The water level stays the same: a pool is deeper water. [b]Pool deep[/b] in the Path tools panel.
+		</member>
+		<member name="point_pool_lengths" type="PackedFloat32Array" setter="set_point_pool_lengths" getter="get_point_pool_lengths" default="PackedFloat32Array()">
+			Per Fall point: how far its plunge pool reaches downstream in metres; below 0 or missing = three quarters of the river's width there (at least 2 m). [b]Pool long[/b] in the Path tools panel.
+		</member>
+		<member name="center_textures" type="PackedInt32Array" setter="set_center_textures" getter="get_center_textures" default="PackedInt32Array()">
+			Up to 4 Terrain3D texture IDs painted on the flat part (road gravel, river bed), mixed by noise. Empty = no paint there.
+		</member>
+		<member name="shoulder_textures" type="PackedInt32Array" setter="set_shoulder_textures" getter="get_shoulder_textures" default="PackedInt32Array()">
+			Up to 4 texture IDs painted on the shoulders (verge, mud), fading out toward your terrain.
+		</member>
+		<member name="paint_strength" type="float" setter="set_paint_strength" getter="get_paint_strength" default="1.0">
+			0 to 1: overlay blend of the centre paint. Below 1 your ground texture shows through the whole path.
+		</member>
+		<member name="shoulder_strength" type="float" setter="set_shoulder_strength" getter="get_shoulder_strength" default="0.7">
+			0 to 1: overlay blend of the shoulder paint at the path's edge (it fades out across the shoulder).
+		</member>
+		<member name="center_falloff" type="float" setter="set_center_falloff" getter="get_center_falloff" default="1.5">
+			Metres over which the centre paint fades into the ground around the edge of the flat part (half inside, half outside). Small = a crisp edge, large = a soft one. Below about 1 m (your vertex spacing) the edge looks hard.
+		</member>
+		<member name="edge_noise" type="float" setter="set_edge_noise" getter="get_edge_noise" default="0.3">
+			Metres the painted edges wobble in and out. 0 = a straight edge.
+		</member>
+		<member name="edge_noise_scale" type="float" setter="set_edge_noise_scale" getter="get_edge_noise_scale" default="4.0">
+			Metres: how long the wobbles are. Small = ragged, large = gentle waves.
+		</member>
+		<member name="blend_noise" type="float" setter="set_blend_noise" getter="get_blend_noise" default="0.25">
+			0 to 1: the paint's strength varies by up to this much in soft patches, so the ground texture shows through in places instead of a flat, uniform fill.
+		</member>
+		<member name="mix_scale" type="float" setter="set_mix_scale" getter="get_mix_scale" default="2.5">
+			Metres: size of the patches when [member center_textures] or [member shoulder_textures] list several textures.
+		</member>
+		<member name="clearance" type="float" setter="set_clearance" getter="get_clearance" default="1.0">
+			Metres beyond the shoulder over which scatter still thins out (layers with path_rule Avoid).
+		</member>
+		<member name="edge_density" type="float" setter="set_edge_density" getter="get_edge_density" default="0.0">
+			0 to 1: density of avoiding layers right at the edge of the flat part. It rises to full density over the shoulder plus [member clearance]. Nothing is ever placed on the flat part itself.
+		</member>
+		<member name="edge_scale" type="float" setter="set_edge_scale" getter="get_edge_scale" default="0.5">
+			0 to 1: size of avoiding layers right at the edge, growing to full size over the shoulder plus [member clearance].
+		</member>
+		<member name="point_width_offsets" type="PackedFloat32Array" setter="set_point_width_offsets" getter="get_point_width_offsets" default="PackedFloat32Array()">
+			Width offset per curve point in metres (+ wider, - narrower), added to [member width] x [member width_curve] and blended smoothly between points. Edit it in the viewport (the round knob on the edge of the selected point, or Ctrl+wheel over a point) or the toolbar's Width field. Points without an entry use 0. Adding or deleting points in the viewport keeps it in step.
+		</member>
+		<member name="width_random_min" type="float" setter="set_width_random_min" getter="get_width_random_min" default="0.0">
+			Random width variation, smallest value in metres (negative narrows). Along the path the width drifts between [member width_random_min] and [member width_random_max], changing about every [member width_random_scale] metres. Both 0 = off.
+		</member>
+		<member name="width_random_max" type="float" setter="set_width_random_max" getter="get_width_random_max" default="0.0">
+			Random width variation, largest value in metres. See [member width_random_min].
+		</member>
+		<member name="width_random_scale" type="float" setter="set_width_random_scale" getter="get_width_random_scale" default="20.0">
+			Metres along the path between random width changes: small = quick wobble, large = long, slow swells.
+		</member>
+		<member name="width_random_seed" type="int" setter="set_width_random_seed" getter="get_width_random_seed" default="0">
+			Change it for a different random width pattern (the path's name is mixed in, so two paths differ anyway).
+		</member>
+		<member name="mesh_type" type="int" setter="set_mesh_type" getter="get_mesh_type" default="0">
+			[b]None[/b] (0): no mesh. [b]Road surface[/b] (1): a ribbon over the flat width (plus [member mesh_extra_width]), [member mesh_offset] above the ground. [b]Water surface[/b] (2): a flat water surface [member water_level] above the river bed, out to where the banks rise above it. Built from the final, carved terrain after every scatter run (and after undo / redo), so it always fits the trench and your sculpting. Saved with the scene; a running game needs no rebuild.
+		</member>
+		<member name="mesh_material" type="Material" setter="set_mesh_material" getter="get_mesh_material">
+			Material of the surface mesh. Empty = the default: a plain grey road, or for water the addon's river shader ([code]addons/terrain3d_scatter/materials/river_water.tres[/code]: depth absorption, refraction, Fresnel reflections, waves flowing downstream, shore foam, caustics; Forward+ / Mobile). Duplicate that material to make your own water. UV: x across (0 left edge .. 1 right edge), y along the path in repeats of [member uv_scale] metres. UV2 is in metres (x across, + right like UV x; y along, downstream) for flow and foam shaders. Vertex colour alpha is 1 at the centre and 0 at the edges.
+		</member>
+		<member name="mesh_offset" type="float" setter="set_mesh_offset" getter="get_mesh_offset" default="0.04">
+			Road: how far above the ground the surface sits (against flickering with the terrain).
+		</member>
+		<member name="water_level" type="float" setter="set_water_level" getter="get_water_level" default="1.0">
+			Water: height of the surface above the river bed (the carved centre). Keep it below [member depth] so the banks hold it.
+		</member>
+		<member name="mesh_extra_width" type="float" setter="set_mesh_extra_width" getter="get_mesh_extra_width" default="0.3">
+			Road: extra width beyond the flat part on each side. Water: how far the surface reaches under the banks, so no gap shows.
+		</member>
+		<member name="mesh_spacing" type="float" setter="set_mesh_spacing" getter="get_mesh_spacing" default="1.0">
+			Metres along the path between mesh rows. Smaller = follows curves and bumps more closely, more vertices.
+		</member>
+		<member name="mesh_cross_segments" type="int" setter="set_mesh_cross_segments" getter="get_mesh_cross_segments" default="6">
+			Segments across the path. A road needs a few to follow a crowned or uneven bed; water is flat across.
+		</member>
+		<member name="uv_scale" type="float" setter="set_uv_scale" getter="get_uv_scale" default="4.0">
+			Metres along the path per texture repeat.
+		</member>
+		<member name="mesh_cast_shadows" type="bool" setter="set_mesh_cast_shadows" getter="get_mesh_cast_shadows" default="true">
+			Whether the surface casts shadows. Choosing Water surface turns it off, Road surface on.
+		</member>
+		<member name="max_cut" type="float" setter="set_max_cut" getter="get_max_cut" default="3.0">
+			With [member height_mode] Follow terrain smoothed: the smoothed centre height never goes more than this below the ground under it (on top of [member depth]). On steep ground the path then follows the slope (rapids) instead of cutting a trench into the hill. Set it high for no limit.
+		</member>
+		<member name="bank_angle" type="float" setter="set_bank_angle" getter="get_bank_angle" default="40.0">
+			Degrees. The ground beside the path is never steeper than this: where the height difference to your terrain is large, the shoulder widens (a cut is laid back, an embankment spreads out), still with a soft profile. About 35 to 45 degrees is what loose ground holds. 0 = off (the shoulder width alone, which can give near-vertical walls).
+		</member>
+		<member name="steep_narrowing" type="float" setter="set_steep_narrowing" getter="get_steep_narrowing" default="0.0">
+			Narrower on steep stretches: width x 1 / (1 + steep_narrowing x 2 x grade). At 1, a 25 % grade gives two thirds of the width. Choosing River sets 0.5.
+		</member>
+		<member name="water_preset" type="int" setter="set_water_preset" getter="get_water_preset" default="0">
+			Colour of this river (Water surface with the addon's river shader). [b]Material[/b]: the material's own colour. [b]Clear stream[/b], [b]Turquoise (glacial)[/b], [b]Green river[/b], [b]Dark forest creek[/b] (tea-brown), [b]Muddy[/b]: presets of absorption, scatter colour and turbidity. [b]Custom[/b]: [member water_absorption], [member water_scatter_color] and [member water_turbidity] (choosing a preset first fills them in).
+		</member>
+		<member name="water_absorption" type="Vector3" setter="set_water_absorption" getter="get_water_absorption" default="Vector3(0.42, 0.11, 0.075)">
+			Custom preset: how fast red, green and blue are absorbed per metre of water.
+		</member>
+		<member name="water_scatter_color" type="Color" setter="set_water_scatter_color" getter="get_water_scatter_color" default="Color(0.035, 0.11, 0.095, 1)">
+			Custom preset: the colour deep water turns to (light scattered by particles).
+		</member>
+		<member name="water_turbidity" type="float" setter="set_water_turbidity" getter="get_water_turbidity" default="0.8">
+			Custom preset: sediment, 0 clear to 3 muddy.
+		</member>
+		<member name="water_flow_direction" type="int" setter="set_water_flow_direction" getter="get_water_flow_direction" default="0">
+			[b]Downstream[/b]: the water flows the way the path was drawn (first point = spring). [b]Upstream[/b]: the other way. Stored in the mesh.
+		</member>
+		<member name="water_flow_speed" type="float" setter="set_water_flow_speed" getter="get_water_flow_speed" default="1.0">
+			Multiplier on the material's flow speed (1 = as the material).
+		</member>
+		<member name="water_flow_turn" type="float" setter="set_water_flow_turn" getter="get_water_flow_turn" default="0.0">
+			Degrees: turns the current against the river's direction, for a cross-current.
+		</member>
+		<member name="water_wave_strength" type="float" setter="set_water_wave_strength" getter="get_water_wave_strength" default="1.0">
+			Multiplier on the wave bumpiness.
+		</member>
+		<member name="water_wave_size" type="float" setter="set_water_wave_size" getter="get_water_wave_size" default="1.0">
+			Multiplier on the size of waves and ripples.
+		</member>
+		<member name="water_foam" type="float" setter="set_water_foam" getter="get_water_foam" default="1.0">
+			Multiplier on the foam in shallow water.
+		</member>
+		<member name="water_rapids" type="float" setter="set_water_rapids" getter="get_water_rapids" default="1.0">
+			Multiplier on the whitewater on steep or fast stretches.
+		</member>
+		<member name="water_refraction" type="float" setter="set_water_refraction" getter="get_water_refraction" default="1.0">
+			Multiplier on how much the waves bend the view of the bed.
+		</member>
+		<member name="water_reflectivity" type="float" setter="set_water_reflectivity" getter="get_water_reflectivity" default="1.0">
+			Multiplier on the reflections (Fresnel).
+		</member>
+		<member name="water_caustics" type="float" setter="set_water_caustics" getter="get_water_caustics" default="1.0">
+			Multiplier on the light patterns on the bed.
+		</member>
+		<member name="water_shore_softness" type="float" setter="set_water_shore_softness" getter="get_water_shore_softness" default="1.0">
+			Multiplier on how softly the water fades in where it meets the ground.
+		</member>
+		<member name="point_depth_offsets" type="PackedFloat32Array" setter="set_point_depth_offsets" getter="get_point_depth_offsets" default="PackedFloat32Array()">
+			Extra depth per curve point in metres: + a deeper pool, - a shallow riffle. Added to [member depth] and blended between points; the water level stays the same, so a pool is deeper water. Edit it with [b]Depth ±[/b] in the Path tools panel.
+		</member>
+		<member name="point_handle_modes" type="PackedInt32Array" setter="set_point_handle_modes" getter="get_point_handle_modes" default="PackedInt32Array()">
+			Per curve point, how its two handles behave: 0 Auto (smooth, follows the neighbouring points), 1 Aligned, 2 Free, 3 Sharp. Set it with the [b]Handles[/b] list in the Path tools panel.
+		</member>
+		<member name="rebuild_mesh_now" type="Callable" setter="" getter="get_btn_rebuild_mesh">
+			Rebuild the road or water mesh from the terrain as it is now. It is rebuilt by itself after every scatter run; use this after changing the terrain by other means.
+		</member>
+		<member name="water_displacement" type="float" setter="set_water_displacement" getter="get_water_displacement" default="1.0">
+			How much of Terrain3D's texture displacement counts as ground for the water (fixed-level and simulated), so the water meets the river bed as it is drawn. Only does something when the terrain has tessellation and displaced textures. 0 = ignore it. Textures with detiling use their mean height (their random turn happens on the graphics card), and repainting the bed is not noticed: simulate again.
+		</member>
+		<member name="water_debug_view" type="int" setter="set_water_debug_view" getter="get_water_debug_view" default="0">
+			Shows what the water mesh holds instead of the water: flow direction, speed, depth, foam or steepness. Editor only, not saved.
+		</member>
+		<member name="fall_whiteness" type="float" setter="set_fall_whiteness" getter="get_fall_whiteness" default="1.0">
+			How white the falling water is.
+		</member>
+		<member name="fall_breakup" type="float" setter="set_fall_breakup" getter="get_fall_breakup" default="0.5">
+			How much the sheet tears into strands on its way down.
+		</member>
+		<member name="point_flow_speeds" type="PackedFloat32Array" setter="set_point_flow_speeds" getter="get_point_flow_speeds" default="PackedFloat32Array()">
+			Per curve point, the current's speed (1 = normal; below 0 = not set) of fixed-level water. Set it with [b]Speed[/b] in the Path tools panel.
+		</member>
+		<member name="sim_quality" type="int" setter="set_sim_quality" getter="get_sim_quality" default="1">
+			How finely the water is simulated: about 6, 12 or 20 cells across the narrowest river (never coarser than the terrain, never under 0.25 m). Everything else (bed roughness from the slope, time, smoothing, waterfalls) is worked out by itself.
+		</member>
+		<member name="sim_obstacle_group" type="StringName" setter="set_sim_obstacle_group" getter="get_sim_obstacle_group" default="&amp;&quot;&quot;">
+			Name of a node group. Meshes in it (MeshInstance3D and MultiMeshInstance3D, and those under them) stand in the water and the flow goes around them. Rocks may be open shells without a bottom (photoscans), as long as their rim reaches the ground all around. What water can get under, like bridges, is ignored.
+		</member>
+		<member name="sim_obstacle_dilation" type="float" setter="set_sim_obstacle_dilation" getter="get_sim_obstacle_dilation" default="0.0">
+			Obstacles count as this much wider (metres).
+		</member>
+		<member name="sim_live_preview" type="bool" setter="set_sim_live_preview" getter="get_sim_live_preview" default="true">
+			Show the water itself while it simulates (editor). Off: a progress ring.
+		</member>
+		<member name="sim_live_speed" type="float" setter="set_sim_live_speed" getter="get_sim_live_speed" default="30.0">
+			Simulated seconds per second while showing the live view. 0 = as fast as possible. Lower to watch longer.
+		</member>
+		<member name="sim_start_dry" type="bool" setter="set_sim_start_dry" getter="get_sim_start_dry" default="true">
+			Start with an empty channel, so the live view shows the river flooding in from its spring. Takes longer to settle.
+		</member>
+		<member name="sim_discharge" type="float" setter="set_sim_discharge" getter="get_sim_discharge" default="0.0">
+			How much water flows into the river at its first point, in m³/s (a stream: 0.1 to 1; a small river: 1 to 10; a big river: 50 and more). 0 = from the channel: width x [member water_level] x 0.8 m/s.
+		</member>
+		<member name="sim_resimulate_on_change" type="bool" setter="set_sim_resimulate_on_change" getter="get_sim_resimulate_on_change" default="false">
+			Re-run the simulation by itself when the path, its settings or the terrain under it change (once the change has settled). Off: the old water stays and the path warns that the simulation is out of date.
+		</member>
+		<member name="sim_simulate_now" type="Callable" setter="" getter="get_btn_simulate">
+			Simulate the river now (the same as [b]Simulate river[/b] in the Path tools panel): a 2D flow simulation on the carved terrain in the background; the water mesh is then built from it.
+		</member>
+		<member name="sim_cancel_now" type="Callable" setter="" getter="get_btn_cancel_sim">
+			Stop a running simulation; the water stays as it was.
+		</member>
+		<member name="sim_clear_now" type="Callable" setter="" getter="get_btn_clear_sim">
+			Forget the simulation and go back to the fixed-level water.
+		</member>
+		<member name="sim_active" type="bool" setter="set_sim_active" getter="get_sim_active" default="false">
+			Whether the water mesh comes from a simulation (saved with the scene; set by simulating, cleared by sim_clear_now).
+		</member>
+		<member name="sim_signature" type="String" setter="set_sim_signature" getter="get_sim_signature" default="&quot;&quot;">
+			What the stored simulation was made for (path, settings, terrain along the line); when it no longer matches, the simulation is out of date.
+		</member>
+		<member name="sim_spill" type="float" setter="set_sim_spill" getter="get_sim_spill" default="0.0">
+			Share of the inflow that overflowed the banks in the stored simulation.
+		</member>
+		<member name="sim_overflow_points" type="PackedVector3Array" setter="set_sim_overflow_points" getter="get_sim_overflow_points" default="PackedVector3Array()">
+			Where the stored simulation spilled most (drawn as red dots).
+		</member>
+		<member name="sim_levels" type="PackedFloat32Array" setter="set_sim_levels" getter="get_sim_levels" default="PackedFloat32Array()">
+			The simulated water level along the centre line, every metre (used by the bank check).
+		</member>
+		<member name="surface_mesh" type="ArrayMesh" setter="set_surface_mesh" getter="get_surface_mesh">
+			The road or water mesh, saved with the scene so a game shows it without rebuilding.
+		</member>
+		<member name="sim_in_master" type="bool" setter="set_sim_in_master" getter="get_sim_in_master" default="false">
+			A branch whose simulated water is drawn by its main river's mesh (saved with the scene).
+		</member>
+		<member name="bed_shape" type="int" setter="set_bed_shape" getter="get_bed_shape" default="0">
+			Cross-section of the channel when [member bank_curve] is empty. [b]Bowl[/b]: deepest in the middle, rising all the way to the edges; shallow water runs down the middle only. [b]Flat[/b]: a natural river bed, full depth across 70 % of the width, then the banks; even shallow, fast water spreads across the whole width.
+		</member>
+	</members>
+</class>

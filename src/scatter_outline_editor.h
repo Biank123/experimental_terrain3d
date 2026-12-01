@@ -66,7 +66,7 @@ public:
 	// D3 path point width: r_offset is the point's own +/- metres, r_width the full width there (random included)
 	bool get_selected_width(float &r_offset, float &r_width) const;
 	void set_selected_width_offset(float p_offset);
-	// P2 path handle types (ScatterPath::HandleMode); -1 = no path point selected
+	// P2 path handle types (TerrainPath::HandleMode); -1 = no path point selected
 	int get_selected_handle_mode() const;
 	// P6 bank check for the selected river point: freeboard (m, negative = spills), side (0 left, 1 right), the
 	// suggested widening (0 = none / not simulated). False without a check.
@@ -77,10 +77,10 @@ public:
 	void set_selected_depth_offset(float p_offset);
 	bool get_selected_flow_speed(float &r_speed) const;
 	void set_selected_flow_speed(float p_speed);
-	// stepped bed: the selected path point's step mode (ScatterPath::StepMode), -1 without a point
+	// stepped bed: the selected path point's step mode (TerrainPath::StepMode), -1 without a point
 	int get_selected_step() const;
 	void set_selected_step(int p_mode);
-	// and a Fall point's height, pool depth, pool length (ScatterPath::StepValue), as used; -1 without a point
+	// and a Fall point's height, pool depth, pool length (TerrainPath::StepValue), as used; -1 without a point
 	float get_selected_step_value(int p_which) const;
 	void set_selected_step_value(int p_which, float p_value);
 	// River networks: a branch of the edited river, ending on it at the selected point (or the middle)

@@ -1,5 +1,5 @@
 #include "scatter_status.h"
-#include "scatter_path.h"
+#include "terrain_path.h"
 
 #include <set>
 
@@ -77,7 +77,7 @@ void ScatterGizmoPlugin::_redraw(const Ref<EditorNode3DGizmo> &p_gizmo) {
 			create_material("path_river", Color(0.3f, 0.8f, 0.95f));
 			volume_materials_ready = true;
 		}
-		if (ScatterPath *pth = Object::cast_to<ScatterPath>(v)) { // D3: centre line and both edges, open
+		if (TerrainPath *pth = Object::cast_to<TerrainPath>(v)) { // D3: centre line and both edges, open
 			const Transform3D inv = v->get_global_transform().affine_inverse();
 			PackedVector3Array lines;
 			auto add_open = [&](const PackedVector3Array &w) {

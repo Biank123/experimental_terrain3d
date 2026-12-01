@@ -1,4 +1,4 @@
-// Terrain3D Scatter (E1, P3): default river water for ScatterPath meshes with mesh_type "Water surface".
+// Terrain3D Scatter (E1, P3): default river water for TerrainPath meshes with mesh_type "Water surface".
 //
 // What makes it look like water:
 //   - light is absorbed with the distance it travels through the water (Beer-Lambert, per colour: red goes first),
@@ -13,7 +13,7 @@
 //
 // Two levels of settings:
 //   - the uniforms below are the defaults, shared by every river using this material (river_water.tres);
-//   - each ScatterPath adjusts its own river through instance uniforms (its "Water" group): a colour preset and
+//   - each TerrainPath adjusts its own river through instance uniforms (its "Water" group): a colour preset and
 //     multipliers (1 = this material's value), so rivers can differ without copies of the material.
 // The mesh tells the shader where the water goes (CUSTOM0: flow direction in UV2 space, speed factor, steepness), so
 // the flow follows the path either way and, after a simulation, the simulated current.
@@ -84,7 +84,7 @@ uniform float caustics : hint_range(0.0, 3.0) = 0.7;
 uniform float caustics_scale = 2.2;
 group_uniforms;
 
-// --- per river (ScatterPath "Water" group). Multipliers: 1 = the material's value. Colours: x < 0 = the material's.
+// --- per river (TerrainPath "Water" group). Multipliers: 1 = the material's value. Colours: x < 0 = the material's.
 instance uniform float flow_speed_mult = 1.0;
 /** Degrees: turns the current against the river's direction (cross-currents in bends). */
 instance uniform float flow_turn = 0.0;

@@ -1,4 +1,4 @@
-#include "scatter_collider.h"
+#include "terrain_collider.h"
 
 #include <cstdio>
 
@@ -41,13 +41,13 @@ static constexpr int SHAPE_FROM_SCENE = 5;
 static constexpr int SHAPE_BBOX_FALLBACK = 100; // internal: "convex from mesh" without a usable hull, drawn as the mesh's bounding box
 
 // ------------------------------------------------------------------ finding things
-TerrainScatter *ScatterCollider::find_scatter() const {
+TerrainScatter *TerrainCollider::find_scatter() const {
 	if (!is_inside_tree()) return nullptr;
 	if (!scatter_path.is_empty()) return Object::cast_to<TerrainScatter>(get_node_or_null(scatter_path));
 	return Object::cast_to<TerrainScatter>(get_parent());
 }
 
-Node *ScatterCollider::find_terrain() const {
+Node *TerrainCollider::find_terrain() const {
 	if (!is_inside_tree()) return nullptr;
 	if (!terrain_path.is_empty()) {
 		Node *n = get_node_or_null(terrain_path);
@@ -74,7 +74,7 @@ Node *ScatterCollider::find_terrain() const {
 	return nullptr;
 }
 
-bool ScatterCollider::get_follow_position(Vector3 &r_pos) const {
+bool TerrainCollider::get_follow_position(Vector3 &r_pos) const {
 	if (!follow_target.is_empty()) {
 		if (Node3D *n = Object::cast_to<Node3D>(get_node_or_null(follow_target))) {
 			r_pos = n->get_global_position();
@@ -101,32 +101,32 @@ bool ScatterCollider::get_follow_position(Vector3 &r_pos) const {
 	return false;
 }
 
-void ScatterCollider::warn_once(const std::string &p_key, const String &p_text) {
-	if (warned.insert(p_key).second) UtilityFunctions::push_warning("ScatterCollider: ", p_text);
+void TerrainCollider::warn_once(const std::string &p_key, const String &p_text) {
+	if (warned.insert(p_key).second) UtilityFunctions::push_warning("TerrainCollider: ", p_text);
 }
 
 // ------------------------------------------------------------------ configuration
-void ScatterCollider::watch(const Ref<Resource> &p_res) {
+void TerrainCollider::watch(const Ref<Resource> &p_res) {
 	if (p_res.is_null()) return;
 	if (!watched_ids.insert(p_res->get_instance_id()).second) return;
 	watched.push_back(p_res); // keeps it alive so the id stays valid
-	p_res->connect("changed", callable_mp(this, &ScatterCollider::on_config_changed));
-	if (ScatterLayer *l = Object::cast_to<ScatterLayer>(p_res.ptr())) l->connect("collision_changed", callable_mp(this, &ScatterCollider::on_config_changed));
+	p_res->connect("changed", callable_mp(this, &TerrainCollider::on_config_changed));
+	if (ScatterLayer *l = Object::cast_to<ScatterLayer>(p_res.ptr())) l->connect("collision_changed", callable_mp(this, &TerrainCollider::on_config_changed));
 }
 
-void ScatterCollider::clear_watchers() {
+void TerrainCollider::clear_watchers() {
 	for (const Ref<Resource> &r : watched) {
 		if (r.is_null()) continue;
-		if (r->is_connected("changed", callable_mp(this, &ScatterCollider::on_config_changed))) r->disconnect("changed", callable_mp(this, &ScatterCollider::on_config_changed));
+		if (r->is_connected("changed", callable_mp(this, &TerrainCollider::on_config_changed))) r->disconnect("changed", callable_mp(this, &TerrainCollider::on_config_changed));
 		if (ScatterLayer *l = Object::cast_to<ScatterLayer>(r.ptr())) {
-			if (l->is_connected("collision_changed", callable_mp(this, &ScatterCollider::on_config_changed))) l->disconnect("collision_changed", callable_mp(this, &ScatterCollider::on_config_changed));
+			if (l->is_connected("collision_changed", callable_mp(this, &TerrainCollider::on_config_changed))) l->disconnect("collision_changed", callable_mp(this, &TerrainCollider::on_config_changed));
 		}
 	}
 	watched.clear();
 	watched_ids.clear();
 }
 
-void ScatterCollider::gather_configs() {
+void TerrainCollider::gather_configs() {
 	std::map<int, Cfg> out;
 	std::string sig;
 	auto fill = [&](const Ref<ScatterCollisionShape> &sh, int mid) {
@@ -205,10 +205,10 @@ void ScatterCollider::gather_configs() {
 	free_all();
 	cfgs = out;
 	cfg_signature = sig;
-	if (debug_log) UtilityFunctions::print("ScatterCollider: collision shapes for ", (int64_t)cfgs.size(), " mesh id(s).");
+	if (debug_log) UtilityFunctions::print("TerrainCollider: collision shapes for ", (int64_t)cfgs.size(), " mesh id(s).");
 }
 
-void ScatterCollider::fetch_mesh_shape(int p_mesh_id, Cfg &r_cfg, Object *p_terrain) {
+void TerrainCollider::fetch_mesh_shape(int p_mesh_id, Cfg &r_cfg, Object *p_terrain) {
 	r_cfg.mesh_tried = true;
 	Variant av = p_terrain->call("get_assets");
 	Object *assets = av;
@@ -282,7 +282,7 @@ static Node *find_drawn_mesh(Node *p_root) {
 	return p_root;
 }
 
-void ScatterCollider::fetch_scene_shapes(int p_mesh_id, Cfg &r_cfg, Object *p_terrain) {
+void TerrainCollider::fetch_scene_shapes(int p_mesh_id, Cfg &r_cfg, Object *p_terrain) {
 	r_cfg.scene_tried = true;
 	r_cfg.subs.clear();
 	const String mid = String::num_int64(p_mesh_id);
@@ -365,12 +365,12 @@ void ScatterCollider::fetch_scene_shapes(int p_mesh_id, Cfg &r_cfg, Object *p_te
 		warn_once("emptyscene" + std::to_string(p_mesh_id), "the collision scene of mesh id " + mid + " (" + scene->get_path() + ") has no usable CollisionShape3D" +
 				(skipped_area > 0 ? String(" (shapes under an Area3D are ignored)") : String()) + ", so it gets no collision.");
 	} else if (debug_log) {
-		UtilityFunctions::print("ScatterCollider: mesh id ", p_mesh_id, ": ", (int64_t)r_cfg.subs.size(), " collision shape(s) from ", scene->get_path());
+		UtilityFunctions::print("TerrainCollider: mesh id ", p_mesh_id, ": ", (int64_t)r_cfg.subs.size(), " collision shape(s) from ", scene->get_path());
 	}
 }
 
 // The physics shape for sub-shape p_sub of a "From scene" mesh at this quantized instance scale (shared, cached).
-const ScatterCollider::SceneShape *ScatterCollider::get_scene_shape(int p_mesh_id, const Cfg &p_cfg, int p_sub, int qx, int qy, int qz) {
+const TerrainCollider::SceneShape *TerrainCollider::get_scene_shape(int p_mesh_id, const Cfg &p_cfg, int p_sub, int qx, int qy, int qz) {
 	const ShapeKey key{ p_mesh_id, qx, qy, qz, p_sub + 1 };
 	auto it = scene_shape_cache.find(key);
 	if (it != scene_shape_cache.end()) return it->second.rid.is_valid() ? &it->second : nullptr;
@@ -453,7 +453,7 @@ const ScatterCollider::SceneShape *ScatterCollider::get_scene_shape(int p_mesh_i
 
 // ------------------------------------------------------------------ shapes
 // Returns the (shared) physics shape for an instance of this mesh at this quantized scale, plus how to draw it for debugging.
-RID ScatterCollider::get_shape(int p_mesh_id, Cfg &r_cfg, int qx, int qy, int qz, Object *p_terrain, int &r_kind, Vector3 &r_dims) {
+RID TerrainCollider::get_shape(int p_mesh_id, Cfg &r_cfg, int qx, int qy, int qz, Object *p_terrain, int &r_kind, Vector3 &r_dims) {
 	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
 	const float sx = qx * scale_step, sy = qy * scale_step, sz = qz * scale_step;
 	int type = r_cfg.type;
@@ -513,7 +513,7 @@ RID ScatterCollider::get_shape(int p_mesh_id, Cfg &r_cfg, int qx, int qy, int qz
 }
 
 // ------------------------------------------------------------------ cells
-void ScatterCollider::build_cell(int cx, int cz, Object *p_data, Object *p_terrain, int p_region_size, float p_vertex_spacing, const RID &p_space) {
+void TerrainCollider::build_cell(int cx, int cz, Object *p_data, Object *p_terrain, int p_region_size, float p_vertex_spacing, const RID &p_space) {
 	const sc::CellLocation loc = sc::locate_cell(cx, cz, p_region_size, p_vertex_spacing);
 	CellBody cb;
 	Ref<Resource> region = p_data->call("get_region", Vector2i(loc.rx, loc.rz));
@@ -606,7 +606,7 @@ void ScatterCollider::build_cell(int cx, int cz, Object *p_data, Object *p_terra
 	cells[{ cx, cz }] = std::move(cb);
 }
 
-void ScatterCollider::free_cell_body(CellBody &p_cell) {
+void TerrainCollider::free_cell_body(CellBody &p_cell) {
 	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
 	if (ps && p_cell.body.is_valid()) ps->free_rid(p_cell.body);
 	total_shapes -= p_cell.shapes;
@@ -614,7 +614,7 @@ void ScatterCollider::free_cell_body(CellBody &p_cell) {
 	p_cell.shapes = 0;
 }
 
-void ScatterCollider::free_cells() {
+void TerrainCollider::free_cells() {
 	for (auto &kv : cells) free_cell_body(kv.second);
 	cells.clear();
 	to_load.clear();
@@ -622,7 +622,7 @@ void ScatterCollider::free_cells() {
 	debug_dirty = true;
 }
 
-void ScatterCollider::free_all() {
+void TerrainCollider::free_all() {
 	free_cells(); // bodies first, shapes after: a shape must not be freed while a body still uses it
 	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
 	if (ps) {
@@ -636,7 +636,7 @@ void ScatterCollider::free_all() {
 	plan_timer = 0.f;
 }
 
-void ScatterCollider::rebuild() {
+void TerrainCollider::rebuild() {
 	cfg_signature.clear();
 	cfgs.clear(); // also drops the cached hulls, so a changed mesh is picked up
 	warned.clear();
@@ -644,7 +644,7 @@ void ScatterCollider::rebuild() {
 	free_all();
 }
 
-int ScatterCollider::get_body_count() const {
+int TerrainCollider::get_body_count() const {
 	int n = 0;
 	for (const auto &kv : cells)
 		if (kv.second.body.is_valid()) n++;
@@ -652,7 +652,7 @@ int ScatterCollider::get_body_count() const {
 }
 
 // ------------------------------------------------------------------ debug wireframe
-void ScatterCollider::update_debug_mesh() {
+void TerrainCollider::update_debug_mesh() {
 	if (!debug_draw) {
 		if (debug_mi) debug_mi->set_visible(false);
 		return;
@@ -690,7 +690,7 @@ void ScatterCollider::update_debug_mesh() {
 }
 
 // ------------------------------------------------------------------ per frame
-void ScatterCollider::_process(double p_delta) {
+void TerrainCollider::_process(double p_delta) {
 	const bool editor = Engine::get_singleton()->is_editor_hint();
 	if (!enabled || !is_inside_tree() || (editor && !run_in_editor)) {
 		if (!cells.empty() || !shape_cache.empty()) free_all();
@@ -705,7 +705,7 @@ void ScatterCollider::_process(double p_delta) {
 	if (TerrainScatter *ts = find_scatter()) {
 		if (connected_scatter_id != ts->get_instance_id()) {
 			connected_scatter_id = ts->get_instance_id();
-			ts->connect("scatter_finished", callable_mp(this, &ScatterCollider::on_scatter_finished)); // new instances: rebuild
+			ts->connect("scatter_finished", callable_mp(this, &TerrainCollider::on_scatter_finished)); // new instances: rebuild
 			cfg_dirty = true;
 		}
 	}
@@ -768,7 +768,7 @@ void ScatterCollider::_process(double p_delta) {
 				if (!burst && Time::get_singleton()->get_ticks_usec() - t0 > budget) break;
 			}
 			if (to_load.empty()) burst_next = false;
-			if (debug_log && built > 0 && burst) UtilityFunctions::print("ScatterCollider: first load built ", built, " cell(s), ", total_shapes, " shape(s), ", (int64_t)get_cached_shape_count(), " shared shape(s).");
+			if (debug_log && built > 0 && burst) UtilityFunctions::print("TerrainCollider: first load built ", built, " cell(s), ", total_shapes, " shape(s), ", (int64_t)get_cached_shape_count(), " shared shape(s).");
 		}
 	}
 
@@ -782,7 +782,7 @@ void ScatterCollider::_process(double p_delta) {
 	}
 }
 
-void ScatterCollider::_notification(int p_what) {
+void TerrainCollider::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_READY:
 			set_process(true);
@@ -803,11 +803,11 @@ void ScatterCollider::_notification(int p_what) {
 	}
 }
 
-ScatterCollider::~ScatterCollider() {
+TerrainCollider::~TerrainCollider() {
 	if (PhysicsServer3D::get_singleton()) free_all();
 }
 
-PackedStringArray ScatterCollider::_get_configuration_warnings() const {
+PackedStringArray TerrainCollider::_get_configuration_warnings() const {
 	PackedStringArray w;
 	if (!find_terrain()) w.push_back("No Terrain3D found. Set terrain_path, or add this node as a child of a TerrainScatter.");
 	bool any = false;
@@ -841,45 +841,45 @@ PackedStringArray ScatterCollider::_get_configuration_warnings() const {
 }
 
 // ------------------------------------------------------------------ bindings
-void ScatterCollider::_bind_methods() {
-	ClassDB::bind_method(D_METHOD("set_enabled", "enabled"), &ScatterCollider::set_enabled);
-	ClassDB::bind_method(D_METHOD("get_enabled"), &ScatterCollider::get_enabled);
-	ClassDB::bind_method(D_METHOD("set_terrain_path", "path"), &ScatterCollider::set_terrain_path);
-	ClassDB::bind_method(D_METHOD("get_terrain_path"), &ScatterCollider::get_terrain_path);
-	ClassDB::bind_method(D_METHOD("set_scatter_path", "path"), &ScatterCollider::set_scatter_path);
-	ClassDB::bind_method(D_METHOD("get_scatter_path"), &ScatterCollider::get_scatter_path);
-	ClassDB::bind_method(D_METHOD("set_follow_target", "path"), &ScatterCollider::set_follow_target);
-	ClassDB::bind_method(D_METHOD("get_follow_target"), &ScatterCollider::get_follow_target);
-	ClassDB::bind_method(D_METHOD("set_shapes", "shapes"), &ScatterCollider::set_shapes);
-	ClassDB::bind_method(D_METHOD("get_shapes"), &ScatterCollider::get_shapes);
-	ClassDB::bind_method(D_METHOD("set_stream_radius", "metres"), &ScatterCollider::set_stream_radius);
-	ClassDB::bind_method(D_METHOD("get_stream_radius"), &ScatterCollider::get_stream_radius);
-	ClassDB::bind_method(D_METHOD("set_stream_hysteresis", "metres"), &ScatterCollider::set_stream_hysteresis);
-	ClassDB::bind_method(D_METHOD("get_stream_hysteresis"), &ScatterCollider::get_stream_hysteresis);
-	ClassDB::bind_method(D_METHOD("set_apply_budget_ms", "ms"), &ScatterCollider::set_apply_budget_ms);
-	ClassDB::bind_method(D_METHOD("get_apply_budget_ms"), &ScatterCollider::get_apply_budget_ms);
-	ClassDB::bind_method(D_METHOD("set_update_interval", "seconds"), &ScatterCollider::set_update_interval);
-	ClassDB::bind_method(D_METHOD("get_update_interval"), &ScatterCollider::get_update_interval);
-	ClassDB::bind_method(D_METHOD("set_collision_layer", "layer"), &ScatterCollider::set_collision_layer);
-	ClassDB::bind_method(D_METHOD("get_collision_layer"), &ScatterCollider::get_collision_layer);
-	ClassDB::bind_method(D_METHOD("set_collision_mask", "mask"), &ScatterCollider::set_collision_mask);
-	ClassDB::bind_method(D_METHOD("get_collision_mask"), &ScatterCollider::get_collision_mask);
-	ClassDB::bind_method(D_METHOD("set_scale_step", "step"), &ScatterCollider::set_scale_step);
-	ClassDB::bind_method(D_METHOD("get_scale_step"), &ScatterCollider::get_scale_step);
-	ClassDB::bind_method(D_METHOD("set_initial_burst", "enabled"), &ScatterCollider::set_initial_burst);
-	ClassDB::bind_method(D_METHOD("get_initial_burst"), &ScatterCollider::get_initial_burst);
-	ClassDB::bind_method(D_METHOD("set_run_in_editor", "enabled"), &ScatterCollider::set_run_in_editor);
-	ClassDB::bind_method(D_METHOD("get_run_in_editor"), &ScatterCollider::get_run_in_editor);
-	ClassDB::bind_method(D_METHOD("set_debug_draw", "enabled"), &ScatterCollider::set_debug_draw);
-	ClassDB::bind_method(D_METHOD("get_debug_draw"), &ScatterCollider::get_debug_draw);
-	ClassDB::bind_method(D_METHOD("set_debug_log", "enabled"), &ScatterCollider::set_debug_log);
-	ClassDB::bind_method(D_METHOD("get_debug_log"), &ScatterCollider::get_debug_log);
-	ClassDB::bind_method(D_METHOD("get_btn_rebuild"), &ScatterCollider::get_btn_rebuild);
-	ClassDB::bind_method(D_METHOD("rebuild"), &ScatterCollider::rebuild);
-	ClassDB::bind_method(D_METHOD("get_loaded_cell_count"), &ScatterCollider::get_loaded_cell_count);
-	ClassDB::bind_method(D_METHOD("get_body_count"), &ScatterCollider::get_body_count);
-	ClassDB::bind_method(D_METHOD("get_shape_count"), &ScatterCollider::get_shape_count);
-	ClassDB::bind_method(D_METHOD("get_cached_shape_count"), &ScatterCollider::get_cached_shape_count);
+void TerrainCollider::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_enabled", "enabled"), &TerrainCollider::set_enabled);
+	ClassDB::bind_method(D_METHOD("get_enabled"), &TerrainCollider::get_enabled);
+	ClassDB::bind_method(D_METHOD("set_terrain_path", "path"), &TerrainCollider::set_terrain_path);
+	ClassDB::bind_method(D_METHOD("get_terrain_path"), &TerrainCollider::get_terrain_path);
+	ClassDB::bind_method(D_METHOD("set_scatter_path", "path"), &TerrainCollider::set_scatter_path);
+	ClassDB::bind_method(D_METHOD("get_scatter_path"), &TerrainCollider::get_scatter_path);
+	ClassDB::bind_method(D_METHOD("set_follow_target", "path"), &TerrainCollider::set_follow_target);
+	ClassDB::bind_method(D_METHOD("get_follow_target"), &TerrainCollider::get_follow_target);
+	ClassDB::bind_method(D_METHOD("set_shapes", "shapes"), &TerrainCollider::set_shapes);
+	ClassDB::bind_method(D_METHOD("get_shapes"), &TerrainCollider::get_shapes);
+	ClassDB::bind_method(D_METHOD("set_stream_radius", "metres"), &TerrainCollider::set_stream_radius);
+	ClassDB::bind_method(D_METHOD("get_stream_radius"), &TerrainCollider::get_stream_radius);
+	ClassDB::bind_method(D_METHOD("set_stream_hysteresis", "metres"), &TerrainCollider::set_stream_hysteresis);
+	ClassDB::bind_method(D_METHOD("get_stream_hysteresis"), &TerrainCollider::get_stream_hysteresis);
+	ClassDB::bind_method(D_METHOD("set_apply_budget_ms", "ms"), &TerrainCollider::set_apply_budget_ms);
+	ClassDB::bind_method(D_METHOD("get_apply_budget_ms"), &TerrainCollider::get_apply_budget_ms);
+	ClassDB::bind_method(D_METHOD("set_update_interval", "seconds"), &TerrainCollider::set_update_interval);
+	ClassDB::bind_method(D_METHOD("get_update_interval"), &TerrainCollider::get_update_interval);
+	ClassDB::bind_method(D_METHOD("set_collision_layer", "layer"), &TerrainCollider::set_collision_layer);
+	ClassDB::bind_method(D_METHOD("get_collision_layer"), &TerrainCollider::get_collision_layer);
+	ClassDB::bind_method(D_METHOD("set_collision_mask", "mask"), &TerrainCollider::set_collision_mask);
+	ClassDB::bind_method(D_METHOD("get_collision_mask"), &TerrainCollider::get_collision_mask);
+	ClassDB::bind_method(D_METHOD("set_scale_step", "step"), &TerrainCollider::set_scale_step);
+	ClassDB::bind_method(D_METHOD("get_scale_step"), &TerrainCollider::get_scale_step);
+	ClassDB::bind_method(D_METHOD("set_initial_burst", "enabled"), &TerrainCollider::set_initial_burst);
+	ClassDB::bind_method(D_METHOD("get_initial_burst"), &TerrainCollider::get_initial_burst);
+	ClassDB::bind_method(D_METHOD("set_run_in_editor", "enabled"), &TerrainCollider::set_run_in_editor);
+	ClassDB::bind_method(D_METHOD("get_run_in_editor"), &TerrainCollider::get_run_in_editor);
+	ClassDB::bind_method(D_METHOD("set_debug_draw", "enabled"), &TerrainCollider::set_debug_draw);
+	ClassDB::bind_method(D_METHOD("get_debug_draw"), &TerrainCollider::get_debug_draw);
+	ClassDB::bind_method(D_METHOD("set_debug_log", "enabled"), &TerrainCollider::set_debug_log);
+	ClassDB::bind_method(D_METHOD("get_debug_log"), &TerrainCollider::get_debug_log);
+	ClassDB::bind_method(D_METHOD("get_btn_rebuild"), &TerrainCollider::get_btn_rebuild);
+	ClassDB::bind_method(D_METHOD("rebuild"), &TerrainCollider::rebuild);
+	ClassDB::bind_method(D_METHOD("get_loaded_cell_count"), &TerrainCollider::get_loaded_cell_count);
+	ClassDB::bind_method(D_METHOD("get_body_count"), &TerrainCollider::get_body_count);
+	ClassDB::bind_method(D_METHOD("get_shape_count"), &TerrainCollider::get_shape_count);
+	ClassDB::bind_method(D_METHOD("get_cached_shape_count"), &TerrainCollider::get_cached_shape_count);
 
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "enabled"), "set_enabled", "get_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "terrain_path", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Terrain3D"), "set_terrain_path", "get_terrain_path");

@@ -13,7 +13,7 @@
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
-#include "scatter_path.h"
+#include "terrain_path.h"
 #include "sculpt_brushes.h"
 
 using namespace godot;
@@ -390,7 +390,7 @@ void TerrainScatter::mark_dependents(const AABB &p_area) {
 	const std::vector<TerrainArea *> sculpts = find_sculpts();
 	if (sculpts.empty()) return;
 	std::vector<TerrainArea *> open(sculpts.begin(), sculpts.end());
-	for (ScatterPath *p : find_paths())
+	for (TerrainPath *p : find_paths())
 		if (p->get_enabled() && p->get_height_mode() == 0) open.push_back(p);
 	std::vector<AABB> todo{ p_area };
 	std::set<std::pair<int, int>> cells;

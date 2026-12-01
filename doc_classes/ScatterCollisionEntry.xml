@@ -4,7 +4,7 @@
 		A collision shape for specific Terrain3D mesh IDs.
 	</brief_description>
 	<description>
-		Used in [member ScatterCollider.shapes]. Same settings as [ScatterCollisionShape], plus the mesh IDs it applies to. Use it for foliage you painted by hand, or to override the shape of a scatter layer that uses the same mesh ID.
+		Used in [member TerrainCollider.shapes]. Same settings as [ScatterCollisionShape], plus the mesh IDs it applies to. Use it for foliage you painted by hand, or to override the shape of a scatter layer that uses the same mesh ID.
 	</description>
 	<tutorials>
 	</tutorials>

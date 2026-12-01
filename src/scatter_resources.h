@@ -117,7 +117,7 @@ protected:
 	void _validate_property(PropertyInfo &p_property) const;
 };
 
-// C1: a ScatterCollisionShape for specific Terrain3D mesh IDs. Used in ScatterCollider.shapes, e.g. for foliage you painted by
+// C1: a ScatterCollisionShape for specific Terrain3D mesh IDs. Used in TerrainCollider.shapes, e.g. for foliage you painted by
 // hand (scatter layers get their shape from ScatterLayer.collision instead).
 class ScatterCollisionEntry : public ScatterCollisionShape {
 	GDCLASS(ScatterCollisionEntry, ScatterCollisionShape);
@@ -290,14 +290,14 @@ public:
 	Ref<ScatterGroundPaint> get_ground_paint() const { return ground_paint; }
 	// D2: this layer's texture filters (allowed / forbidden textures) see the ground paint of layers placed before it
 	SC_PROP(bool, see_ground_paint, false)
-	// D3: what this layer does near ScatterPaths: 0 Avoid (thins and shrinks toward them), 1 Ignore, 2 Only on paths,
+	// D3: what this layer does near TerrainPaths: 0 Avoid (thins and shrinks toward them), 1 Ignore, 2 Only on paths,
 	// 3 Near paths (within path_distance of the edge, like reeds along a river)
 	int path_rule = 0;
 	void set_path_rule(int v) { path_rule = v; emit_changed(); notify_property_list_changed(); }
 	int get_path_rule() const { return path_rule; }
 	SC_PROP(float, path_distance, 3.f)
 
-	// C1: collision for this layer's instances (empty = none, e.g. grass). Read by a ScatterCollider. Changing it does NOT
+	// C1: collision for this layer's instances (empty = none, e.g. grass). Read by a TerrainCollider. Changing it does NOT
 	// re-scatter anything; it only tells the collider (signal collision_changed).
 	Ref<ScatterCollisionShape> collision;
 	void set_collision(const Ref<ScatterCollisionShape> &v) { collision = v; emit_signal("collision_changed"); }

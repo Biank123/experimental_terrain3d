@@ -1,5 +1,5 @@
 #include "scatter_outline_editor.h"
-#include "scatter_path.h"
+#include "terrain_path.h"
 
 #include <cmath>
 
@@ -148,7 +148,7 @@ float ScatterOutlineEditor::metres_per_px(Camera3D *p_camera, const Vector3 &p_w
 }
 
 void ScatterOutlineEditor::preview_path_mesh() {
-	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p || p->get_mesh_type() == 0) return;
 	const uint64_t now = Time::get_singleton()->get_ticks_usec();
 	if (now - last_preview_usec < 120000) return; // about 8 times a second at most
@@ -162,7 +162,7 @@ bool ScatterOutlineEditor::is_path() const {
 }
 
 bool ScatterOutlineEditor::keeps_heights() const {
-	const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	const TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	return p && p->get_height_mode() == 1;
 }
 
@@ -201,7 +201,7 @@ bool ScatterOutlineEditor::axis_arrow(Camera3D *p_camera, int p_code, Vector2 &r
 }
 
 bool ScatterOutlineEditor::width_knob_world(Vector3 &r_world) const {
-	const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	const TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	Vector3 w;
 	Vector2 nrm;
 	float width = 0.f;
@@ -359,7 +359,7 @@ bool ScatterOutlineEditor::mouse_inside_shape(Camera3D *p_camera, const Vector2 
 		for (size_t i = 0; i + 1 < pts.size(); i++) segs.push_back({ pts[i], pts[i + 1] });
 		float d = 1e30f;
 		sc::nearest_segment(segs, sc::P2(hit.x, hit.z), &d);
-		const ScatterPath *pth = Object::cast_to<ScatterPath>(v);
+		const TerrainPath *pth = Object::cast_to<TerrainPath>(v);
 		return d <= std::max(1.f, pth ? 0.5f * pth->get_width() : 1.f);
 	}
 	return sc::point_in_polygon(pts, sc::P2(hit.x, hit.z));
@@ -389,7 +389,7 @@ void ScatterOutlineEditor::commit(const String &p_name, const Array &p_before, c
 }
 
 void ScatterOutlineEditor::commit_heights(const String &p_name, const Array &p_before, const Array &p_after, int p_old_mode, UndoRedo::MergeMode p_merge) {
-	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p) {
 		commit(p_name, p_before, p_after, p_merge);
 		return;
@@ -443,7 +443,7 @@ void ScatterOutlineEditor::update_drag(const Vector3 &p_hit) {
 	in.resize(n);
 	out.resize(n);
 	if (drag_kind == HIT_WIDTH) { // D3: the knob's distance from the centre line is the new half width
-		ScatterPath *p = Object::cast_to<ScatterPath>(v);
+		TerrainPath *p = Object::cast_to<TerrainPath>(v);
 		Vector3 w;
 		Vector2 nrm;
 		float width = 0.f;
@@ -465,7 +465,7 @@ void ScatterOutlineEditor::update_drag(const Vector3 &p_hit) {
 		if (drag_kind == HIT_POINT && i == drag_index) {
 			w = Vector3(p_hit.x, 0.f, p_hit.z);
 			// a branch's mouth (its last point) snaps onto its main river's centre line when dragged near it
-			if (const ScatterPath *bp = Object::cast_to<ScatterPath>(v)) {
+			if (const TerrainPath *bp = Object::cast_to<TerrainPath>(v)) {
 				Vector3 on;
 				float hw = 0.f;
 				if (i == n - 1 && bp->is_branch() && bp->nearest_on_parent(w, on, hw) && Vector2(on.x - w.x, on.z - w.z).length() < hw + 2.f) {
@@ -540,7 +540,7 @@ void ScatterOutlineEditor::end_drag(bool p_commit) {
 	drag_axis = -1;
 	TerrainArea *v = get_volume();
 	if (!v) return;
-	ScatterPath *pth = Object::cast_to<ScatterPath>(v);
+	TerrainPath *pth = Object::cast_to<TerrainPath>(v);
 	const bool height = drag_kind == HIT_HEIGHT && pth && drag_old_height_mode >= 0;
 	if (!p_commit || (height && v->get_curve_data() == drag_before)) {
 		v->set_curve_data(drag_before);
@@ -559,7 +559,7 @@ void ScatterOutlineEditor::end_drag(bool p_commit) {
 }
 
 void ScatterOutlineEditor::set_point_height(int p_index, float p_world_y, const String &p_name, UndoRedo::MergeMode p_merge) {
-	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p || !std::isfinite(p_world_y)) return;
 	const Array before = p->get_curve_data();
 	PackedVector3Array pos = before[0];
@@ -583,7 +583,7 @@ void ScatterOutlineEditor::set_point_height(int p_index, float p_world_y, const 
 // P2: a path's tangent knob moves in the horizontal plane at its own height (no jumps on slopes); Shift moves it up or
 // down (the curve's slope there), Ctrl puts it on the ground. The point's handle type decides the other side.
 void ScatterOutlineEditor::update_path_tangent_drag(Camera3D *p_camera, const Vector2 &p_mouse, bool p_vertical, bool p_ground) {
-	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p || !dragging || drag_index < 0 || drag_index >= (int)drag_start_world.size() || drag_before.size() < 5) return;
 	if (p_vertical) {
 		drag_knob.y += (drag_start_mouse.y - p_mouse.y) * drag_metres_per_px;
@@ -613,7 +613,7 @@ void ScatterOutlineEditor::update_axis_drag(const Vector2 &p_mouse, bool p_fine)
 }
 
 void ScatterOutlineEditor::apply_tangent_knob() {
-	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p || !dragging || drag_index < 0 || drag_index >= (int)drag_start_world.size() || drag_before.size() < 5) return;
 	const int i = drag_index;
 	const Transform3D inv = p->get_global_transform().affine_inverse();
@@ -623,10 +623,10 @@ void ScatterOutlineEditor::apply_tangent_knob() {
 	PackedInt32Array modes = data[4];
 	if (i >= in.size() || i >= out.size() || i >= modes.size()) return;
 	int mode = modes[i];
-	if (mode == ScatterPath::HANDLE_AUTO || mode == ScatterPath::HANDLE_SHARP) mode = ScatterPath::HANDLE_ALIGNED; // dragged by hand now
+	if (mode == TerrainPath::HANDLE_AUTO || mode == TerrainPath::HANDLE_SHARP) mode = TerrainPath::HANDLE_ALIGNED; // dragged by hand now
 	const bool is_out = drag_kind == HIT_TANGENT_OUT;
 	Vector3 other = is_out ? in[i] : out[i];
-	if (mode == ScatterPath::HANDLE_ALIGNED && local.length() > 1e-5f) {
+	if (mode == TerrainPath::HANDLE_ALIGNED && local.length() > 1e-5f) {
 		float ol = other.length();
 		if (ol < 1e-4f) ol = local.length();
 		other = -local.normalized() * ol; // in line, own length
@@ -648,7 +648,7 @@ void ScatterOutlineEditor::apply_tangent_knob() {
 }
 
 void ScatterOutlineEditor::set_point_handle_mode(int p_index, int p_mode) {
-	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p) return;
 	const Array before = p->get_curve_data();
 	if (before.size() < 5) return;
@@ -658,9 +658,9 @@ void ScatterOutlineEditor::set_point_handle_mode(int p_index, int p_mode) {
 	p_mode = std::min(3, std::max(0, p_mode));
 	const int old = modes[p_index];
 	if (old == p_mode) return;
-	if ((p_mode == ScatterPath::HANDLE_ALIGNED || p_mode == ScatterPath::HANDLE_FREE) && old == ScatterPath::HANDLE_SHARP) {
+	if ((p_mode == TerrainPath::HANDLE_ALIGNED || p_mode == TerrainPath::HANDLE_FREE) && old == TerrainPath::HANDLE_SHARP) {
 		Vector3 ti, to; // from a corner to handles you can grab: start where Auto would put them
-		ScatterPath::auto_tangent(pos, p_index, p->flat_tangents(), ti, to);
+		TerrainPath::auto_tangent(pos, p_index, p->flat_tangents(), ti, to);
 		in.set(p_index, ti);
 		out.set(p_index, to);
 	}
@@ -676,14 +676,14 @@ void ScatterOutlineEditor::set_point_handle_mode(int p_index, int p_mode) {
 }
 
 bool ScatterOutlineEditor::get_selected_depth_offset(float &r_offset) const {
-	const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	const TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return false;
 	r_offset = p->get_point_depth_offset(selected);
 	return true;
 }
 
 void ScatterOutlineEditor::set_selected_depth_offset(float p_offset) {
-	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p || !std::isfinite(p_offset) || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return;
 	const Array before = p->get_curve_data();
 	p->set_point_depth_offset(selected, p_offset);
@@ -692,14 +692,14 @@ void ScatterOutlineEditor::set_selected_depth_offset(float p_offset) {
 }
 
 bool ScatterOutlineEditor::get_selected_flow_speed(float &r_speed) const {
-	const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	const TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return false;
 	r_speed = p->get_point_flow_speed(selected);
 	return true;
 }
 
 void ScatterOutlineEditor::set_selected_flow_speed(float p_speed) {
-	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p || !std::isfinite(p_speed) || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return;
 	const Array before = p->get_curve_data();
 	p->set_point_flow_speed(selected, p_speed);
@@ -708,13 +708,13 @@ void ScatterOutlineEditor::set_selected_flow_speed(float p_speed) {
 }
 
 int ScatterOutlineEditor::get_selected_step() const {
-	const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	const TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return -1;
 	return p->get_point_step(selected);
 }
 
 void ScatterOutlineEditor::set_selected_step(int p_mode) {
-	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return;
 	const Array before = p->get_curve_data();
 	if (before.size() < 7) return;
@@ -730,13 +730,13 @@ void ScatterOutlineEditor::set_selected_step(int p_mode) {
 }
 
 float ScatterOutlineEditor::get_selected_step_value(int p_which) const {
-	const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	const TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return -1.f;
 	return p->get_point_step_value_used(selected, p_which);
 }
 
 void ScatterOutlineEditor::set_selected_step_value(int p_which, float p_value) {
-	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p || !std::isfinite(p_value) || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return;
 	if (std::fabs(p->get_point_step_value_used(selected, p_which) - p_value) < 1e-4f) return;
 	const Array before = p->get_curve_data();
@@ -747,7 +747,7 @@ void ScatterOutlineEditor::set_selected_step_value(int p_which, float p_value) {
 }
 
 void ScatterOutlineEditor::add_branch_here() {
-	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p || p->get_path_mode() != 1) return;
 	Ref<Curve3D> c = p->get_curve();
 	if (c.is_null() || c->get_point_count() < 2) return;
@@ -757,18 +757,18 @@ void ScatterOutlineEditor::add_branch_here() {
 		const PackedVector3Array cl = p->get_centerline(2.f);
 		at = cl.size() > 0 ? cl[cl.size() / 2] : p->get_global_position();
 	}
-	if (ScatterPath *b = p->add_branch(at)) set_message(String("Added '") + String(b->get_name()) + "': drag its points; its last point ends on the river. Select it in the Scene dock to edit it.");
+	if (TerrainPath *b = p->add_branch(at)) set_message(String("Added '") + String(b->get_name()) + "': drag its points; its last point ends on the river. Select it in the Scene dock to edit it.");
 }
 
 bool ScatterOutlineEditor::get_selected_bank(float &r_freeboard, int &r_side, float &r_widen) const {
-	const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	const TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p || selected < 0 || !p->get_point_freeboard(selected, r_freeboard, r_side)) return false;
 	r_widen = p->suggest_widen(selected);
 	return true;
 }
 
 void ScatterOutlineEditor::widen_selected() {
-	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p || selected < 0) return;
 	const float w = p->suggest_widen(selected);
 	if (w <= 0.f) return;
@@ -777,7 +777,7 @@ void ScatterOutlineEditor::widen_selected() {
 }
 
 String ScatterOutlineEditor::fix_all_spills() {
-	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p || !p->has_bank_report()) return String();
 	EditorUndoRedoManager *ur = plugin ? plugin->get_undo_redo_manager() : nullptr;
 	if (p->uses_simulated_levels()) {
@@ -815,7 +815,7 @@ String ScatterOutlineEditor::fix_all_spills() {
 }
 
 int ScatterOutlineEditor::get_selected_handle_mode() const {
-	const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	const TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return -1;
 	return p->get_point_handle_mode(selected);
 }
@@ -825,12 +825,12 @@ void ScatterOutlineEditor::set_selected_handle_mode(int p_mode) {
 }
 
 void ScatterOutlineEditor::smooth_all() {
-	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p) return;
 	const Array before = p->get_curve_data();
 	if (before.size() < 5) return;
 	PackedInt32Array modes = before[4];
-	for (int i = 0; i < modes.size(); i++) modes.set(i, ScatterPath::HANDLE_AUTO);
+	for (int i = 0; i < modes.size(); i++) modes.set(i, TerrainPath::HANDLE_AUTO);
 	Array after = before.duplicate();
 	after[4] = modes;
 	p->set_curve_data(after);
@@ -839,7 +839,7 @@ void ScatterOutlineEditor::smooth_all() {
 }
 
 void ScatterOutlineEditor::set_point_width_offset(int p_index, float p_offset, UndoRedo::MergeMode p_merge) {
-	ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p || !std::isfinite(p_offset)) return;
 	Ref<Curve3D> c = p->get_curve();
 	if (c.is_null() || p_index < 0 || p_index >= c->get_point_count()) return;
@@ -850,7 +850,7 @@ void ScatterOutlineEditor::set_point_width_offset(int p_index, float p_offset, U
 }
 
 bool ScatterOutlineEditor::get_selected_width(float &r_offset, float &r_width) const {
-	const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume());
+	const TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	Vector3 w;
 	Vector2 nrm;
 	if (!p || !p->point_frame(selected, w, nrm, r_width)) return false;
@@ -979,7 +979,7 @@ void ScatterOutlineEditor::insert_point(const Vector3 &p_hit) {
 	if (before.size() > 4) { // P2: a new path point is smooth (Auto) and its tangents come from its neighbours
 		PackedInt32Array m = before[4];
 		m.resize(n);
-		m.insert(insert_at, ScatterPath::HANDLE_AUTO);
+		m.insert(insert_at, TerrainPath::HANDLE_AUTO);
 		after.push_back(m);
 	}
 	if (before.size() > 5) { // P8: the neighbours' average depth offset
@@ -1121,8 +1121,8 @@ void ScatterOutlineEditor::scale_about_centre(float p_factor) {
 
 void ScatterOutlineEditor::toggle_smooth_selected() {
 	if (selected < 0) return;
-	if (const ScatterPath *p = Object::cast_to<ScatterPath>(get_volume())) { // P2: sharp <-> auto
-		set_point_handle_mode(selected, p->get_point_handle_mode(selected) == ScatterPath::HANDLE_SHARP ? ScatterPath::HANDLE_AUTO : ScatterPath::HANDLE_SHARP);
+	if (const TerrainPath *p = Object::cast_to<TerrainPath>(get_volume())) { // P2: sharp <-> auto
+		set_point_handle_mode(selected, p->get_point_handle_mode(selected) == TerrainPath::HANDLE_SHARP ? TerrainPath::HANDLE_AUTO : TerrainPath::HANDLE_SHARP);
 		return;
 	}
 	toggle_smooth(selected);
@@ -1249,7 +1249,7 @@ int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent
 		const HitKind k = pick(p_camera, mp, idx);
 		if (k == HIT_POINT || k == HIT_WIDTH) {
 			if (!mb->is_pressed()) return STOP;
-			const ScatterPath *pth = Object::cast_to<ScatterPath>(v);
+			const TerrainPath *pth = Object::cast_to<TerrainPath>(v);
 			selected = idx;
 			const float step = (mb->is_shift_pressed() ? 1.f : 0.1f) * (button == MOUSE_BUTTON_WHEEL_UP ? 1.f : -1.f);
 			set_point_width_offset(idx, std::round((pth->get_point_width_offset(idx) + step) * 100.f) / 100.f, UndoRedo::MERGE_ENDS);
@@ -1318,7 +1318,7 @@ int32_t ScatterOutlineEditor::gui_input(Camera3D *p_camera, const Ref<InputEvent
 	}
 	if (k == HIT_NONE) return PASS; // normal viewport click (selection, ...)
 	if (k == HIT_HEIGHT) { // D3: vertical drag of the selected path point
-		ScatterPath *pth = Object::cast_to<ScatterPath>(v);
+		TerrainPath *pth = Object::cast_to<TerrainPath>(v);
 		if (!pth) return PASS;
 		begin_drag(k, idx, Vector3());
 		if (!dragging || idx < 0 || idx >= (int)drag_start_world.size()) return STOP;
@@ -1400,7 +1400,7 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera, bool p_h
 	std::vector<sc::P2> pts;
 	pts.reserve(poly.size());
 	for (int i = 0; i < poly.size(); i++) pts.emplace_back(poly[i].x, poly[i].y);
-	if (ScatterPath *pth = Object::cast_to<ScatterPath>(v)) { // D3: centre line thick, edges thin
+	if (TerrainPath *pth = Object::cast_to<TerrainPath>(v)) { // D3: centre line thick, edges thin
 		const Color pc = !v->get_enabled() ? Color(0.62f, 0.62f, 0.62f) : (pth->get_path_mode() == 1 ? Color(0.3f, 0.8f, 0.95f) : Color(0.95f, 0.72f, 0.3f));
 		const PackedVector3Array cl = v->get_draped_outline(1.f, 1500);
 		std::vector<Vector3> centre(cl.ptr(), cl.ptr() + cl.size());
@@ -1568,7 +1568,7 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera, bool p_h
 	};
 
 	// P6: where a river starts and ends
-	if (ScatterPath *dp = Object::cast_to<ScatterPath>(v)) {
+	if (TerrainPath *dp = Object::cast_to<TerrainPath>(v)) {
 		if (dp->get_path_mode() == 1 && c->get_point_count() >= 2) {
 			const bool upstream = dp->get_mesh_type() == 2 && dp->get_water_flow_direction() == 1;
 			const int first = 0, last = c->get_point_count() - 1;
@@ -1579,7 +1579,7 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera, bool p_h
 	}
 
 	// stepped bed: each fall's lip (cyan, with its height), and the points set to Fall / No fall
-	if (ScatterPath *fp = Object::cast_to<ScatterPath>(v)) {
+	if (TerrainPath *fp = Object::cast_to<TerrainPath>(v)) {
 		if (fp->uses_bed_steps()) {
 			const PackedVector3Array fm = fp->get_step_fall_marks();
 			const PackedFloat32Array fh = fp->get_step_fall_heights();
@@ -1600,14 +1600,14 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera, bool p_h
 			for (int i = 0; i < c->get_point_count(); i++) {
 				const int m = fp->get_point_step(i);
 				Vector2 s;
-				if (m == ScatterPath::STEP_MODE_AUTO || !to_screen(p_camera, xf.xform(c->get_point_position(i)), s)) continue;
-				text(s + Vector2(10.f, 18.f), tags[m], HORIZONTAL_ALIGNMENT_LEFT, -1.f, m == ScatterPath::STEP_MODE_FALL ? cy : Color(1.f, 0.75f, 0.45f));
+				if (m == TerrainPath::STEP_MODE_AUTO || !to_screen(p_camera, xf.xform(c->get_point_position(i)), s)) continue;
+				text(s + Vector2(10.f, 18.f), tags[m], HORIZONTAL_ALIGNMENT_LEFT, -1.f, m == TerrainPath::STEP_MODE_FALL ? cy : Color(1.f, 0.75f, 0.45f));
 			}
 		}
 	}
 
 	// P6: at every river point, how far the water stays below its lower bank
-	if (ScatterPath *bp = Object::cast_to<ScatterPath>(v)) {
+	if (TerrainPath *bp = Object::cast_to<TerrainPath>(v)) {
 		if (bp->has_bank_report()) {
 			for (int i = 0; i < c->get_point_count(); i++) {
 				float f;
@@ -1712,7 +1712,7 @@ void ScatterOutlineEditor::draw(Control *p_overlay, Camera3D *p_camera, bool p_h
 			// live instance estimate under the shape
 			String label;
 			if (!v->get_enabled()) label = "disabled";
-			else if (ScatterPath *pth = Object::cast_to<ScatterPath>(v)) {
+			else if (TerrainPath *pth = Object::cast_to<TerrainPath>(v)) {
 				static const char *names[] = { "road", "river", "path" };
 				label = String(names[std::min(2, std::max(0, pth->get_path_mode()))]) + String::utf8("  ·  ") + String::num_int64((int64_t)std::lround(pth->get_length())) + " m";
 			}

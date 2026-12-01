@@ -424,10 +424,10 @@ std::vector<TerrainArea *> TerrainScatter::find_volumes() const {
 	return out;
 }
 
-std::vector<ScatterPath *> TerrainScatter::find_paths() const {
-	std::vector<ScatterPath *> out;
+std::vector<TerrainPath *> TerrainScatter::find_paths() const {
+	std::vector<TerrainPath *> out;
 	for (TerrainArea *v : find_shapes())
-		if (ScatterPath *p = Object::cast_to<ScatterPath>(v)) out.push_back(p);
+		if (TerrainPath *p = Object::cast_to<TerrainPath>(v)) out.push_back(p);
 	return out;
 }
 
@@ -552,7 +552,7 @@ static void profiles_of(const TerrainScatter *p_ts, std::vector<Ref<ScatterProfi
 }
 
 bool TerrainScatter::is_on_path(const Vector3 &p_pos) const {
-	for (ScatterPath *pth : find_paths()) {
+	for (TerrainPath *pth : find_paths()) {
 		if (!pth->get_enabled()) continue;
 		PackedVector3Array l, r;
 		pth->get_draped_edges(2.f, l, r);
@@ -1334,7 +1334,7 @@ std::shared_ptr<const sc::Mask> mask_from_volume(const TerrainArea *v, float p_f
 // D3: a path's centre line as the core needs it. With p_terrain the target heights are worked out on it (the terrain
 // this node starts from, before its paths): smoothed, downhill for rivers, or the curve's own height.
 // p_parent: for a branch, its main river's def (built first), so the branch's bed runs into the main bed.
-static bool build_path_def(const ScatterPath *p_path, const sc::TerrainView *p_terrain, sc::PathDef &r_def, const sc::PathDef *p_parent = nullptr) {
+static bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_terrain, sc::PathDef &r_def, const sc::PathDef *p_parent = nullptr) {
 	const PackedVector3Array cl = p_path->get_centerline(1.f);
 	if (cl.size() < 2) return false;
 	r_def = sc::PathDef();
@@ -1480,21 +1480,21 @@ static bool build_path_def(const ScatterPath *p_path, const sc::TerrainView *p_t
 	return true;
 }
 
-void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<ScatterPath *> &p_own, std::map<std::pair<int, int>, float *> &r_heights) {
+void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath *> &p_own, std::map<std::pair<int, int>, float *> &r_heights) {
 	// paths the layers react to: those of the earlier nodes (already carved into the terrain) and this node's own
 	auto field = std::make_shared<sc::PathField>();
 	for (TerrainScatter *ts : get_stack()) {
 		if (ts == this) break;
-		for (ScatterPath *pth : ts->find_paths()) {
+		for (TerrainPath *pth : ts->find_paths()) {
 			sc::PathDef d;
 			if (pth->get_enabled() && build_path_def(pth, nullptr, d)) field->paths.push_back(std::move(d));
 		}
 	}
 	auto own = std::make_shared<sc::PathField>();
-	std::map<const ScatterPath *, size_t> built; // a branch comes after its main river (scene order): it reads its bed
-	for (ScatterPath *pth : p_own) {
+	std::map<const TerrainPath *, size_t> built; // a branch comes after its main river (scene order): it reads its bed
+	for (TerrainPath *pth : p_own) {
 		sc::PathDef d;
-		const ScatterPath *parent = pth->get_parent_river();
+		const TerrainPath *parent = pth->get_parent_river();
 		const auto it = parent ? built.find(parent) : built.end();
 		if (build_path_def(pth, &r_snap.terrain, d, it != built.end() ? &own->paths[it->second] : nullptr)) {
 			built[pth] = own->paths.size();
@@ -1681,9 +1681,9 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 			if (st.empty() && !terrain_paint().empty()) unpaint.push_back(&paint);
 		}
 		// D3: this node's paths are carved into the copy below, so its objects stand on the carved terrain
-		std::vector<ScatterPath *> own_paths;
+		std::vector<TerrainPath *> own_paths;
 		if (terrain_changes_active()) {
-			for (ScatterPath *pth : find_paths())
+			for (TerrainPath *pth : find_paths())
 				if (pth->get_enabled()) own_paths.push_back(pth);
 		}
 		std::vector<TerrainArea *> sculpts; // E1
@@ -1818,7 +1818,7 @@ void TerrainScatter::scatter_all_impl(bool p_confirmed) {
 	}
 	// A4: a volume that is now invalid or disabled still has its old footprint to clear (D3: paths too, and their area)
 	std::vector<TerrainArea *> all_volumes = find_shapes();
-	for (ScatterPath *pth : find_paths()) {
+	for (TerrainPath *pth : find_paths()) {
 		const AABB b = pth->get_bounds();
 		if (b.size != Vector3() && pth->get_enabled()) collect_rect(b.position.x, b.position.z, b.position.x + b.size.x, b.position.z + b.size.z);
 	}
@@ -2173,7 +2173,7 @@ void TerrainScatter::on_maps_edited(const AABB &p_area) {
 	}
 	if (!auto_update) return;
 	// D3: a path's heights come from the terrain along it (smoothed, downhill): sculpting near a path redoes all of it
-	for (ScatterPath *pth : find_paths()) {
+	for (TerrainPath *pth : find_paths()) {
 		const AABB b = pth->get_bounds();
 		if (b.size == Vector3()) continue;
 		const bool x = b.position.x <= p_area.position.x + p_area.size.x && p_area.position.x <= b.position.x + b.size.x;
@@ -2447,7 +2447,7 @@ void TerrainScatter::flush_touched(Object *p_terrain) {
 }
 
 void TerrainScatter::finish_run() {
-	for (ScatterPath *p : find_paths()) // E1: road / water meshes follow the terrain that was just written
+	for (TerrainPath *p : find_paths()) // E1: road / water meshes follow the terrain that was just written
 		if (p->get_mesh_type() != 0 || p->get_surface_mesh().is_valid()) p->rebuild_surface_mesh();
 	last_duration_ms = (Time::get_singleton()->get_ticks_usec() - run_start_usec) / 1000.0;
 	last_instance_count = run_instances;
@@ -2837,7 +2837,7 @@ void TerrainScatter::_apply_undo_snapshot(int64_t p_id, bool p_use_after) {
 	save_delta();
 	save_paint();
 	save_color();
-	for (ScatterPath *p : find_paths()) // E1: the meshes follow the restored terrain
+	for (TerrainPath *p : find_paths()) // E1: the meshes follow the restored terrain
 		if (p->get_mesh_type() != 0 || p->get_surface_mesh().is_valid()) p->rebuild_surface_mesh();
 	request_viewport_redraw();
 	if (debug_log) UtilityFunctions::print("TerrainScatter: ", p_use_after ? "redo" : "undo", " '", it->second.title, "'.");

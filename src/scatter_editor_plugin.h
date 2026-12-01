@@ -56,7 +56,7 @@ private:
 	Button *convert_button = nullptr; // E1: only while the scene has nodes of the old name
 	float convert_timer = 0.f;
 	void on_convert_pressed();
-	std::vector<class ScatterVolume *> old_volumes() const;
+	std::vector<Node *> old_nodes() const; // this scene's nodes with an old name (legacy_nodes.h)
 	Ref<EditorInspectorPlugin> inspector_plugin; // B5b: mesh/texture pickers and inline warnings
 	Ref<EditorNode3DGizmoPlugin> gizmo_plugin; // A2: TerrainScatter icon, orange while busy
 	Label *warnings_label = nullptr; // A2: "3 warnings" in the toolbar (hover for the list)

@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="TerrainCollider" inherits="Node3D" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		Gives Terrain3D instances (scattered or hand-painted) solid collision around the player.
+	</brief_description>
+	<description>
+		Terrain3D draws its instances on the GPU, so the physics engine does not know about them and the player walks straight through. This node adds the missing collision without creating any scene nodes: it reads the instance transforms Terrain3D already stores, and creates static physics bodies directly on the physics server for the 32 m cells around a follow target (normally the player). Cells that fall out of range are freed again, so the cost depends on how much solid stuff is near the player, not on the size of the terrain.
+		Only meshes that have a collision shape get collision. Give a [ScatterLayer] a [member ScatterLayer.collision] shape (rocks, trees), or add a [ScatterCollisionEntry] to [member shapes] for foliage you painted by hand. Grass should never have collision.
+		Add it as a child of the [TerrainScatter] node and it finds everything by itself. Nothing extra is saved: the bodies are built when the game starts and while the player moves, from the instances saved with the terrain.
+		Instances are read from the terrain's saved data, so changes made while the game runs are picked up when a scatter finishes, not when you paint foliage by hand. Use [method rebuild] after painting by hand.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="rebuild">
+			<return type="void" />
+			<description>
+			Throws away all bodies, shapes and cached meshes; they are rebuilt around the follow target on the next frames. Use it after painting foliage by hand or changing a mesh.
+			</description>
+		</method>
+		<method name="get_loaded_cell_count" qualifiers="const">
+			<return type="int" />
+			<description>
+			Number of 32 m cells that currently have collision loaded.
+			</description>
+		</method>
+		<method name="get_body_count" qualifiers="const">
+			<return type="int" />
+			<description>
+			Number of physics bodies that exist (one per loaded cell that has at least one solid instance).
+			</description>
+		</method>
+		<method name="get_shape_count" qualifiers="const">
+			<return type="int" />
+			<description>
+			Number of collision shapes placed in the loaded cells (one per solid instance).
+			</description>
+		</method>
+		<method name="get_cached_shape_count" qualifiers="const">
+			<return type="int" />
+			<description>
+			Number of distinct physics shapes created. Instances of the same mesh with nearly the same scale share one, so this stays small.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="enabled" type="bool" setter="set_enabled" getter="get_enabled" default="true">
+			Turn collision on or off. Off frees all bodies.
+		</member>
+		<member name="terrain_path" type="NodePath" setter="set_terrain_path" getter="get_terrain_path" default="NodePath(&quot;&quot;)">
+			The Terrain3D node. Leave empty to use the one the parent [TerrainScatter] points at (or the first Terrain3D in the scene).
+		</member>
+		<member name="scatter_path" type="NodePath" setter="set_scatter_path" getter="get_scatter_path" default="NodePath(&quot;&quot;)">
+			The [TerrainScatter] whose layers define the collision shapes. Leave empty to use the parent node. Without one, only [member shapes] are used.
+		</member>
+		<member name="follow_target" type="NodePath" setter="set_follow_target" getter="get_follow_target" default="NodePath(&quot;&quot;)">
+			The node collision is built around, usually the player. Leave empty to follow the active camera in a running game (and the editor camera if [member run_in_editor] is on).
+		</member>
+		<member name="shapes" type="Array" setter="set_shapes" getter="get_shapes" default="[]">
+			Extra collision shapes for specific Terrain3D mesh IDs ([ScatterCollisionEntry]). Use them for foliage you painted by hand, or to override the shape of a scatter layer. An entry wins over a layer that uses the same mesh ID.
+		</member>
+		<member name="stream_radius" type="float" setter="set_stream_radius" getter="get_stream_radius" default="80.0">
+			Collision exists for cells closer than this distance (metres) to the follow target. Bigger means more solid objects loaded at once. Stay a bit above what the player can reach quickly, e.g. 64 to 96.
+		</member>
+		<member name="stream_hysteresis" type="float" setter="set_stream_hysteresis" getter="get_stream_hysteresis" default="16.0">
+			A cell is only freed once it is this much further than [member stream_radius]. Stops cells from being built and freed again and again while the player stands near the edge of the range.
+		</member>
+		<member name="apply_budget_ms" type="float" setter="set_apply_budget_ms" getter="get_apply_budget_ms" default="1.0">
+			Maximum milliseconds per frame spent building cells while the player moves. Lower keeps frame times flat, higher catches up sooner.
+		</member>
+		<member name="update_interval" type="float" setter="set_update_interval" getter="get_update_interval" default="0.25">
+			How often (seconds) the node checks which cells are needed. Building happens every frame within the budget.
+		</member>
+		<member name="initial_burst" type="bool" setter="set_initial_burst" getter="get_initial_burst" default="true">
+			Build everything around the follow target at once the first time (ignoring the time budget), so the player cannot fall through the ground or walk through a tree during the first frames. Costs one longer frame at start.
+		</member>
+		<member name="collision_layer" type="int" setter="set_collision_layer" getter="get_collision_layer" default="1">
+			The physics layer the instance bodies are on. Your player's collision mask must include it.
+		</member>
+		<member name="collision_mask" type="int" setter="set_collision_mask" getter="get_collision_mask" default="0">
+			The layers the instance bodies detect. Static bodies normally need none, so the default is 0.
+		</member>
+		<member name="scale_step" type="float" setter="set_scale_step" getter="get_scale_step" default="0.05">
+			Instances whose scale differs by less than this share one physics shape. Larger saves memory, smaller is more exact. With 0.05 a shape is at most about 2.5 % off in size.
+		</member>
+		<member name="run_in_editor" type="bool" setter="set_run_in_editor" getter="get_run_in_editor" default="false">
+			Also build collision in the editor, around the editor camera. Needed for [member debug_draw] to show anything while editing.
+		</member>
+		<member name="debug_draw" type="bool" setter="set_debug_draw" getter="get_debug_draw" default="false">
+			Draw every collision shape as an orange wireframe so you can check that they match the meshes. Costs a little, turn it off when done.
+		</member>
+		<member name="debug_log" type="bool" setter="set_debug_log" getter="get_debug_log" default="false">
+			Print what the node does (shapes found, first load, warnings) to the Output panel.
+		</member>
+		<member name="rebuild_now" type="Callable" setter="" getter="get_btn_rebuild">
+			Press to run [method rebuild].
+		</member>
+	</members>
+</class>

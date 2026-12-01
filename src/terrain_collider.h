@@ -31,8 +31,8 @@ class TerrainScatter;
 // transforms Terrain3D already stores in its region data and builds static physics bodies directly on the PhysicsServer (no scene
 // nodes) for the 32 m cells around a follow target (the player or the camera). Cells that fall out of range are freed again.
 // One shape is shared by all instances of a mesh with nearly the same scale, and one static body holds all shapes of a cell.
-class ScatterCollider : public Node3D {
-	GDCLASS(ScatterCollider, Node3D);
+class TerrainCollider : public Node3D {
+	GDCLASS(TerrainCollider, Node3D);
 
 private:
 	// One CollisionShape3D read from a scene ("From scene"). xf is relative to the instance origin (the mesh Terrain3D draws),
@@ -187,7 +187,7 @@ public:
 	bool get_debug_draw() const { return debug_draw; }
 	void set_debug_log(bool v) { debug_log = v; }
 	bool get_debug_log() const { return debug_log; }
-	Callable get_btn_rebuild() const { return Callable(const_cast<ScatterCollider *>(this), "rebuild"); } // inspector button (tool-button property)
+	Callable get_btn_rebuild() const { return Callable(const_cast<TerrainCollider *>(this), "rebuild"); } // inspector button (tool-button property)
 
 	// Throws away all bodies and shapes; they are rebuilt around the follow target on the next frames.
 	void rebuild();
@@ -196,6 +196,6 @@ public:
 	int get_shape_count() const { return (int)total_shapes; }
 	int get_cached_shape_count() const { return (int)(shape_cache.size() + scene_shape_cache.size()); }
 
-	ScatterCollider() {}
-	~ScatterCollider();
+	TerrainCollider() {}
+	~TerrainCollider();
 };

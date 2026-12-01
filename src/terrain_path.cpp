@@ -1,4 +1,4 @@
-#include "scatter_path.h"
+#include "terrain_path.h"
 
 #include <algorithm>
 #include <cmath>
@@ -40,7 +40,7 @@
 using namespace godot;
 
 // P4: a running river simulation (worker thread) and what the main thread reads from it
-struct ScatterPath::SimJob {
+struct TerrainPath::SimJob {
 	sc::RiverSim sim;
 	std::atomic<bool> cancel{ false };
 	std::atomic<bool> done{ false };
@@ -73,8 +73,8 @@ struct ScatterPath::SimJob {
 	std::vector<int> vi; // scratch for the live mesh (main thread)
 };
 
-void ScatterPath::set_curve_slot(Ref<Curve> &r_slot, const Ref<Curve> &p_value) {
-	const Callable cb = callable_mp(this, &ScatterPath::on_sub_changed);
+void TerrainPath::set_curve_slot(Ref<Curve> &r_slot, const Ref<Curve> &p_value) {
+	const Callable cb = callable_mp(this, &TerrainPath::on_sub_changed);
 	if (r_slot.is_valid() && r_slot->is_connected("changed", cb)) r_slot->disconnect("changed", cb);
 	r_slot = p_value;
 	if (r_slot.is_valid() && !r_slot->is_connected("changed", cb)) r_slot->connect("changed", cb);
@@ -83,7 +83,7 @@ void ScatterPath::set_curve_slot(Ref<Curve> &r_slot, const Ref<Curve> &p_value) 
 }
 
 // Road and River are starting points: picking one sets the depth and the downhill rule; everything stays editable.
-void ScatterPath::set_path_mode(int v) {
+void TerrainPath::set_path_mode(int v) {
 	v = std::min(2, std::max(0, v));
 	if (v == path_mode) return;
 	path_mode = v;
@@ -102,7 +102,7 @@ void ScatterPath::set_path_mode(int v) {
 	update_gizmos();
 }
 
-void ScatterPath::set_height_mode(int v) {
+void TerrainPath::set_height_mode(int v) {
 	height_mode = std::min(1, std::max(0, v));
 	notify_property_list_changed();
 	if (height_mode == 0) drape_on_terrain();
@@ -110,13 +110,13 @@ void ScatterPath::set_height_mode(int v) {
 	else notify_changed();
 }
 
-float ScatterPath::width_at(float p_t) const {
+float TerrainPath::width_at(float p_t) const {
 	if (width_curve.is_null() || width_curve->get_point_count() == 0) return 1.f;
 	const float a = width_curve->get_min_domain(), b = width_curve->get_max_domain();
 	return std::min(10.f, std::max(0.f, (float)width_curve->sample_baked(a + (b - a) * std::min(1.f, std::max(0.f, p_t)))));
 }
 
-float ScatterPath::get_bounds_margin() const {
+float TerrainPath::get_bounds_margin() const {
 	float m = 1.f;
 	if (width_curve.is_valid() && width_curve->get_point_count() > 0) {
 		for (int i = 0; i <= 16; i++) m = std::max(m, width_at(i / 16.f));
@@ -127,7 +127,7 @@ float ScatterPath::get_bounds_margin() const {
 	return 0.5f * (width * m + po + extra) + shoulder_width + clearance + edge_noise + 0.5f * center_falloff + get_slope_reach() + 1.f;
 }
 
-float ScatterPath::get_slope_reach() const {
+float TerrainPath::get_slope_reach() const {
 	if (use_bank_angle() <= 0.f) return 0.f;
 	// enough for the deepest cut the path allows (max_cut + depth) plus a margin, at the bank angle; at most 40 m
 	const float t = std::tan(std::min(89.f, use_bank_angle()) * 0.017453293f);
@@ -143,23 +143,23 @@ float ScatterPath::get_slope_reach() const {
 	return std::min(40.f, (std::max(0.f, use_max_cut()) + std::fabs(depth) + deepest + steps + 2.f) / std::max(0.02f, t));
 }
 
-void ScatterPath::set_width_random_scale(float v) {
+void TerrainPath::set_width_random_scale(float v) {
 	width_random_scale = std::max(0.5f, v);
 	notify_changed();
 	update_gizmos();
 }
 
-void ScatterPath::set_point_width_offsets(const PackedFloat32Array &v) {
+void TerrainPath::set_point_width_offsets(const PackedFloat32Array &v) {
 	point_width_offsets = v;
 	notify_changed();
 	update_gizmos();
 }
 
-float ScatterPath::get_point_width_offset(int p_index) const {
+float TerrainPath::get_point_width_offset(int p_index) const {
 	return p_index >= 0 && p_index < point_width_offsets.size() ? (float)point_width_offsets[p_index] : 0.f;
 }
 
-void ScatterPath::set_point_width_offset(int p_index, float p_offset) {
+void TerrainPath::set_point_width_offset(int p_index, float p_offset) {
 	if (p_index < 0) return;
 	if (point_width_offsets.size() <= p_index) {
 		const int old = point_width_offsets.size();
@@ -171,7 +171,7 @@ void ScatterPath::set_point_width_offset(int p_index, float p_offset) {
 	update_gizmos();
 }
 
-Array ScatterPath::get_curve_data() const {
+Array TerrainPath::get_curve_data() const {
 	Array a = TerrainArea::get_curve_data();
 	PackedFloat32Array w;
 	PackedInt32Array m;
@@ -206,11 +206,11 @@ Array ScatterPath::get_curve_data() const {
 	return a;
 }
 
-float ScatterPath::get_point_depth_offset(int p_index) const {
+float TerrainPath::get_point_depth_offset(int p_index) const {
 	return p_index >= 0 && p_index < point_depth_offsets.size() ? (float)point_depth_offsets[p_index] : 0.f;
 }
 
-void ScatterPath::set_point_depth_offset(int p_index, float p_offset) {
+void TerrainPath::set_point_depth_offset(int p_index, float p_offset) {
 	if (p_index < 0) return;
 	if (point_depth_offsets.size() <= p_index) {
 		const int old = point_depth_offsets.size();
@@ -222,13 +222,13 @@ void ScatterPath::set_point_depth_offset(int p_index, float p_offset) {
 	update_gizmos();
 }
 
-void ScatterPath::set_point_depth_offsets(const PackedFloat32Array &v) {
+void TerrainPath::set_point_depth_offsets(const PackedFloat32Array &v) {
 	point_depth_offsets = v;
 	notify_changed();
 	update_gizmos();
 }
 
-std::vector<float> ScatterPath::blend_point_values(const PackedFloat32Array &p_values, int p_count) const {
+std::vector<float> TerrainPath::blend_point_values(const PackedFloat32Array &p_values, int p_count) const {
 	std::vector<float> out(std::max(0, p_count), 0.f);
 	Ref<Curve3D> c = get_curve();
 	if (p_count <= 0 || c.is_null() || c->get_point_count() < 2) return out;
@@ -255,11 +255,11 @@ std::vector<float> ScatterPath::blend_point_values(const PackedFloat32Array &p_v
 	return out;
 }
 
-std::vector<float> ScatterPath::depth_offsets_along(int p_count) const {
+std::vector<float> TerrainPath::depth_offsets_along(int p_count) const {
 	return blend_point_values(point_depth_offsets, p_count);
 }
 
-std::vector<float> ScatterPath::bed_offsets_along(int p_count) const {
+std::vector<float> TerrainPath::bed_offsets_along(int p_count) const {
 	std::vector<float> out = depth_offsets_along(p_count);
 	const int m = (int)step_pools.size();
 	if (!uses_bed_steps() || m < 2 || p_count < 1) return out;
@@ -272,11 +272,11 @@ std::vector<float> ScatterPath::bed_offsets_along(int p_count) const {
 	return out;
 }
 
-int ScatterPath::get_point_step(int p_index) const {
+int TerrainPath::get_point_step(int p_index) const {
 	return p_index >= 0 && p_index < point_steps.size() ? std::min(2, std::max(0, (int)point_steps[p_index])) : STEP_MODE_AUTO;
 }
 
-void ScatterPath::set_point_step(int p_index, int p_mode) {
+void TerrainPath::set_point_step(int p_index, int p_mode) {
 	if (p_index < 0) return;
 	if (point_steps.size() <= p_index) {
 		const int old = point_steps.size();
@@ -288,22 +288,22 @@ void ScatterPath::set_point_step(int p_index, int p_mode) {
 	update_gizmos();
 }
 
-void ScatterPath::set_point_steps(const PackedInt32Array &v) {
+void TerrainPath::set_point_steps(const PackedInt32Array &v) {
 	point_steps = v;
 	notify_changed();
 	update_gizmos();
 }
 
-PackedFloat32Array &ScatterPath::step_values(int p_which) {
+PackedFloat32Array &TerrainPath::step_values(int p_which) {
 	return p_which == STEP_VALUE_POOL_DEPTH ? point_pool_depths : (p_which == STEP_VALUE_POOL_LENGTH ? point_pool_lengths : point_fall_heights);
 }
 
-float ScatterPath::get_point_step_value(int p_index, int p_which) const {
-	const PackedFloat32Array &v = const_cast<ScatterPath *>(this)->step_values(p_which);
+float TerrainPath::get_point_step_value(int p_index, int p_which) const {
+	const PackedFloat32Array &v = const_cast<TerrainPath *>(this)->step_values(p_which);
 	return p_index >= 0 && p_index < v.size() ? (float)v[p_index] : -1.f;
 }
 
-void ScatterPath::set_point_step_value(int p_index, int p_which, float p_value) {
+void TerrainPath::set_point_step_value(int p_index, int p_which, float p_value) {
 	if (p_index < 0 || !std::isfinite(p_value)) return;
 	PackedFloat32Array &v = step_values(p_which);
 	if (v.size() <= p_index) {
@@ -316,7 +316,7 @@ void ScatterPath::set_point_step_value(int p_index, int p_which, float p_value) 
 	update_gizmos();
 }
 
-float ScatterPath::get_point_step_value_used(int p_index, int p_which) const {
+float TerrainPath::get_point_step_value_used(int p_index, int p_which) const {
 	const float v = get_point_step_value(p_index, p_which);
 	if (v >= 0.f) return v;
 	if (p_which == STEP_VALUE_HEIGHT) return std::max(0.05f, step_max_height);
@@ -325,7 +325,7 @@ float ScatterPath::get_point_step_value_used(int p_index, int p_which) const {
 }
 
 #define SP_STEP_ARRAY(N)                                       \
-	void ScatterPath::set_##N(const PackedFloat32Array &v) { \
+	void TerrainPath::set_##N(const PackedFloat32Array &v) { \
 		N = v;                                               \
 		notify_changed();                                    \
 		update_gizmos();                                     \
@@ -336,7 +336,7 @@ SP_STEP_ARRAY(point_pool_lengths)
 #undef SP_STEP_ARRAY
 
 // The centre-line sample nearest each curve point (p_count samples, as get_centerline).
-std::vector<int> ScatterPath::point_samples(int p_count) const {
+std::vector<int> TerrainPath::point_samples(int p_count) const {
 	Ref<Curve3D> c = get_curve();
 	if (p_count < 2 || c.is_null() || c->get_point_count() < 2) return {};
 	const int pc = (int)c->get_point_count();
@@ -350,7 +350,7 @@ std::vector<int> ScatterPath::point_samples(int p_count) const {
 	return at;
 }
 
-std::vector<uint8_t> ScatterPath::step_flags_along(int p_count) const {
+std::vector<uint8_t> TerrainPath::step_flags_along(int p_count) const {
 	std::vector<uint8_t> f(std::max(0, p_count), bed_steps ? sc::STEP_AUTO : sc::STEP_NONE); // bed_steps off: the Fall points only
 	if (!bed_steps) return f;
 	const std::vector<int> at = point_samples(p_count);
@@ -363,7 +363,7 @@ std::vector<uint8_t> ScatterPath::step_flags_along(int p_count) const {
 	return f;
 }
 
-std::vector<sc::StepMark> ScatterPath::step_marks_along(int p_count) const {
+std::vector<sc::StepMark> TerrainPath::step_marks_along(int p_count) const {
 	std::vector<sc::StepMark> marks;
 	const std::vector<int> at = point_samples(p_count);
 	for (int i = 0; i + 1 < (int)at.size(); i++) { // the last point is the mouth: nothing below it to fall to
@@ -378,7 +378,7 @@ std::vector<sc::StepMark> ScatterPath::step_marks_along(int p_count) const {
 	return marks;
 }
 
-void ScatterPath::step_params(float p_mean_width, float &r_slope, float &r_max, float &r_min, float &r_spacing, float &r_pool, float &r_pool_len) const {
+void TerrainPath::step_params(float p_mean_width, float &r_slope, float &r_max, float &r_min, float &r_spacing, float &r_pool, float &r_pool_len) const {
 	r_slope = std::max(0.f, step_reach_slope) * 0.01f;
 	r_max = std::max(0.05f, step_max_height);
 	r_min = std::min(r_max, std::max(0.f, step_min_height));
@@ -387,18 +387,18 @@ void ScatterPath::step_params(float p_mean_width, float &r_slope, float &r_max, 
 	r_pool_len = std::max(2.f, 0.75f * std::max(1.f, p_mean_width));
 }
 
-void ScatterPath::store_step_result(const std::vector<float> &p_pools, const PackedVector3Array &p_marks, const PackedFloat32Array &p_heights) const {
+void TerrainPath::store_step_result(const std::vector<float> &p_pools, const PackedVector3Array &p_marks, const PackedFloat32Array &p_heights) const {
 	step_pools = p_pools;
 	if (p_marks != step_fall_marks) {
 		step_fall_marks = p_marks;
 		step_fall_heights = p_heights;
-		const_cast<ScatterPath *>(this)->update_gizmos();
+		const_cast<TerrainPath *>(this)->update_gizmos();
 	} else {
 		step_fall_heights = p_heights;
 	}
 }
 
-int ScatterPath::get_point_handle_mode(int p_index) const {
+int TerrainPath::get_point_handle_mode(int p_index) const {
 	if (p_index >= 0 && p_index < point_handle_modes.size()) return std::min(3, std::max(0, (int)point_handle_modes[p_index]));
 	const Ref<Curve3D> c = get_curve();
 	if (c.is_null() || p_index < 0 || p_index >= c->get_point_count()) return HANDLE_SHARP;
@@ -406,12 +406,12 @@ int ScatterPath::get_point_handle_mode(int p_index) const {
 	return smooth ? HANDLE_ALIGNED : HANDLE_SHARP;
 }
 
-void ScatterPath::set_point_handle_modes(const PackedInt32Array &v) {
+void TerrainPath::set_point_handle_modes(const PackedInt32Array &v) {
 	point_handle_modes = v;
 	update_gizmos();
 }
 
-void ScatterPath::auto_tangent(const PackedVector3Array &p_pos, int p_index, bool p_flat, Vector3 &r_in, Vector3 &r_out) {
+void TerrainPath::auto_tangent(const PackedVector3Array &p_pos, int p_index, bool p_flat, Vector3 &r_in, Vector3 &r_out) {
 	r_in = r_out = Vector3();
 	const int n = p_pos.size();
 	if (n < 2 || p_index < 0 || p_index >= n) return;
@@ -430,7 +430,7 @@ void ScatterPath::auto_tangent(const PackedVector3Array &p_pos, int p_index, boo
 	r_in = -dir * li;
 }
 
-void ScatterPath::set_curve_data(const Array &p_data) {
+void TerrainPath::set_curve_data(const Array &p_data) {
 	if (p_data.size() > 3) point_width_offsets = p_data[3]; // set first: the base re-scatters once at its end
 	if (p_data.size() > 4) point_handle_modes = p_data[4];
 	if (p_data.size() > 5) point_depth_offsets = p_data[5]; // P8
@@ -469,7 +469,7 @@ void ScatterPath::set_curve_data(const Array &p_data) {
 	update_gizmos();
 }
 
-void ScatterPath::on_shape_reset() {
+void TerrainPath::on_shape_reset() {
 	// P2: a new path is a smooth curve with handles you can grab
 	Ref<Curve3D> c = get_curve();
 	if (c.is_null()) return;
@@ -503,7 +503,7 @@ static float sp_noise1(uint64_t p_seed, float p_x) {
 	return knot(i) + (knot(i + 1) - knot(i)) * u;
 }
 
-std::vector<float> ScatterPath::widths_along(int p_count) const {
+std::vector<float> TerrainPath::widths_along(int p_count) const {
 	std::vector<float> out;
 	if (p_count <= 0) return out;
 	out.assign(p_count, std::max(0.1f, width));
@@ -551,7 +551,7 @@ std::vector<float> ScatterPath::widths_along(int p_count) const {
 	return out;
 }
 
-bool ScatterPath::point_frame(int p_index, Vector3 &r_world, Vector2 &r_normal, float &r_width) const {
+bool TerrainPath::point_frame(int p_index, Vector3 &r_world, Vector2 &r_normal, float &r_width) const {
 	Ref<Curve3D> c = get_curve();
 	if (c.is_null() || p_index < 0 || p_index >= c->get_point_count() || c->get_point_count() < 2) return false;
 	const Transform3D xf = is_inside_tree() ? get_global_transform() : get_transform();
@@ -574,7 +574,7 @@ bool ScatterPath::point_frame(int p_index, Vector3 &r_world, Vector2 &r_normal, 
 	return true;
 }
 
-PackedVector3Array ScatterPath::get_centerline(float p_spacing) const {
+PackedVector3Array TerrainPath::get_centerline(float p_spacing) const {
 	PackedVector3Array out;
 	Ref<Curve3D> c = get_curve();
 	if (c.is_null() || c->get_point_count() < 2) return out;
@@ -586,14 +586,14 @@ PackedVector3Array ScatterPath::get_centerline(float p_spacing) const {
 	return out;
 }
 
-float ScatterPath::get_length() const {
+float TerrainPath::get_length() const {
 	const PackedVector3Array cl = get_centerline(1.f);
 	float l = 0.f;
 	for (int i = 1; i < cl.size(); i++) l += Vector2(cl[i].x - cl[i - 1].x, cl[i].z - cl[i - 1].z).length();
 	return l;
 }
 
-Dictionary ScatterPath::get_cross_section_at(float p_offset) const {
+Dictionary TerrainPath::get_cross_section_at(float p_offset) const {
 	Dictionary d;
 	const PackedVector3Array cl = get_centerline(0.5f);
 	if (cl.size() < 2) return d;
@@ -622,7 +622,7 @@ Dictionary ScatterPath::get_cross_section_at(float p_offset) const {
 	return d;
 }
 
-void ScatterPath::get_draped_edges(float p_spacing, PackedVector3Array &r_left, PackedVector3Array &r_right) const {
+void TerrainPath::get_draped_edges(float p_spacing, PackedVector3Array &r_left, PackedVector3Array &r_right) const {
 	r_left.clear();
 	r_right.clear();
 	const PackedVector3Array cl = get_centerline(p_spacing);
@@ -643,7 +643,7 @@ void ScatterPath::get_draped_edges(float p_spacing, PackedVector3Array &r_left, 
 }
 
 // ------------------------------------------------------------------ E1: road / water surface mesh
-void ScatterPath::_notification(int p_what) {
+void TerrainPath::_notification(int p_what) {
 	if (p_what == NOTIFICATION_PROCESS) { // P4: a simulation is running; pick its result up on the main thread
 		if (sim_job && sim_job->done.load()) finish_simulation();
 		else if (sim_job) update_live_mesh();
@@ -657,7 +657,7 @@ void ScatterPath::_notification(int p_what) {
 			if (sim_task >= 0) {
 				WorkerThreadPool::get_singleton()->wait_for_task_completion(sim_task);
 				for (uint64_t id : job->members)
-					if (ScatterPath *p = Object::cast_to<ScatterPath>(UtilityFunctions::instance_from_id((int64_t)id))) p->sim_job.reset();
+					if (TerrainPath *p = Object::cast_to<TerrainPath>(UtilityFunctions::instance_from_id((int64_t)id))) p->sim_job.reset();
 			}
 			sim_job.reset();
 			sim_task = -1;
@@ -685,7 +685,7 @@ void ScatterPath::_notification(int p_what) {
 	}
 }
 
-void ScatterPath::ensure_mesh_node() {
+void TerrainPath::ensure_mesh_node() {
 	if (mesh_instance.is_valid() || !is_inside_tree()) return;
 	RenderingServer *rs = RenderingServer::get_singleton();
 	Ref<World3D> world = get_world_3d();
@@ -696,13 +696,13 @@ void ScatterPath::ensure_mesh_node() {
 	rs->instance_attach_object_instance_id(mesh_instance, get_instance_id()); // clicking the water or road selects this path
 }
 
-void ScatterPath::free_mesh_instance() {
+void TerrainPath::free_mesh_instance() {
 	if (!mesh_instance.is_valid()) return;
 	if (RenderingServer *rs = RenderingServer::get_singleton()) rs->free_rid(mesh_instance);
 	mesh_instance = RID();
 }
 
-void ScatterPath::show_mesh() {
+void TerrainPath::show_mesh() {
 	if (!mesh_instance.is_valid()) return;
 	RenderingServer *rs = RenderingServer::get_singleton();
 	// while rivers simulate with the live view, the one that runs them shows the water of all of them
@@ -732,7 +732,7 @@ const WaterPreset WATER_PRESETS[] = {
 };
 } // namespace
 
-void ScatterPath::push_water_params() {
+void TerrainPath::push_water_params() {
 	if (!mesh_instance.is_valid() || mesh_type != 2) return;
 	// only for a material that uses this addon's water shader (its instance uniforms); other materials are left alone
 	const Ref<ArrayMesh> shown = live_mesh.is_valid() ? live_mesh : surface_mesh;
@@ -766,7 +766,7 @@ void ScatterPath::push_water_params() {
 	}
 }
 
-void ScatterPath::set_water_preset(int v) {
+void TerrainPath::set_water_preset(int v) {
 	v = std::min(6, std::max(0, v));
 	water_preset = v;
 	if (v >= 1 && v <= 5) { // fill the custom values from the preset, so switching to Custom starts from it
@@ -778,17 +778,17 @@ void ScatterPath::set_water_preset(int v) {
 	push_water_params();
 }
 
-void ScatterPath::set_water_flow_direction(int v) {
+void TerrainPath::set_water_flow_direction(int v) {
 	water_flow_direction = std::min(1, std::max(0, v));
 	on_mesh_setting_changed(); // the direction is in the mesh
 }
 
-void ScatterPath::on_mesh_setting_changed() {
+void TerrainPath::on_mesh_setting_changed() {
 	if (is_inside_tree() && Engine::get_singleton()->is_editor_hint()) rebuild_surface_mesh(); // the terrain is unchanged: no re-scatter
 	else show_mesh();
 }
 
-void ScatterPath::set_mesh_type(int v) {
+void TerrainPath::set_mesh_type(int v) {
 	v = std::min(2, std::max(0, v));
 	if (v == mesh_type) return;
 	mesh_type = v;
@@ -799,7 +799,7 @@ void ScatterPath::set_mesh_type(int v) {
 	on_mesh_setting_changed();
 }
 
-void ScatterPath::set_mesh_material(const Ref<Material> &v) {
+void TerrainPath::set_mesh_material(const Ref<Material> &v) {
 	mesh_material = v;
 	if (surface_mesh.is_valid() && surface_mesh->get_surface_count() > 0) {
 		surface_mesh->surface_set_material(0, surface_material());
@@ -809,13 +809,13 @@ void ScatterPath::set_mesh_material(const Ref<Material> &v) {
 	}
 }
 
-void ScatterPath::set_surface_mesh(const Ref<ArrayMesh> &v) {
+void TerrainPath::set_surface_mesh(const Ref<ArrayMesh> &v) {
 	surface_mesh = v;
 	show_mesh();
 }
 
 // The material for the surface mesh: yours, or the default (the addon's river shader for water, plain grey for roads).
-Ref<Material> ScatterPath::surface_material() {
+Ref<Material> TerrainPath::surface_material() {
 	if (mesh_material.is_valid()) return mesh_material;
 	if (mesh_type <= 0 || mesh_type > 2) return Ref<Material>();
 	const bool water = mesh_type == 2;
@@ -846,7 +846,7 @@ Ref<Material> ScatterPath::surface_material() {
 	return default_material[mesh_type];
 }
 
-void ScatterPath::rebuild_surface_mesh() {
+void TerrainPath::rebuild_surface_mesh() {
 	if (!is_inside_tree()) return;
 	ensure_mesh_node();
 	if (sim_active && mesh_type == 2 && get_enabled() && surface_mesh.is_valid()) {
@@ -956,7 +956,7 @@ void ScatterPath::rebuild_surface_mesh() {
 		PackedVector3Array pcl;
 		std::vector<float> phw;
 		parent_channel(pcl, phw);
-		const ScatterPath *par = get_parent_river();
+		const TerrainPath *par = get_parent_river();
 		if (par && pcl.size() >= 2) {
 			const std::vector<float> pdd = par->bed_offsets_along(pcl.size());
 			auto nearest = [&](float x, float z, float &r_d) {
@@ -1195,14 +1195,14 @@ void ScatterPath::rebuild_surface_mesh() {
 	if (!preview_build) compute_bank_report(); // P6
 }
 
-void ScatterPath::preview_surface_mesh() {
+void TerrainPath::preview_surface_mesh() {
 	if (!is_inside_tree() || mesh_type == 0 || sim_active || !get_enabled()) return;
 	preview_build = true;
 	rebuild_surface_mesh();
 	preview_build = false;
 }
 
-Dictionary ScatterPath::sim_snapshot() const {
+Dictionary TerrainPath::sim_snapshot() const {
 	Dictionary d;
 	d["surface_mesh"] = surface_mesh;
 	d["sim_active"] = sim_active;
@@ -1214,7 +1214,7 @@ Dictionary ScatterPath::sim_snapshot() const {
 	return d;
 }
 
-void ScatterPath::commit_sim_change(const String &p_action, const Dictionary &p_before) {
+void TerrainPath::commit_sim_change(const String &p_action, const Dictionary &p_before) {
 	ScatterEditorPlugin *pl = ScatterEditorPlugin::get_singleton();
 	EditorUndoRedoManager *ur = pl ? pl->get_undo_redo_manager() : nullptr;
 	if (!ur) return;
@@ -1230,7 +1230,7 @@ void ScatterPath::commit_sim_change(const String &p_action, const Dictionary &p_
 	ur->commit_action(false); // already applied
 }
 
-void ScatterPath::_on_sim_result_changed() {
+void TerrainPath::_on_sim_result_changed() {
 	last_job.reset(); // undone or redone: another result
 	sim_stale = sim_active && compute_sim_signature() != sim_signature;
 	if (!sim_active && mesh_type != 0 && surface_mesh.is_null()) rebuild_surface_mesh();
@@ -1241,7 +1241,7 @@ void ScatterPath::_on_sim_result_changed() {
 }
 
 // ------------------------------------------------------------------ waterfalls
-bool ScatterPath::has_fall_point() const {
+bool TerrainPath::has_fall_point() const {
 	const Ref<Curve3D> c = get_curve();
 	const int n = c.is_valid() ? (int)c->get_point_count() : 0;
 	for (int i = 0; i + 1 < n; i++)
@@ -1249,12 +1249,12 @@ bool ScatterPath::has_fall_point() const {
 	return false;
 }
 
-float ScatterPath::get_point_flow_speed(int p_index) const {
+float TerrainPath::get_point_flow_speed(int p_index) const {
 	const float v = p_index >= 0 && p_index < point_flow_speeds.size() ? (float)point_flow_speeds[p_index] : -1.f;
 	return v >= 0.f ? v : 1.f;
 }
 
-void ScatterPath::set_point_flow_speed(int p_index, float p_speed) {
+void TerrainPath::set_point_flow_speed(int p_index, float p_speed) {
 	if (p_index < 0) return;
 	if (point_flow_speeds.size() <= p_index) {
 		const int old = point_flow_speeds.size();
@@ -1265,12 +1265,12 @@ void ScatterPath::set_point_flow_speed(int p_index, float p_speed) {
 	on_mesh_setting_changed(); // only the water's look
 }
 
-void ScatterPath::set_point_flow_speeds(const PackedFloat32Array &v) {
+void TerrainPath::set_point_flow_speeds(const PackedFloat32Array &v) {
 	point_flow_speeds = v;
 	on_mesh_setting_changed();
 }
 
-std::vector<float> ScatterPath::flow_speeds_along(int p_count) const {
+std::vector<float> TerrainPath::flow_speeds_along(int p_count) const {
 	PackedFloat32Array off;
 	for (int i = 0; i < point_flow_speeds.size(); i++) off.push_back(get_point_flow_speed(i) - 1.f);
 	std::vector<float> out = blend_point_values(off, p_count);
@@ -1278,7 +1278,7 @@ std::vector<float> ScatterPath::flow_speeds_along(int p_count) const {
 	return out;
 }
 
-std::unique_ptr<GroundDisplacement> ScatterPath::make_displacement() const {
+std::unique_ptr<GroundDisplacement> TerrainPath::make_displacement() const {
 	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
 	Object *t = ts ? ts->get_terrain_object() : nullptr;
 	if (!t || water_displacement <= 0.f) return nullptr;
@@ -1288,7 +1288,7 @@ std::unique_ptr<GroundDisplacement> ScatterPath::make_displacement() const {
 }
 
 // Where the carved bed drops steeply, going along the path (p_reverse: the other way).
-std::vector<ScatterPath::FallSite> ScatterPath::find_falls(bool p_reverse) const {
+std::vector<TerrainPath::FallSite> TerrainPath::find_falls(bool p_reverse) const {
 	std::vector<FallSite> out;
 	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
 	if (!ts) return out;
@@ -1336,7 +1336,7 @@ std::vector<ScatterPath::FallSite> ScatterPath::find_falls(bool p_reverse) const
 	return out;
 }
 
-TypedArray<Dictionary> ScatterPath::get_waterfalls() const {
+TypedArray<Dictionary> TerrainPath::get_waterfalls() const {
 	TypedArray<Dictionary> a;
 	if (path_mode != 1 && mesh_type != 2) return a;
 	for (const FallSite &f : find_falls(!sim_active && water_flow_direction == 1)) {
@@ -1352,7 +1352,7 @@ TypedArray<Dictionary> ScatterPath::get_waterfalls() const {
 
 // Adds a fall's sheet to the mesh: rows of p_prof from p_at (the lip's middle) along p_dir, p_hl / p_hr metres wide to the
 // left and right. p_lip_y(lateral): the water's height along the lip; p_ground(x, z): the rock.
-void ScatterPath::emit_fall_sheet(SurfaceTool *p_st, int &r_count, const Vector2 &p_at, const Vector2 &p_dir, const Vector2 &p_side, float p_hl, float p_hr,
+void TerrainPath::emit_fall_sheet(SurfaceTool *p_st, int &r_count, const Vector2 &p_at, const Vector2 &p_dir, const Vector2 &p_side, float p_hl, float p_hr,
 		const std::vector<sc::FallPoint> &p_prof, const std::function<float(float)> &p_lip_y, const std::function<float(float, float)> &p_ground, bool p_normals) const {
 	if (p_prof.size() < 2) return;
 	const int segs = std::max(4, std::min(48, (int)std::ceil((p_hl + p_hr) / 0.75f)));
@@ -1392,9 +1392,9 @@ void ScatterPath::emit_fall_sheet(SurfaceTool *p_st, int &r_count, const Vector2
 
 // ------------------------------------------------------------------ P4: river simulation
 
-ScatterPath::ScatterPath() { path_node = true; }
+TerrainPath::TerrainPath() { path_node = true; }
 
-ScatterPath::~ScatterPath() {
+TerrainPath::~TerrainPath() {
 	free_mesh_instance();
 	if (sim_job) {
 		sim_job->cancel.store(true);
@@ -1402,7 +1402,7 @@ ScatterPath::~ScatterPath() {
 	}
 }
 
-String ScatterPath::compute_sim_signature() const {
+String TerrainPath::compute_sim_signature() const {
 	// the path, its settings and the ground along it: if any of these change, the result no longer fits
 	Array cd = get_curve_data();
 	bool steps_set = false; // all-Auto step modes: their entries (and a Fall's settings) don't count
@@ -1438,48 +1438,48 @@ String ScatterPath::compute_sim_signature() const {
 }
 
 // ------------------------------------------------------------------ river networks
-ScatterPath *ScatterPath::get_parent_river() const {
-	ScatterPath *p = Object::cast_to<ScatterPath>(get_parent());
+TerrainPath *TerrainPath::get_parent_river() const {
+	TerrainPath *p = Object::cast_to<TerrainPath>(get_parent());
 	return p && p->get_path_mode() == 1 && get_path_mode() == 1 ? p : nullptr;
 }
 
-ScatterPath *ScatterPath::get_network_root() {
-	ScatterPath *r = this;
+TerrainPath *TerrainPath::get_network_root() {
+	TerrainPath *r = this;
 	for (int guard = 0; guard < 64; guard++) {
-		ScatterPath *p = r->get_parent_river();
+		TerrainPath *p = r->get_parent_river();
 		if (!p) break;
 		r = p;
 	}
 	return r;
 }
 
-bool ScatterPath::has_branches() const {
+bool TerrainPath::has_branches() const {
 	for (int i = 0; i < get_child_count(); i++) {
-		const ScatterPath *c = Object::cast_to<ScatterPath>(get_child(i));
+		const TerrainPath *c = Object::cast_to<TerrainPath>(get_child(i));
 		if (c && c->get_parent_river() == this) return true;
 	}
 	return false;
 }
 
-void ScatterPath::collect_network(std::vector<ScatterPath *> &r_out) {
+void TerrainPath::collect_network(std::vector<TerrainPath *> &r_out) {
 	if (std::find(r_out.begin(), r_out.end(), this) == r_out.end()) r_out.push_back(this);
 	for (int i = 0; i < get_child_count(); i++) {
-		ScatterPath *c = Object::cast_to<ScatterPath>(get_child(i));
+		TerrainPath *c = Object::cast_to<TerrainPath>(get_child(i));
 		if (c && c->get_parent_river() == this && c->get_enabled()) c->collect_network(r_out);
 	}
 }
 
-void ScatterPath::parent_channel(PackedVector3Array &r_cl, std::vector<float> &r_hw) const {
+void TerrainPath::parent_channel(PackedVector3Array &r_cl, std::vector<float> &r_hw) const {
 	r_cl.clear();
 	r_hw.clear();
-	const ScatterPath *p = get_parent_river();
+	const TerrainPath *p = get_parent_river();
 	if (!p) return;
 	r_cl = p->get_centerline(2.f);
 	const std::vector<float> w = p->widths_along(r_cl.size());
 	for (float v : w) r_hw.push_back(0.5f * v);
 }
 
-bool ScatterPath::nearest_on_parent(const Vector3 &p_world, Vector3 &r_point, float &r_half_width) const {
+bool TerrainPath::nearest_on_parent(const Vector3 &p_world, Vector3 &r_point, float &r_half_width) const {
 	PackedVector3Array cl;
 	std::vector<float> hw;
 	parent_channel(cl, hw);
@@ -1501,10 +1501,10 @@ bool ScatterPath::nearest_on_parent(const Vector3 &p_world, Vector3 &r_point, fl
 	return best < 1e29f;
 }
 
-ScatterPath *ScatterPath::add_branch(const Vector3 &p_world) {
+TerrainPath *TerrainPath::add_branch(const Vector3 &p_world) {
 	if (!is_inside_tree() || get_path_mode() != 1) return nullptr;
 	Node *owner = get_owner() ? get_owner() : get_tree()->get_edited_scene_root();
-	ScatterPath *b = memnew(ScatterPath);
+	TerrainPath *b = memnew(TerrainPath);
 	b->set_name("Branch");
 	b->set_path_mode(1);
 	b->set_width(std::max(1.f, std::round(width * 0.6f * 10.f) / 10.f));
@@ -1578,17 +1578,17 @@ ScatterPath *ScatterPath::add_branch(const Vector3 &p_world) {
 // P4 + confluences: the rivers this one simulates with. Every enabled river (path_mode River, or a water mesh) of the same
 // TerrainScatter whose corridor touches this one's, and so on (a tributary of a tributary too), so they share one grid
 // and their water meets.
-std::vector<ScatterPath *> ScatterPath::river_group() {
-	std::vector<ScatterPath *> out;
+std::vector<TerrainPath *> TerrainPath::river_group() {
+	std::vector<TerrainPath *> out;
 	get_network_root()->collect_network(out); // a river network is always simulated as one
 	if (std::find(out.begin(), out.end(), this) == out.end()) out.insert(out.begin(), this);
 	TerrainScatter *ts = get_scatter();
 	if (!ts) return out;
-	std::vector<ScatterPath *> cand;
-	for (ScatterPath *p : ts->find_paths())
+	std::vector<TerrainPath *> cand;
+	for (TerrainPath *p : ts->find_paths())
 		if (std::find(out.begin(), out.end(), p) == out.end() && p->is_inside_tree() && p->get_enabled() && (p->get_path_mode() == 1 || p->get_mesh_type() == 2) && !p->sim_job)
 			cand.push_back(p);
-	auto rect = [](ScatterPath *p) {
+	auto rect = [](TerrainPath *p) {
 		AABB b = p->get_bounds();
 		const float g = std::max(0.f, p->sim_corridor) + 2.f;
 		return Rect2(b.position.x - g, b.position.z - g, b.size.x + 2.f * g, b.size.z + 2.f * g);
@@ -1605,21 +1605,21 @@ std::vector<ScatterPath *> ScatterPath::river_group() {
 	return out;
 }
 
-bool ScatterPath::start_simulation() {
+bool TerrainPath::start_simulation() {
 	if (sim_job) {
-		UtilityFunctions::push_warning("ScatterPath '", get_name(), "': a simulation is already running.");
+		UtilityFunctions::push_warning("TerrainPath '", get_name(), "': a simulation is already running.");
 		return false;
 	}
 	if (!is_inside_tree()) return false;
 	TerrainScatter *ts = get_scatter();
 	Object *terrain = ts ? ts->get_terrain_object() : nullptr;
 	if (!terrain) {
-		UtilityFunctions::push_warning("ScatterPath '", get_name(), "': no Terrain3D, so there is nothing to simulate on.");
+		UtilityFunctions::push_warning("TerrainPath '", get_name(), "': no Terrain3D, so there is nothing to simulate on.");
 		return false;
 	}
-	const std::vector<ScatterPath *> group = river_group();
+	const std::vector<TerrainPath *> group = river_group();
 	struct Member {
-		ScatterPath *p;
+		TerrainPath *p;
 		PackedVector3Array cl;
 		std::vector<float> ws, dd, xs, zs, rad, bed;
 		std::vector<int> nearest;
@@ -1628,14 +1628,14 @@ bool ScatterPath::start_simulation() {
 		bool tributary = false;
 	};
 	std::vector<Member> mem;
-	for (ScatterPath *p : group) {
+	for (TerrainPath *p : group) {
 		if (p->mesh_type != 2) p->set_mesh_type(2); // the workflow: rivers with a water mesh, then Simulate
 		Member m;
 		m.p = p;
 		m.cl = p->get_centerline(1.f);
 		if (m.cl.size() < 2) {
 			if (p == this) {
-				UtilityFunctions::push_warning("ScatterPath '", get_name(), "': the path needs at least 2 points to simulate.");
+				UtilityFunctions::push_warning("TerrainPath '", get_name(), "': the path needs at least 2 points to simulate.");
 				return false;
 			}
 			continue;
@@ -1705,7 +1705,7 @@ bool ScatterPath::start_simulation() {
 		cell *= (float)std::sqrt((double)nx * nz / limit);
 		nx = (int)std::ceil((x1 - x0) / cell) + 1;
 		nz = (int)std::ceil((z1 - z0) / cell) + 1;
-		UtilityFunctions::push_warning("ScatterPath '", get_name(), "': the rivers are large, so they are simulated with ", String::num(cell, 2), " m cells.");
+		UtilityFunctions::push_warning("TerrainPath '", get_name(), "': the rivers are large, so they are simulated with ", String::num(cell, 2), " m cells.");
 	}
 	auto job = std::make_shared<SimJob>();
 	sc::RiverSim &S = job->sim;
@@ -1816,7 +1816,7 @@ bool ScatterPath::start_simulation() {
 	}
 	S.finish_setup();
 	if (S.source_count() == 0) {
-		UtilityFunctions::push_warning("ScatterPath '", get_name(), "': the river is not over the terrain, so there is nothing to simulate.");
+		UtilityFunctions::push_warning("TerrainPath '", get_name(), "': the river is not over the terrain, so there is nothing to simulate.");
 		return false;
 	}
 	job->max_time = std::max(10.f, sim_max_time);
@@ -1830,7 +1830,7 @@ bool ScatterPath::start_simulation() {
 	job->mesh_owner = job->owner;
 	job->merged.assign(mem.size(), -1);
 	for (int k = 0; k < (int)mem.size(); k++) {
-		ScatterPath *root = mem[k].p->get_network_root();
+		TerrainPath *root = mem[k].p->get_network_root();
 		for (int j = 0; j < (int)mem.size(); j++)
 			if (j != k && mem[j].p == root) job->merged[k] = j;
 	}
@@ -1845,16 +1845,16 @@ bool ScatterPath::start_simulation() {
 	job->live_speed = job->live ? std::max(0.f, sim_live_speed) : 0.f;
 	job->want.store(job->live);
 	live_next_usec = 0;
-	sim_task = WorkerThreadPool::get_singleton()->add_task(callable_mp(this, &ScatterPath::sim_task_run), true, "River simulation");
+	sim_task = WorkerThreadPool::get_singleton()->add_task(callable_mp(this, &TerrainPath::sim_task_run), true, "River simulation");
 	set_process(true);
 	String names;
 	for (Member &m : mem) names += (names.is_empty() ? String() : String(", ")) + String(m.p->get_name());
-	UtilityFunctions::print("ScatterPath '", get_name(), "': simulating ", mem.size() > 1 ? String("rivers ") + names + String(" together") : String("the river"), " (",
+	UtilityFunctions::print("TerrainPath '", get_name(), "': simulating ", mem.size() > 1 ? String("rivers ") + names + String(" together") : String("the river"), " (",
 			(int64_t)job->cells, " cells of ", String::num(cell, 2), " m, ", String::num(S.total_inflow(), 2), " m3/s)...");
 	return true;
 }
 
-void ScatterPath::sim_task_run() {
+void TerrainPath::sim_task_run() {
 	std::shared_ptr<SimJob> job = sim_job; // set before the task was added, cleared only after it finished
 	if (!job) return;
 	const std::vector<float> start = job->sim.d; // a GPU run that fails starts over on the CPU
@@ -1868,13 +1868,13 @@ void ScatterPath::sim_task_run() {
 }
 
 // Slow enough to watch (the live view): waits until the simulated time is due.
-void ScatterPath::SimJob::pace(double p_time) {
+void TerrainPath::SimJob::pace(double p_time) {
 	if (live_speed <= 0.f) return;
 	while (!cancel.load() && p_time > live_speed * std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count())
 		std::this_thread::sleep_for(std::chrono::milliseconds(3));
 }
 
-void ScatterPath::SimJob::report(const sc::SweSettle &p_settle, double p_time, float p_inflow) {
+void TerrainPath::SimJob::report(const sc::SweSettle &p_settle, double p_time, float p_inflow) {
 	float f;
 	if (p_settle.averaging()) f = 0.8f + 0.2f * (float)std::min(1.0, (p_time - p_settle.since) / p_settle.window);
 	else f = std::min(0.8f, std::max((float)(p_time / max_time), 0.75f * std::min(1.f, p_settle.out / std::max(1e-3f, p_inflow))));
@@ -1883,7 +1883,7 @@ void ScatterPath::SimJob::report(const sc::SweSettle &p_settle, double p_time, f
 }
 
 // The water for the live view, from a full-momentum solver's cells.
-void ScatterPath::SimJob::snapshot(const sc::SweGrid &G, const std::vector<float> &h, const std::vector<float> &hu, const std::vector<float> &hv, const std::vector<float> &hf) {
+void TerrainPath::SimJob::snapshot(const sc::SweGrid &G, const std::vector<float> &h, const std::vector<float> &hu, const std::vector<float> &hv, const std::vector<float> &hf) {
 	std::lock_guard<std::mutex> lock(snap_mutex);
 	const size_t n = sim.d.size();
 	snap_d.assign(n, 0.f);
@@ -1902,7 +1902,7 @@ void ScatterPath::SimJob::snapshot(const sc::SweGrid &G, const std::vector<float
 	fresh.store(true);
 }
 
-bool ScatterPath::run_gpu(SimJob &J) {
+bool TerrainPath::run_gpu(SimJob &J) {
 	sc::RiverSim &S = J.sim;
 	RiverGpu R;
 	if (!R.setup(S, J.note)) return false;
@@ -1946,7 +1946,7 @@ bool ScatterPath::run_gpu(SimJob &J) {
 	return true;
 }
 
-void ScatterPath::run_cpu(SimJob &J) {
+void TerrainPath::run_cpu(SimJob &J) {
 	sc::RiverSim &S = J.sim;
 	sc::SweCpu R;
 	R.setup(S);
@@ -1965,15 +1965,15 @@ void ScatterPath::run_cpu(SimJob &J) {
 	R.finish(S);
 }
 
-void ScatterPath::cancel_simulation() {
+void TerrainPath::cancel_simulation() {
 	if (sim_job) sim_job->cancel.store(true); // picked up in NOTIFICATION_PROCESS
 }
 
-float ScatterPath::get_sim_progress() const {
+float TerrainPath::get_sim_progress() const {
 	return sim_job ? sim_job->progress.load() : 0.f;
 }
 
-String ScatterPath::get_work_label() const {
+String TerrainPath::get_work_label() const {
 	if (sim_job) {
 		const String pct = String::num_int64((int64_t)std::lround(100.f * sim_job->progress.load())) + " %";
 		return String("simulating ") + pct;
@@ -1981,12 +1981,12 @@ String ScatterPath::get_work_label() const {
 	return String();
 }
 
-float ScatterPath::get_work_progress() const {
+float TerrainPath::get_work_progress() const {
 	if (sim_job) return std::min(1.f, std::max(0.f, sim_job->progress.load()));
 	return 0.f;
 }
 
-String ScatterPath::get_sim_status() const {
+String TerrainPath::get_sim_status() const {
 	if (sim_job) {
 		return String("Simulating river ") + String::num_int64((int64_t)std::lround(100.f * sim_job->progress.load())) + " %  (" +
 				String::num_int64((int64_t)std::lround(sim_job->time.load())) + " s simulated)";
@@ -1995,27 +1995,27 @@ String ScatterPath::get_sim_status() const {
 	return sim_message;
 }
 
-void ScatterPath::finish_simulation() {
+void TerrainPath::finish_simulation() {
 	std::shared_ptr<SimJob> job = sim_job;
 	if (!job) return;
 	WorkerThreadPool::get_singleton()->wait_for_task_completion(sim_task);
 	sim_task = -1;
 	set_process(false);
-	std::vector<ScatterPath *> members;
+	std::vector<TerrainPath *> members;
 	for (uint64_t id : job->members) {
-		ScatterPath *p = Object::cast_to<ScatterPath>(UtilityFunctions::instance_from_id((int64_t)id));
+		TerrainPath *p = Object::cast_to<TerrainPath>(UtilityFunctions::instance_from_id((int64_t)id));
 		members.push_back(p);
 		if (p) p->sim_job.reset();
 	}
 	sim_job.reset();
 	live_mesh.unref();
-	for (ScatterPath *p : members)
+	for (TerrainPath *p : members)
 		if (p && p->is_inside_tree()) p->show_mesh(); // the live view is over
 	if (job->cancel.load()) {
-		for (ScatterPath *p : members) {
+		for (TerrainPath *p : members) {
 			if (p) p->sim_message = "Simulation cancelled";
 		}
-		UtilityFunctions::print("ScatterPath '", get_name(), "': simulation cancelled; the water is unchanged.");
+		UtilityFunctions::print("TerrainPath '", get_name(), "': simulation cancelled; the water is unchanged.");
 		return;
 	}
 	// one undo step for all the rivers simulated together
@@ -2033,7 +2033,7 @@ void ScatterPath::finish_simulation() {
 	if (ur) {
 		ur->create_action(members.size() > 1 ? "Simulate rivers" : "Simulate river", UndoRedo::MERGE_DISABLE, this);
 		for (size_t k = 0; k < members.size(); k++) {
-			ScatterPath *p = members[k];
+			TerrainPath *p = members[k];
 			if (!p || !p->is_inside_tree()) continue;
 			const Dictionary after = p->sim_snapshot();
 			const Array keys = after.keys();
@@ -2049,7 +2049,7 @@ void ScatterPath::finish_simulation() {
 }
 
 // This river's part of a (possibly shared) simulation: its mesh (the cells nearest to it), spill, levels, status.
-void ScatterPath::apply_sim_result(const SimJob &p_job, int p_index) {
+void TerrainPath::apply_sim_result(const SimJob &p_job, int p_index) {
 	const sc::RiverSim &S = p_job.sim;
 	sim_in_master = p_job.merged[p_index] >= 0;
 	if (sim_in_master) { // a branch: its water is in its main river's mesh
@@ -2108,15 +2108,15 @@ void ScatterPath::apply_sim_result(const SimJob &p_job, int p_index) {
 			(falls_drowned > 0 ? String(", ") + String::num_int64(falls_drowned) + " drowned by the pool" : String()) +
 			(!sim_in_master && falls_shown + falls_dry + falls_drowned == 0 ? String(", no waterfalls found") : String()) +
 			(sim_spill > 0.02f ? String(", ") + String::num_int64((int64_t)std::lround(100.f * sim_spill)) + " % overflows" : String());
-	UtilityFunctions::print("ScatterPath '", get_name(), "': ", sim_message, ".");
-	if (p_index == 0 && !p_job.note.is_empty()) UtilityFunctions::push_warning("ScatterPath '", get_name(), "': simulated on the CPU instead of the GPU: ", p_job.note, ".");
+	UtilityFunctions::print("TerrainPath '", get_name(), "': ", sim_message, ".");
+	if (p_index == 0 && !p_job.note.is_empty()) UtilityFunctions::push_warning("TerrainPath '", get_name(), "': simulated on the CPU instead of the GPU: ", p_job.note, ".");
 	compute_bank_report();
 	refresh_warnings();
 	update_gizmos();
 }
 
 // ------------------------------------------------------------------ P6: reverse
-void ScatterPath::reverse_path() {
+void TerrainPath::reverse_path() {
 	const Array before = get_curve_data();
 	if (before.size() < 3) return;
 	const PackedVector3Array pos = before[0], in = before[1], out = before[2];
@@ -2159,7 +2159,7 @@ void ScatterPath::reverse_path() {
 }
 
 // ------------------------------------------------------------------ P6: bank check
-void ScatterPath::compute_bank_report() {
+void TerrainPath::compute_bank_report() {
 	bank.clear();
 	bank_len = 0.f;
 	if (mesh_type != 2 || !is_inside_tree() || !get_enabled()) return;
@@ -2219,7 +2219,7 @@ static void point_span(const Ref<Curve3D> &p_c, int p_index, int p_samples, int 
 	r_b = std::max(r_a, std::min(p_samples - 1, (int)std::ceil(hi * k)));
 }
 
-bool ScatterPath::get_point_freeboard(int p_index, float &r_freeboard, int &r_side) const {
+bool TerrainPath::get_point_freeboard(int p_index, float &r_freeboard, int &r_side) const {
 	const Ref<Curve3D> c = get_curve();
 	if (bank.empty() || c.is_null() || p_index < 0 || p_index >= c->get_point_count()) return false;
 	int a, b;
@@ -2237,7 +2237,7 @@ bool ScatterPath::get_point_freeboard(int p_index, float &r_freeboard, int &r_si
 	return r_freeboard < 1e29f;
 }
 
-void ScatterPath::get_bank_marks(PackedVector3Array &r_red, PackedVector3Array &r_yellow) const {
+void TerrainPath::get_bank_marks(PackedVector3Array &r_red, PackedVector3Array &r_yellow) const {
 	r_red.clear();
 	r_yellow.clear();
 	for (int i = 0; i < (int)bank.size(); i += 2) {
@@ -2252,7 +2252,7 @@ void ScatterPath::get_bank_marks(PackedVector3Array &r_red, PackedVector3Array &
 	}
 }
 
-float ScatterPath::suggest_widen(int p_index) const {
+float TerrainPath::suggest_widen(int p_index) const {
 	if (!uses_simulated_levels()) return 0.f; // fixed-level water sits water_level above the bed however wide it is
 	const Ref<Curve3D> c = get_curve();
 	if (bank.empty() || c.is_null() || p_index < 0 || p_index >= c->get_point_count()) return 0.f;
@@ -2273,14 +2273,14 @@ float ScatterPath::suggest_widen(int p_index) const {
 	return std::ceil(widen * 10.f) / 10.f; // 10 cm steps
 }
 
-float ScatterPath::suggest_water_level() const {
+float TerrainPath::suggest_water_level() const {
 	if (bank.empty()) return NAN;
 	float lowest = 1e30f; // the smallest bank height over the bed
 	for (const BankSample &s : bank) lowest = std::min(lowest, std::min(s.crest[0], s.crest[1]) - s.bed);
 	return lowest < 1e29f ? std::max(0.f, lowest - 0.1f) : NAN;
 }
 
-void ScatterPath::clear_simulation() {
+void TerrainPath::clear_simulation() {
 	cancel_simulation();
 	last_job.reset();
 	if (!sim_active) return;
@@ -2298,7 +2298,7 @@ void ScatterPath::clear_simulation() {
 
 // The water surface from a simulation: a grid over the wet cells and one ring around them (at the neighbours' level,
 // so the edge tucks under the bank), with the simulated flow, speed, steepness and foam per vertex for the shader.
-void ScatterPath::build_sim_mesh(const SimJob &p_job, int p_me) {
+void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 	const sc::RiverSim &S = p_job.sim;
 	const std::vector<int> *p_owner = &p_job.mesh_owner;
 	ensure_mesh_node();
@@ -2389,9 +2389,9 @@ void ScatterPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 	// waterfalls of this river and (a network) its branches
 	std::vector<FallSite> falls;
 	{
-		std::vector<ScatterPath *> net;
+		std::vector<TerrainPath *> net;
 		collect_network(net);
-		for (ScatterPath *p : net) {
+		for (TerrainPath *p : net) {
 			const std::vector<FallSite> f = p->find_falls(false);
 			falls.insert(falls.end(), f.begin(), f.end());
 		}
@@ -2714,7 +2714,7 @@ void ScatterPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 		st->add_index(c);
 	}
 	if (count == 0) {
-		UtilityFunctions::push_warning("ScatterPath '", get_name(), "': the simulation left no water (is the river over the terrain, with a channel?). The water is unchanged.");
+		UtilityFunctions::push_warning("TerrainPath '", get_name(), "': the simulation left no water (is the river over the terrain, with a channel?). The water is unchanged.");
 		return;
 	}
 	if (!sfs.empty()) {
@@ -2744,11 +2744,11 @@ void ScatterPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 }
 
 // ------------------------------------------------------------------ the live view of a running simulation
-bool ScatterPath::is_live_previewing() const { return sim_job && sim_job->live; }
+bool TerrainPath::is_live_previewing() const { return sim_job && sim_job->live; }
 
 // The water as the simulation has it now, as a plain grid (no falls' sheets, no smoothing: it is rebuilt many times a
 // second). Asks the worker for the next state once the mesh of this one is shown.
-void ScatterPath::update_live_mesh() {
+void TerrainPath::update_live_mesh() {
 	if (!sim_job || !sim_job->live || sim_task < 0) return;
 	const uint64_t now = Time::get_singleton()->get_ticks_usec();
 	if (!sim_job->fresh.load()) {
@@ -2868,7 +2868,7 @@ void ScatterPath::update_live_mesh() {
 			m->surface_set_material(0, surface_material());
 			live_mesh = m;
 			for (uint64_t id : J.members)
-				if (ScatterPath *p = Object::cast_to<ScatterPath>(UtilityFunctions::instance_from_id((int64_t)id)))
+				if (TerrainPath *p = Object::cast_to<TerrainPath>(UtilityFunctions::instance_from_id((int64_t)id)))
 					if (p->is_inside_tree()) p->show_mesh();
 		}
 	}
@@ -2879,7 +2879,7 @@ void ScatterPath::update_live_mesh() {
 
 // Meshes in sim_obstacle_group (with everything under them) stand in the water: their top counts as ground, also when
 // they are open shells. What the water can get under (a bridge) is left out: see core/river_obstacle.h.
-void ScatterPath::add_obstacles(sc::RiverSim &S, const std::vector<uint8_t> &p_need) const {
+void TerrainPath::add_obstacles(sc::RiverSim &S, const std::vector<uint8_t> &p_need) const {
 	if (String(sim_obstacle_group).is_empty() || !is_inside_tree()) return;
 	const int n = S.nx * S.nz;
 	std::vector<float> top(n, -1e30f);
@@ -2924,7 +2924,7 @@ void ScatterPath::add_obstacles(sc::RiverSim &S, const std::vector<uint8_t> &p_n
 	for (int i = 0; i < n; i++) S.b[i] = std::max(S.b[i], raised[i]);
 }
 
-PackedStringArray ScatterPath::_get_configuration_warnings() const {
+PackedStringArray TerrainPath::_get_configuration_warnings() const {
 	PackedStringArray w = TerrainArea::_get_configuration_warnings();
 	if (sim_active && sim_stale) {
 		w.push_back("The river simulation is out of date: the path, its settings or the terrain under it changed. Press Simulate river to update it (the old water stays until then).");
@@ -2937,7 +2937,7 @@ PackedStringArray ScatterPath::_get_configuration_warnings() const {
 }
 
 // Volume settings that mean nothing for a path are hidden (and not saved).
-void ScatterPath::_validate_property(PropertyInfo &p_property) const {
+void TerrainPath::_validate_property(PropertyInfo &p_property) const {
 	const StringName n = p_property.name;
 	if (n == StringName("mode") || n == StringName("edge_falloff") || n == StringName("profile") || n == StringName("feather") ||
 			n == StringName("also_block_scatter") || n == StringName("affect_all_layers") || n == StringName("affected_layers") || n == StringName("shape_radius") || n == StringName("reset_shape_now")) {
@@ -2990,38 +2990,38 @@ void ScatterPath::_validate_property(PropertyInfo &p_property) const {
 }
 
 #define SP_BIND(NAME, VT) \
-	ClassDB::bind_method(D_METHOD("set_" #NAME, "value"), &ScatterPath::set_##NAME); \
-	ClassDB::bind_method(D_METHOD("get_" #NAME), &ScatterPath::get_##NAME); \
+	ClassDB::bind_method(D_METHOD("set_" #NAME, "value"), &TerrainPath::set_##NAME); \
+	ClassDB::bind_method(D_METHOD("get_" #NAME), &TerrainPath::get_##NAME); \
 	ADD_PROPERTY(PropertyInfo(VT, #NAME), "set_" #NAME, "get_" #NAME);
 #define SP_BIND_RANGE(NAME, VT, HINT) \
-	ClassDB::bind_method(D_METHOD("set_" #NAME, "value"), &ScatterPath::set_##NAME); \
-	ClassDB::bind_method(D_METHOD("get_" #NAME), &ScatterPath::get_##NAME); \
+	ClassDB::bind_method(D_METHOD("set_" #NAME, "value"), &TerrainPath::set_##NAME); \
+	ClassDB::bind_method(D_METHOD("get_" #NAME), &TerrainPath::get_##NAME); \
 	ADD_PROPERTY(PropertyInfo(VT, #NAME, PROPERTY_HINT_RANGE, HINT), "set_" #NAME, "get_" #NAME);
 
-void ScatterPath::_bind_methods() {
-	ClassDB::bind_method(D_METHOD("set_path_mode", "value"), &ScatterPath::set_path_mode);
-	ClassDB::bind_method(D_METHOD("get_path_mode"), &ScatterPath::get_path_mode);
+void TerrainPath::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_path_mode", "value"), &TerrainPath::set_path_mode);
+	ClassDB::bind_method(D_METHOD("get_path_mode"), &TerrainPath::get_path_mode);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "path_mode", PROPERTY_HINT_ENUM, "Road,River,Custom"), "set_path_mode", "get_path_mode");
 	ADD_GROUP("Cross-section", "");
 	SP_BIND_RANGE(width, Variant::FLOAT, "0.1,200,0.1,or_greater,suffix:m")
 	SP_BIND_RANGE(shoulder_width, Variant::FLOAT, "0,100,0.1,or_greater,suffix:m")
 	SP_BIND_RANGE(depth, Variant::FLOAT, "-20,50,0.01,or_less,or_greater,suffix:m")
-	ClassDB::bind_method(D_METHOD("set_bank_curve", "curve"), &ScatterPath::set_bank_curve);
-	ClassDB::bind_method(D_METHOD("get_bank_curve"), &ScatterPath::get_bank_curve);
+	ClassDB::bind_method(D_METHOD("set_bank_curve", "curve"), &TerrainPath::set_bank_curve);
+	ClassDB::bind_method(D_METHOD("get_bank_curve"), &TerrainPath::get_bank_curve);
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "bank_curve", PROPERTY_HINT_RESOURCE_TYPE, "Curve"), "set_bank_curve", "get_bank_curve");
-	ClassDB::bind_method(D_METHOD("set_width_curve", "curve"), &ScatterPath::set_width_curve);
-	ClassDB::bind_method(D_METHOD("get_width_curve"), &ScatterPath::get_width_curve);
+	ClassDB::bind_method(D_METHOD("set_width_curve", "curve"), &TerrainPath::set_width_curve);
+	ClassDB::bind_method(D_METHOD("get_width_curve"), &TerrainPath::get_width_curve);
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "width_curve", PROPERTY_HINT_RESOURCE_TYPE, "Curve"), "set_width_curve", "get_width_curve");
 	SP_BIND(carve, Variant::BOOL)
 	ADD_GROUP("Height", "");
-	ClassDB::bind_method(D_METHOD("set_height_mode", "value"), &ScatterPath::set_height_mode);
-	ClassDB::bind_method(D_METHOD("get_height_mode"), &ScatterPath::get_height_mode);
+	ClassDB::bind_method(D_METHOD("set_height_mode", "value"), &TerrainPath::set_height_mode);
+	ClassDB::bind_method(D_METHOD("get_height_mode"), &TerrainPath::get_height_mode);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "height_mode", PROPERTY_HINT_ENUM, "Follow terrain smoothed,Follow curve"), "set_height_mode", "get_height_mode");
 	SP_BIND_RANGE(smoothing_length, Variant::FLOAT, "0,500,0.5,or_greater,suffix:m")
 	SP_BIND(downhill, Variant::BOOL)
 	ADD_GROUP("Banks", "");
-	ClassDB::bind_method(D_METHOD("set_bed_shape", "value"), &ScatterPath::set_bed_shape);
-	ClassDB::bind_method(D_METHOD("get_bed_shape"), &ScatterPath::get_bed_shape);
+	ClassDB::bind_method(D_METHOD("set_bed_shape", "value"), &TerrainPath::set_bed_shape);
+	ClassDB::bind_method(D_METHOD("get_bed_shape"), &TerrainPath::get_bed_shape);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "bed_shape", PROPERTY_HINT_ENUM, "Bowl,Flat"), "set_bed_shape", "get_bed_shape");
 	SP_BIND_RANGE(max_cut, Variant::FLOAT, "0,50,0.1,or_greater,suffix:m")
 	SP_BIND_RANGE(bank_angle, Variant::FLOAT, "0,89,0.5,degrees")
@@ -3053,43 +3053,43 @@ void ScatterPath::_bind_methods() {
 	SP_BIND_RANGE(width_random_scale, Variant::FLOAT, "0.5,500,0.5,or_greater,suffix:m")
 	SP_BIND(width_random_seed, Variant::INT)
 	SP_BIND(point_width_offsets, Variant::PACKED_FLOAT32_ARRAY)
-	ClassDB::bind_method(D_METHOD("set_point_depth_offsets", "value"), &ScatterPath::set_point_depth_offsets);
-	ClassDB::bind_method(D_METHOD("get_point_depth_offsets"), &ScatterPath::get_point_depth_offsets);
+	ClassDB::bind_method(D_METHOD("set_point_depth_offsets", "value"), &TerrainPath::set_point_depth_offsets);
+	ClassDB::bind_method(D_METHOD("get_point_depth_offsets"), &TerrainPath::get_point_depth_offsets);
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "point_depth_offsets"), "set_point_depth_offsets", "get_point_depth_offsets");
-	ClassDB::bind_method(D_METHOD("get_point_depth_offset", "index"), &ScatterPath::get_point_depth_offset);
-	ClassDB::bind_method(D_METHOD("set_point_depth_offset", "index", "offset"), &ScatterPath::set_point_depth_offset);
-	ClassDB::bind_method(D_METHOD("set_point_steps", "value"), &ScatterPath::set_point_steps);
-	ClassDB::bind_method(D_METHOD("get_point_steps"), &ScatterPath::get_point_steps);
+	ClassDB::bind_method(D_METHOD("get_point_depth_offset", "index"), &TerrainPath::get_point_depth_offset);
+	ClassDB::bind_method(D_METHOD("set_point_depth_offset", "index", "offset"), &TerrainPath::set_point_depth_offset);
+	ClassDB::bind_method(D_METHOD("set_point_steps", "value"), &TerrainPath::set_point_steps);
+	ClassDB::bind_method(D_METHOD("get_point_steps"), &TerrainPath::get_point_steps);
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_INT32_ARRAY, "point_steps", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_point_steps", "get_point_steps");
-	ClassDB::bind_method(D_METHOD("get_point_step", "index"), &ScatterPath::get_point_step);
-	ClassDB::bind_method(D_METHOD("set_point_step", "index", "mode"), &ScatterPath::set_point_step);
-	ClassDB::bind_method(D_METHOD("set_point_fall_heights", "value"), &ScatterPath::set_point_fall_heights);
-	ClassDB::bind_method(D_METHOD("get_point_fall_heights"), &ScatterPath::get_point_fall_heights);
+	ClassDB::bind_method(D_METHOD("get_point_step", "index"), &TerrainPath::get_point_step);
+	ClassDB::bind_method(D_METHOD("set_point_step", "index", "mode"), &TerrainPath::set_point_step);
+	ClassDB::bind_method(D_METHOD("set_point_fall_heights", "value"), &TerrainPath::set_point_fall_heights);
+	ClassDB::bind_method(D_METHOD("get_point_fall_heights"), &TerrainPath::get_point_fall_heights);
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "point_fall_heights", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_point_fall_heights", "get_point_fall_heights");
-	ClassDB::bind_method(D_METHOD("set_point_pool_depths", "value"), &ScatterPath::set_point_pool_depths);
-	ClassDB::bind_method(D_METHOD("get_point_pool_depths"), &ScatterPath::get_point_pool_depths);
+	ClassDB::bind_method(D_METHOD("set_point_pool_depths", "value"), &TerrainPath::set_point_pool_depths);
+	ClassDB::bind_method(D_METHOD("get_point_pool_depths"), &TerrainPath::get_point_pool_depths);
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "point_pool_depths", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_point_pool_depths", "get_point_pool_depths");
-	ClassDB::bind_method(D_METHOD("set_point_pool_lengths", "value"), &ScatterPath::set_point_pool_lengths);
-	ClassDB::bind_method(D_METHOD("get_point_pool_lengths"), &ScatterPath::get_point_pool_lengths);
+	ClassDB::bind_method(D_METHOD("set_point_pool_lengths", "value"), &TerrainPath::set_point_pool_lengths);
+	ClassDB::bind_method(D_METHOD("get_point_pool_lengths"), &TerrainPath::get_point_pool_lengths);
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "point_pool_lengths", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_point_pool_lengths", "get_point_pool_lengths");
-	ClassDB::bind_method(D_METHOD("get_point_step_value", "index", "which"), &ScatterPath::get_point_step_value);
-	ClassDB::bind_method(D_METHOD("set_point_step_value", "index", "which", "value"), &ScatterPath::set_point_step_value);
-	ClassDB::bind_method(D_METHOD("get_point_step_value_used", "index", "which"), &ScatterPath::get_point_step_value_used);
+	ClassDB::bind_method(D_METHOD("get_point_step_value", "index", "which"), &TerrainPath::get_point_step_value);
+	ClassDB::bind_method(D_METHOD("set_point_step_value", "index", "which", "value"), &TerrainPath::set_point_step_value);
+	ClassDB::bind_method(D_METHOD("get_point_step_value_used", "index", "which"), &TerrainPath::get_point_step_value_used);
 	BIND_CONSTANT(STEP_VALUE_HEIGHT);
 	BIND_CONSTANT(STEP_VALUE_POOL_DEPTH);
 	BIND_CONSTANT(STEP_VALUE_POOL_LENGTH);
-	ClassDB::bind_method(D_METHOD("get_step_fall_marks"), &ScatterPath::get_step_fall_marks);
-	ClassDB::bind_method(D_METHOD("get_step_fall_heights"), &ScatterPath::get_step_fall_heights);
-	ClassDB::bind_method(D_METHOD("set_point_handle_modes", "value"), &ScatterPath::set_point_handle_modes);
-	ClassDB::bind_method(D_METHOD("get_point_handle_modes"), &ScatterPath::get_point_handle_modes);
+	ClassDB::bind_method(D_METHOD("get_step_fall_marks"), &TerrainPath::get_step_fall_marks);
+	ClassDB::bind_method(D_METHOD("get_step_fall_heights"), &TerrainPath::get_step_fall_heights);
+	ClassDB::bind_method(D_METHOD("set_point_handle_modes", "value"), &TerrainPath::set_point_handle_modes);
+	ClassDB::bind_method(D_METHOD("get_point_handle_modes"), &TerrainPath::get_point_handle_modes);
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_INT32_ARRAY, "point_handle_modes", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_point_handle_modes", "get_point_handle_modes");
-	ClassDB::bind_method(D_METHOD("get_point_handle_mode", "index"), &ScatterPath::get_point_handle_mode);
+	ClassDB::bind_method(D_METHOD("get_point_handle_mode", "index"), &TerrainPath::get_point_handle_mode);
 	ADD_GROUP("Mesh", "");
-	ClassDB::bind_method(D_METHOD("set_mesh_type", "value"), &ScatterPath::set_mesh_type);
-	ClassDB::bind_method(D_METHOD("get_mesh_type"), &ScatterPath::get_mesh_type);
+	ClassDB::bind_method(D_METHOD("set_mesh_type", "value"), &TerrainPath::set_mesh_type);
+	ClassDB::bind_method(D_METHOD("get_mesh_type"), &TerrainPath::get_mesh_type);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "mesh_type", PROPERTY_HINT_ENUM, "None,Road surface,Water surface"), "set_mesh_type", "get_mesh_type");
-	ClassDB::bind_method(D_METHOD("set_mesh_material", "material"), &ScatterPath::set_mesh_material);
-	ClassDB::bind_method(D_METHOD("get_mesh_material"), &ScatterPath::get_mesh_material);
+	ClassDB::bind_method(D_METHOD("set_mesh_material", "material"), &TerrainPath::set_mesh_material);
+	ClassDB::bind_method(D_METHOD("get_mesh_material"), &TerrainPath::get_mesh_material);
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "mesh_material", PROPERTY_HINT_RESOURCE_TYPE, "BaseMaterial3D,ShaderMaterial"), "set_mesh_material", "get_mesh_material");
 	SP_BIND_RANGE(mesh_offset, Variant::FLOAT, "0,1,0.005,or_greater,suffix:m")
 	SP_BIND_RANGE(water_level, Variant::FLOAT, "-5,20,0.01,or_less,or_greater,suffix:m")
@@ -3099,16 +3099,16 @@ void ScatterPath::_bind_methods() {
 	SP_BIND_RANGE(uv_scale, Variant::FLOAT, "0.05,100,0.05,or_greater,suffix:m")
 	SP_BIND(mesh_cast_shadows, Variant::BOOL)
 	ADD_GROUP("Water", "water_");
-	ClassDB::bind_method(D_METHOD("set_water_preset", "value"), &ScatterPath::set_water_preset);
-	ClassDB::bind_method(D_METHOD("get_water_preset"), &ScatterPath::get_water_preset);
+	ClassDB::bind_method(D_METHOD("set_water_preset", "value"), &TerrainPath::set_water_preset);
+	ClassDB::bind_method(D_METHOD("get_water_preset"), &TerrainPath::get_water_preset);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "water_preset", PROPERTY_HINT_ENUM, "Material,Clear stream,Turquoise (glacial),Green river,Dark forest creek,Muddy,Custom"), "set_water_preset", "get_water_preset");
 	SP_BIND(water_absorption, Variant::VECTOR3)
-	ClassDB::bind_method(D_METHOD("set_water_scatter_color", "value"), &ScatterPath::set_water_scatter_color);
-	ClassDB::bind_method(D_METHOD("get_water_scatter_color"), &ScatterPath::get_water_scatter_color);
+	ClassDB::bind_method(D_METHOD("set_water_scatter_color", "value"), &TerrainPath::set_water_scatter_color);
+	ClassDB::bind_method(D_METHOD("get_water_scatter_color"), &TerrainPath::get_water_scatter_color);
 	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "water_scatter_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_water_scatter_color", "get_water_scatter_color");
 	SP_BIND_RANGE(water_turbidity, Variant::FLOAT, "0,4,0.01")
-	ClassDB::bind_method(D_METHOD("set_water_flow_direction", "value"), &ScatterPath::set_water_flow_direction);
-	ClassDB::bind_method(D_METHOD("get_water_flow_direction"), &ScatterPath::get_water_flow_direction);
+	ClassDB::bind_method(D_METHOD("set_water_flow_direction", "value"), &TerrainPath::set_water_flow_direction);
+	ClassDB::bind_method(D_METHOD("get_water_flow_direction"), &TerrainPath::get_water_flow_direction);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "water_flow_direction", PROPERTY_HINT_ENUM, "Downstream (drawing direction),Upstream"), "set_water_flow_direction", "get_water_flow_direction");
 	SP_BIND_RANGE(water_flow_speed, Variant::FLOAT, "0,5,0.01,or_greater")
 	SP_BIND_RANGE(water_flow_turn, Variant::FLOAT, "-90,90,0.5,degrees")
@@ -3121,23 +3121,23 @@ void ScatterPath::_bind_methods() {
 	SP_BIND_RANGE(water_caustics, Variant::FLOAT, "0,3,0.01,or_greater")
 	SP_BIND_RANGE(water_shore_softness, Variant::FLOAT, "0,5,0.01,or_greater")
 	SP_BIND_RANGE(water_displacement, Variant::FLOAT, "0,1,0.01")
-	ClassDB::bind_method(D_METHOD("set_water_debug_view", "value"), &ScatterPath::set_water_debug_view);
-	ClassDB::bind_method(D_METHOD("get_water_debug_view"), &ScatterPath::get_water_debug_view);
+	ClassDB::bind_method(D_METHOD("set_water_debug_view", "value"), &TerrainPath::set_water_debug_view);
+	ClassDB::bind_method(D_METHOD("get_water_debug_view"), &TerrainPath::get_water_debug_view);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "water_debug_view", PROPERTY_HINT_ENUM, "Off,Flow direction,Speed,Depth,Foam,Steepness"), "set_water_debug_view", "get_water_debug_view");
 	SP_BIND_RANGE(fall_whiteness, Variant::FLOAT, "0,2,0.01")
 	SP_BIND_RANGE(fall_breakup, Variant::FLOAT, "0,1,0.01")
-	ClassDB::bind_method(D_METHOD("set_point_flow_speeds", "value"), &ScatterPath::set_point_flow_speeds);
-	ClassDB::bind_method(D_METHOD("get_point_flow_speeds"), &ScatterPath::get_point_flow_speeds);
+	ClassDB::bind_method(D_METHOD("set_point_flow_speeds", "value"), &TerrainPath::set_point_flow_speeds);
+	ClassDB::bind_method(D_METHOD("get_point_flow_speeds"), &TerrainPath::get_point_flow_speeds);
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "point_flow_speeds", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_point_flow_speeds", "get_point_flow_speeds");
-	ClassDB::bind_method(D_METHOD("get_point_flow_speed", "index"), &ScatterPath::get_point_flow_speed);
-	ClassDB::bind_method(D_METHOD("set_point_flow_speed", "index", "speed"), &ScatterPath::set_point_flow_speed);
-	ClassDB::bind_method(D_METHOD("get_live_mesh"), &ScatterPath::get_live_mesh);
-	ClassDB::bind_method(D_METHOD("get_waterfalls"), &ScatterPath::get_waterfalls);
-	ClassDB::bind_method(D_METHOD("reverse_path"), &ScatterPath::reverse_path);
+	ClassDB::bind_method(D_METHOD("get_point_flow_speed", "index"), &TerrainPath::get_point_flow_speed);
+	ClassDB::bind_method(D_METHOD("set_point_flow_speed", "index", "speed"), &TerrainPath::set_point_flow_speed);
+	ClassDB::bind_method(D_METHOD("get_live_mesh"), &TerrainPath::get_live_mesh);
+	ClassDB::bind_method(D_METHOD("get_waterfalls"), &TerrainPath::get_waterfalls);
+	ClassDB::bind_method(D_METHOD("reverse_path"), &TerrainPath::reverse_path);
 	ADD_GROUP("Simulation", "sim_");
 	SP_BIND_RANGE(sim_discharge, Variant::FLOAT, "0,500,0.01,or_greater,suffix:m³/s")
-	ClassDB::bind_method(D_METHOD("set_sim_quality", "value"), &ScatterPath::set_sim_quality);
-	ClassDB::bind_method(D_METHOD("get_sim_quality"), &ScatterPath::get_sim_quality);
+	ClassDB::bind_method(D_METHOD("set_sim_quality", "value"), &TerrainPath::set_sim_quality);
+	ClassDB::bind_method(D_METHOD("get_sim_quality"), &TerrainPath::get_sim_quality);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "sim_quality", PROPERTY_HINT_ENUM, "Draft,Normal,High"), "set_sim_quality", "get_sim_quality");
 	SP_BIND(sim_resimulate_on_change, Variant::BOOL)
 	SP_BIND(sim_obstacle_group, Variant::STRING_NAME)
@@ -3145,9 +3145,9 @@ void ScatterPath::_bind_methods() {
 	SP_BIND(sim_live_preview, Variant::BOOL)
 	SP_BIND_RANGE(sim_live_speed, Variant::FLOAT, "0,500,1,or_greater,suffix:x")
 	SP_BIND(sim_start_dry, Variant::BOOL)
-	ClassDB::bind_method(D_METHOD("get_btn_simulate"), &ScatterPath::get_btn_simulate);
-	ClassDB::bind_method(D_METHOD("get_btn_cancel_sim"), &ScatterPath::get_btn_cancel_sim);
-	ClassDB::bind_method(D_METHOD("get_btn_clear_sim"), &ScatterPath::get_btn_clear_sim);
+	ClassDB::bind_method(D_METHOD("get_btn_simulate"), &TerrainPath::get_btn_simulate);
+	ClassDB::bind_method(D_METHOD("get_btn_cancel_sim"), &TerrainPath::get_btn_cancel_sim);
+	ClassDB::bind_method(D_METHOD("get_btn_clear_sim"), &TerrainPath::get_btn_clear_sim);
 	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "sim_simulate_now", PROPERTY_HINT_TOOL_BUTTON, "Simulate river,Play", PROPERTY_USAGE_EDITOR), "", "get_btn_simulate");
 	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "sim_cancel_now", PROPERTY_HINT_TOOL_BUTTON, "Cancel simulation,Stop", PROPERTY_USAGE_EDITOR), "", "get_btn_cancel_sim");
 	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "sim_clear_now", PROPERTY_HINT_TOOL_BUTTON, "Clear simulation,Clear", PROPERTY_USAGE_EDITOR), "", "get_btn_clear_sim");
@@ -3158,25 +3158,25 @@ void ScatterPath::_bind_methods() {
 	SP_BIND(sim_overflow_points, Variant::PACKED_VECTOR3_ARRAY)
 	SP_BIND(sim_levels, Variant::PACKED_FLOAT32_ARRAY)
 	SP_BIND(sim_in_master, Variant::BOOL)
-	ClassDB::bind_method(D_METHOD("add_branch", "near"), &ScatterPath::add_branch);
-	ClassDB::bind_method(D_METHOD("compute_bank_report"), &ScatterPath::compute_bank_report);
-	ClassDB::bind_method(D_METHOD("_on_sim_result_changed"), &ScatterPath::_on_sim_result_changed);
-	ClassDB::bind_method(D_METHOD("preview_surface_mesh"), &ScatterPath::preview_surface_mesh);
-	ClassDB::bind_method(D_METHOD("start_simulation"), &ScatterPath::start_simulation);
-	ClassDB::bind_method(D_METHOD("cancel_simulation"), &ScatterPath::cancel_simulation);
-	ClassDB::bind_method(D_METHOD("clear_simulation"), &ScatterPath::clear_simulation);
-	ClassDB::bind_method(D_METHOD("is_simulating"), &ScatterPath::is_simulating);
-	ClassDB::bind_method(D_METHOD("get_sim_status"), &ScatterPath::get_sim_status);
+	ClassDB::bind_method(D_METHOD("add_branch", "near"), &TerrainPath::add_branch);
+	ClassDB::bind_method(D_METHOD("compute_bank_report"), &TerrainPath::compute_bank_report);
+	ClassDB::bind_method(D_METHOD("_on_sim_result_changed"), &TerrainPath::_on_sim_result_changed);
+	ClassDB::bind_method(D_METHOD("preview_surface_mesh"), &TerrainPath::preview_surface_mesh);
+	ClassDB::bind_method(D_METHOD("start_simulation"), &TerrainPath::start_simulation);
+	ClassDB::bind_method(D_METHOD("cancel_simulation"), &TerrainPath::cancel_simulation);
+	ClassDB::bind_method(D_METHOD("clear_simulation"), &TerrainPath::clear_simulation);
+	ClassDB::bind_method(D_METHOD("is_simulating"), &TerrainPath::is_simulating);
+	ClassDB::bind_method(D_METHOD("get_sim_status"), &TerrainPath::get_sim_status);
 	ADD_GROUP("Mesh", "");
-	ClassDB::bind_method(D_METHOD("get_btn_rebuild_mesh"), &ScatterPath::get_btn_rebuild_mesh);
+	ClassDB::bind_method(D_METHOD("get_btn_rebuild_mesh"), &TerrainPath::get_btn_rebuild_mesh);
 	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "rebuild_mesh_now", PROPERTY_HINT_TOOL_BUTTON, "Rebuild mesh,Reload", PROPERTY_USAGE_EDITOR), "", "get_btn_rebuild_mesh");
-	ClassDB::bind_method(D_METHOD("set_surface_mesh", "mesh"), &ScatterPath::set_surface_mesh);
-	ClassDB::bind_method(D_METHOD("get_surface_mesh"), &ScatterPath::get_surface_mesh);
+	ClassDB::bind_method(D_METHOD("set_surface_mesh", "mesh"), &TerrainPath::set_surface_mesh);
+	ClassDB::bind_method(D_METHOD("get_surface_mesh"), &TerrainPath::get_surface_mesh);
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "surface_mesh", PROPERTY_HINT_RESOURCE_TYPE, "ArrayMesh", PROPERTY_USAGE_STORAGE), "set_surface_mesh", "get_surface_mesh");
-	ClassDB::bind_method(D_METHOD("rebuild_surface_mesh"), &ScatterPath::rebuild_surface_mesh);
-	ClassDB::bind_method(D_METHOD("get_point_width_offset", "index"), &ScatterPath::get_point_width_offset);
-	ClassDB::bind_method(D_METHOD("set_point_width_offset", "index", "offset"), &ScatterPath::set_point_width_offset);
-	ClassDB::bind_method(D_METHOD("get_centerline", "spacing"), &ScatterPath::get_centerline, DEFVAL(1.f));
-	ClassDB::bind_method(D_METHOD("get_length"), &ScatterPath::get_length);
-	ClassDB::bind_method(D_METHOD("get_cross_section_at", "offset"), &ScatterPath::get_cross_section_at);
+	ClassDB::bind_method(D_METHOD("rebuild_surface_mesh"), &TerrainPath::rebuild_surface_mesh);
+	ClassDB::bind_method(D_METHOD("get_point_width_offset", "index"), &TerrainPath::get_point_width_offset);
+	ClassDB::bind_method(D_METHOD("set_point_width_offset", "index", "offset"), &TerrainPath::set_point_width_offset);
+	ClassDB::bind_method(D_METHOD("get_centerline", "spacing"), &TerrainPath::get_centerline, DEFVAL(1.f));
+	ClassDB::bind_method(D_METHOD("get_length"), &TerrainPath::get_length);
+	ClassDB::bind_method(D_METHOD("get_cross_section_at", "offset"), &TerrainPath::get_cross_section_at);
 }

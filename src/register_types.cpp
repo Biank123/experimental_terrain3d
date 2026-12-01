@@ -6,14 +6,15 @@
 
 #include <godot_cpp/classes/editor_plugin_registration.hpp>
 
-#include "scatter_collider.h"
+#include "terrain_collider.h"
 #include "scatter_editor_plugin.h"
 #include "scatter_inspector.h"
 #include "sculpt_editor.h"
 #include "scatter_variants.h"
 #include "scatter_status.h"
 #include "scatter_resources.h"
-#include "scatter_path.h"
+#include "terrain_path.h"
+#include "legacy_nodes.h"
 #include "terrain_area.h"
 #include "terrain_scatter.h"
 
@@ -47,9 +48,11 @@ void initialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(ScatterLayer);
 	GDREGISTER_CLASS(ScatterProfile);
 	GDREGISTER_CLASS(TerrainArea);
-	GDREGISTER_CLASS(ScatterVolume); // the old name, so old scenes load
-	GDREGISTER_CLASS(ScatterPath);
+	GDREGISTER_CLASS(TerrainPath);
 	GDREGISTER_CLASS(TerrainScatter);
+	GDREGISTER_CLASS(TerrainCollider);
+	GDREGISTER_CLASS(ScatterVolume); // the old names, so old scenes load
+	GDREGISTER_CLASS(ScatterPath);
 	GDREGISTER_CLASS(ScatterCollider);
 }
 

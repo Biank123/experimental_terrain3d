@@ -547,57 +547,6 @@ Array TerrainArea::outline_from_strokes() const {
 }
 
 // ------------------------------------------------------------------ the old name
-PackedStringArray ScatterVolume::_get_configuration_warnings() const {
-	PackedStringArray w = TerrainArea::_get_configuration_warnings();
-	w.push_back("ScatterVolume is now called TerrainArea. This node keeps working; convert it with the button in its inspector, or all of them with Convert in the Scatter toolbar (undoable).");
-	return w;
-}
-
-int ScatterVolume::convert_nodes(const std::vector<ScatterVolume *> &p_nodes) {
-	ScatterEditorPlugin *plugin = ScatterEditorPlugin::get_singleton();
-	EditorUndoRedoManager *ur = plugin ? plugin->get_undo_redo_manager() : nullptr;
-	if (!ur || p_nodes.empty()) return 0;
-	int done = 0;
-	ur->create_action(p_nodes.size() > 1 ? "Convert ScatterVolumes to TerrainArea" : "Convert ScatterVolume to TerrainArea", UndoRedo::MERGE_DISABLE, p_nodes[0]);
-	for (ScatterVolume *old : p_nodes) {
-		if (!old->is_inside_tree() || !old->get_parent()) continue;
-		TerrainArea *area = memnew(TerrainArea);
-		const TypedArray<Dictionary> props = old->get_property_list();
-		for (int i = 0; i < props.size(); i++) {
-			const Dictionary d = props[i];
-			const int64_t usage = d["usage"];
-			const StringName name = d["name"];
-			if (!(usage & PROPERTY_USAGE_STORAGE) || name == StringName("owner") || name == StringName("scene_file_path")) continue;
-			area->set(name, old->get(name)); // script too, so a scripted node keeps its script
-		}
-		const TypedArray<StringName> groups = old->get_groups();
-		for (int i = 0; i < groups.size(); i++)
-			if (!String(groups[i]).begins_with("_")) area->add_to_group(groups[i], true);
-		const StringName name = old->get_name();
-		ur->add_do_method(old, "replace_by", area, false);
-		ur->add_do_method(area, "set_name", name);
-		ur->add_do_reference(area);
-		ur->add_undo_method(area, "replace_by", old, false);
-		ur->add_undo_method(old, "set_name", name);
-		ur->add_undo_reference(old);
-		done++;
-	}
-	ur->commit_action();
-	return done;
-}
-
-void ScatterVolume::convert_to_area() { callable_mp_static(&ScatterVolume::_convert_deferred).call_deferred((int64_t)get_instance_id()); }
-
-void ScatterVolume::_convert_deferred(int64_t p_id) { // not from inside this node's own inspector
-	if (ScatterVolume *v = Object::cast_to<ScatterVolume>(UtilityFunctions::instance_from_id(p_id))) convert_nodes({ v });
-}
-
-void ScatterVolume::_bind_methods() {
-	ClassDB::bind_method(D_METHOD("convert_to_area"), &ScatterVolume::convert_to_area);
-	ClassDB::bind_method(D_METHOD("get_btn_convert"), &ScatterVolume::get_btn_convert);
-	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "convert_now", PROPERTY_HINT_TOOL_BUTTON, "Convert to TerrainArea,Reload", PROPERTY_USAGE_EDITOR), "", "get_btn_convert");
-}
-
 void TerrainArea::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_curve", "curve"), &TerrainArea::set_curve);
 	ClassDB::bind_method(D_METHOD("get_curve"), &TerrainArea::get_curve);

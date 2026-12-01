@@ -71,15 +71,15 @@ Existing scenes are never reconfigured. To start over on an existing node, press
 | `ScatterProfile` | A list of `ScatterLayer`s, in placement order. |
 | `ScatterLayer` | One kind of object: meshes, density, filters, transform variation, overlap rules, terrain influence, collision. |
 | `TerrainArea` | A closed outline: scatters inside, cuts a hole, protects the terrain, or is sculpted and painted (called `ScatterVolume` in older versions). |
-| `ScatterPath` | A road or river: carves and paints the terrain, keeps objects away, builds a road or water mesh. |
-| `ScatterCollider` | Streams physics collision for instances around the player. |
+| `TerrainPath` | A road or river: carves and paints the terrain, keeps objects away, builds a road or water mesh (called `ScatterPath` in older versions). |
+| `TerrainCollider` | Streams physics collision for instances around the player (called `ScatterCollider` in older versions). |
 
 See `addons/terrain3d_scatter/example_setup.gd` for building a profile from a script. Every property has a tooltip in
 the inspector and an entry in Godot's built-in help.
 
 ## Areas
 
-> Called `ScatterVolume` in older versions. Old scenes load unchanged; **Convert to TerrainArea** (Scatter toolbar, or the
+> Called `ScatterVolume` in older versions. Old scenes load unchanged; **Convert old nodes** (Scatter toolbar, or the
 > node's inspector) swaps the nodes when you like, as one undo step. An area is also called a volume below.
 
 Add `TerrainArea` nodes as children of the `TerrainScatter` node. A volume belongs to the nearest `TerrainScatter`
@@ -285,7 +285,7 @@ Within a node the order is: paint areas (Scene dock order), paths, paint areas s
 
 ## Roads and rivers
 
-Add a `ScatterPath` as a child of the `TerrainScatter` node. It starts as a 20 m line. Choose `path_mode`:
+Add a `TerrainPath` as a child of the `TerrainScatter` node. It starts as a 20 m line. Choose `path_mode`:
 
 - **Road:** flat, follows the smoothed terrain.
 - **River:** carved channel (`depth` 1.5 m), flows downhill from the first point (the spring) to the last (the mouth),
@@ -454,11 +454,11 @@ each builds on the terrain and instances of the nodes above it.
 
 ## Collision
 
-Terrain3D renders instances on the GPU, without collision. `ScatterCollider` reads the instance transforms stored in
+Terrain3D renders instances on the GPU, without collision. `TerrainCollider` reads the instance transforms stored in
 Terrain3D (scattered and hand-painted) and creates static bodies directly on the physics server for the cells around
 the player, without scene nodes.
 
-1. Add a `ScatterCollider` as a child of the `TerrainScatter` node.
+1. Add a `TerrainCollider` as a child of the `TerrainScatter` node.
 2. Give solid layers a `collision` shape (rocks: convex or box; trees: capsule). Leave grass without.
 3. For hand-painted meshes, add a `ScatterCollisionEntry` to the collider's `shapes`.
 4. Set `follow_target` to the player (empty = active camera) and match the player's collision mask to `collision_layer`.
@@ -528,6 +528,9 @@ default); undo restores it. Nodes freed from a script are not cleaned up: call `
   number). Existing simulated water stays as it is and is marked out of date. Press **Simulate again** for the new
   result: water is fuller on falls and steep stretches. On gentle stretches it is shallower and faster than the old
   simulation's ponded water.
+- **Nodes renamed:** `ScatterPath` is `TerrainPath`, `ScatterCollider` is `TerrainCollider`. Old scenes load unchanged;
+  **Convert old nodes** (Scatter toolbar) swaps them, as one undo step. Scripts that create the new nodes, or test
+  `is ScatterPath` on converted ones, need the new names; `convert_to_area()` is now `convert_node()`.
 - The `*_now` properties are inspector buttons. Scripts that set them (`set("scatter_all_now", true)`) must call the
   method instead: `scatter_all()`, `clear_all()`, `start_simulation()`, `rebuild_surface_mesh()`, and so on.
 

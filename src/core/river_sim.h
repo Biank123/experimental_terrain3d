@@ -4,7 +4,7 @@
 // water moves through the faces between cells. The face flux follows the "local inertial" form of the shallow-water
 // equations (Bates, Horritt & Fewtrell 2010, the scheme of LISFLOOD-FP), with:
 //   - Manning bed friction, applied semi-implicitly: q' = (q - g h dt dEta/dx) / (1 + g dt n^2 |q| / h^(7/3)). Its
-//     steady state on a slope is Manning's normal flow, q = h^(5/3) sqrt(S) / n (n: ScatterPath.sim_roughness), at
+//     steady state on a slope is Manning's normal flow, q = h^(5/3) sqrt(S) / n (n: TerrainPath.sim_roughness), at
 //     any cell size;
 //   - the flow depth at a face is max(surface) - max(ground), so water pours over a step's lip with the depth it has
 //     there, not with the height of the drop;

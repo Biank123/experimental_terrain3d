@@ -40,7 +40,7 @@ struct SculptCache {
 };
 
 // A closed spline on the terrain: where things are scattered, a hole, a protected area, or a sculpt area (E1).
-// (Called ScatterVolume before E1; that class is kept, see below, so old scenes load.)
+// (Called ScatterVolume before E1; that class is kept, see legacy_nodes.h, so old scenes load.)
 //
 // A closed spline that limits where scattering happens, edited with the plugin's viewport editor (B2).
 // Child of a TerrainScatter node. Positive volumes scatter inside the shape; negative volumes cut holes.
@@ -90,7 +90,7 @@ private:
 
 protected:
 	void notify_changed();
-	bool path_node = false; // D3: set by ScatterPath (an open centre line, not an area)
+	bool path_node = false; // D3: set by TerrainPath (an open centre line, not an area)
 	int min_points() const { return path_node ? 2 : 3; }
 	static void _bind_methods();
 	void _notification(int p_what);
@@ -109,7 +109,7 @@ public:
 	bool is_scatter() const { return mode == 0 && !path_node; }
 	bool is_hole() const { return !path_node && (mode == 1 || (mode == 2 && also_block_scatter)); }
 	bool is_protect() const { return mode == 2 && !path_node; }
-	// D3: a ScatterPath (open centre line) rather than an area
+	// D3: a TerrainPath (open centre line) rather than an area
 	bool is_path() const { return path_node; }
 	// D3: extra metres around the curve that its footprint covers (a path's width and shoulders)
 	virtual float get_bounds_margin() const { return 0.f; }
@@ -198,7 +198,7 @@ public:
 	bool drape_on_terrain();
 	// B2: the curve's points as [positions, in handles, out handles] (local space). The outline editor stores these
 	// before and after every edit for undo/redo. set_curve_data re-scatters once, not once per point.
-	// D3: virtual so a ScatterPath adds its per-point widths (a 4th entry), kept in step with the points for undo.
+	// D3: virtual so a TerrainPath adds its per-point widths (a 4th entry), kept in step with the points for undo.
 	virtual Array get_curve_data() const;
 	virtual void set_curve_data(const Array &p_data);
 	// B2: rough number of instances this volume will hold (area times the summed density of the enabled layers of its
@@ -217,21 +217,4 @@ public:
 	PackedStringArray _get_configuration_warnings() const override;
 
 	void _ready() override;
-};
-
-// The name TerrainArea had before E1. Only here so scenes saved with it load and work as before; the inspector and the
-// toolbar offer to convert it (undoable). Do not use it in new scenes.
-class ScatterVolume : public TerrainArea {
-	GDCLASS(ScatterVolume, TerrainArea);
-
-protected:
-	static void _bind_methods();
-
-public:
-	PackedStringArray _get_configuration_warnings() const override;
-	void convert_to_area(); // one undo step
-	Callable get_btn_convert() const { return Callable(const_cast<ScatterVolume *>(this), "convert_to_area"); }
-	// every ScatterVolume under p_root, as one undo step. Returns how many.
-	static void _convert_deferred(int64_t p_id);
-	static int convert_nodes(const std::vector<ScatterVolume *> &p_nodes);
 };
