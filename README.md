@@ -426,6 +426,28 @@ water. `live_in_editor` (on) shows it in the editor too. `live_radius` is how fa
 player, and bodies in the group don't change the simulated flow. Rocks in `sim_obstacle_group` do (when simulating), and
 they get moving waves and foam as well.
 
+**Sound:** the **Sound** group of a river with a water mesh has slots for looped `sound_calm`, `sound_rapids` and
+`sound_fall`, and for `sound_splash`, `sound_wade` and `sound_exit` (empty slots play nothing). The river sounds like a
+line: calm and rapids each play from their loudest stretch for the listener and slide along the river as you move, and
+the three loudest falls play at their foot. Calm, rapids and falls come from the water's depth and slope (simulated or
+fixed-level), nothing to mark by hand. Bodies in `live_group` splash when they fall in (louder the harder and bigger),
+wade while they move or the current runs past them, and drip when they climb out; the signals `water_entered` and
+`water_exited` and the method `get_water_at(position)` (level, depth, current) are there for your own scripts.
+`sound_volume_db`, `sound_bus`; `sound_in_editor` (off) plays them in the editor too. Loops must be imported with
+looping on; an `AudioStreamRandomizer` in the splash slot varies each splash.
+
+To shape it by hand:
+- **Per kind** (Calm, Rapids, Falls, Interaction subgroups): a volume, a **range** (silent beyond) and a **size** (full
+  loudness within; larger carries further). 0 keeps the automatic value.
+- **Placement:** `sound_height` above the water, `sound_bank_offset` toward a bank, `sound_follow_speed` (how fast calm
+  and rapids slide along with you).
+- **Per point:** select a river point and pick **Sound: Auto / Calm / Rapids / Fall / Silent** in the path panel (half
+  way to the neighbouring points). Fall puts a waterfall's sound at the stretch's lowest point.
+- **Markers:** **Add sound marker** puts a `RiverSoundMarker` on the water at the selected point; move it with the move
+  gizmo. It plays the river's sound of its `kind` (or its own `stream`) with its own `volume_db`, `range` and `size`;
+  its circles in the viewport show the size (bright) and range (faint). Silent stretches plus markers give full manual
+  control.
+
 **Bank check:** while a river with a water mesh is selected, each point shows its freeboard (the water's distance
 below the lower bank): green, yellow under 15 cm, red when it spills. Select a red point and use **Widen +x m**, or
 **Fix all spills** for every point at once. Alternatives: more `depth`, lowering the stretch, or less `sim_discharge`.

@@ -755,6 +755,37 @@ void ScatterOutlineEditor::set_selected_step_value(int p_which, float p_value) {
 	redraw();
 }
 
+int ScatterOutlineEditor::get_selected_sound_mode() const {
+	const TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
+	if (!p || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return -1;
+	return p->get_point_sound_mode(selected);
+}
+
+void ScatterOutlineEditor::set_selected_sound_mode(int p_mode) {
+	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
+	if (!p || p->get_curve().is_null() || selected < 0 || selected >= p->get_curve()->get_point_count()) return;
+	if (p->get_point_sound_mode(selected) == p_mode) return;
+	const Array before = p->get_curve_data();
+	p->set_point_sound_mode(selected, p_mode);
+	static const char *names[] = { "Auto", "Calm", "Rapids", "Fall", "Silent" };
+	commit(String("Path point sound: ") + names[std::min(4, std::max(0, p_mode))], before, p->get_curve_data());
+	redraw();
+}
+
+void ScatterOutlineEditor::add_sound_marker_here() {
+	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
+	if (!p || p->get_mesh_type() != 2) return;
+	Ref<Curve3D> c = p->get_curve();
+	if (c.is_null() || c->get_point_count() < 2) return;
+	Vector3 at;
+	if (selected >= 0 && selected < c->get_point_count()) at = p->get_global_transform().xform(c->get_point_position(selected));
+	else {
+		const PackedVector3Array cl = p->get_centerline(2.f);
+		at = cl.size() > 0 ? cl[cl.size() / 2] : p->get_global_position();
+	}
+	p->add_sound_marker(at);
+}
+
 void ScatterOutlineEditor::add_branch_here() {
 	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
 	if (!p || p->get_path_mode() != 1) return;

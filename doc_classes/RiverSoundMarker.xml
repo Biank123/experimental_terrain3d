@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="RiverSoundMarker" inherits="Node3D" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		A river sound placed by hand.
+	</brief_description>
+	<description>
+		Put it under a [TerrainPath] with a water mesh (the path panel's [b]Add sound marker[/b] does, at the selected point) and move it like any node. It plays the river's sound of its [member kind] (or its own [member stream]) where it stands, looped, with the river's [member TerrainPath.sound_volume_db], the kind's volume and its own [member volume_db] on top, on the river's bus. It plays in the running game, and in the editor with [member TerrainPath.sound_in_editor]. The viewport shows a bright circle for its [member size] (full loudness inside) and a faint one for its [member range] (silent beyond). Hiding it silences it. It adds to the river's automatic sounds; set a stretch to Silent (point sound mode) to replace them there.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="kind" type="int" setter="set_kind" getter="get_kind" default="1">
+			0 Calm, 1 Rapids, 2 Fall: which of the river's sounds it plays, whose volume applies, and its automatic size and range (a Fall counts as 3 m tall).
+		</member>
+		<member name="range" type="float" setter="set_range" getter="get_range" default="0.0">
+			Metres: silent beyond this. 0 = the kind's (the river's setting, else automatic).
+		</member>
+		<member name="size" type="float" setter="set_size" getter="get_size" default="0.0">
+			Metres: full loudness within this; the larger, the further it carries. 0 = the kind's.
+		</member>
+		<member name="stream" type="AudioStream" setter="set_stream" getter="get_stream">
+			Its own sound (looped); empty = the river's sound of its kind.
+		</member>
+		<member name="volume_db" type="float" setter="set_volume_db" getter="get_volume_db" default="0.0">
+			Added to the river's and the kind's volume.
+		</member>
+	</members>
+</class>

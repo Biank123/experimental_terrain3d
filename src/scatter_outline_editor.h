@@ -89,6 +89,11 @@ public:
 	void set_selected_step_value(int p_which, float p_value);
 	// River networks: a branch of the edited river, ending on it at the selected point (or the middle)
 	void add_branch_here();
+	// river sound: the selected point's sound mode (sc::RiverSoundMode), -1 without a point; a sound marker at the
+	// selected point (or the middle)
+	int get_selected_sound_mode() const;
+	void set_selected_sound_mode(int p_mode);
+	void add_sound_marker_here();
 	// Widens every point that spills (simulated water) or lowers water_level to fit (fixed-level water). One undo step.
 	// Returns a short message for the panel.
 	String fix_all_spills();

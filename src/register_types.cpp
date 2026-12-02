@@ -14,6 +14,7 @@
 #include "scatter_status.h"
 #include "scatter_resources.h"
 #include "terrain_path.h"
+#include "river_sound_marker.h"
 #include "legacy_nodes.h"
 #include "terrain_area.h"
 #include "terrain_scatter.h"
@@ -49,6 +50,7 @@ void initialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(ScatterProfile);
 	GDREGISTER_CLASS(TerrainArea);
 	GDREGISTER_CLASS(TerrainPath);
+	GDREGISTER_CLASS(RiverSoundMarker);
 	GDREGISTER_CLASS(TerrainScatter);
 	GDREGISTER_CLASS(TerrainCollider);
 	GDREGISTER_CLASS(ScatterVolume); // the old names, so old scenes load

@@ -10,6 +10,7 @@
 #include "../src/core/river_obstacle.h"
 #include "../src/core/river_live.h"
 #include "../src/core/river_patch.h"
+#include "../src/core/river_sound.h"
 #include "../src/core/terrain_displacement_math.h"
 #include <array>
 #include <chrono>
@@ -1695,6 +1696,71 @@ int main() {
 		CHECK(off.wetness_at(100.f, 0.f, 0.f, tmp) == 0.f, "wetness: off when the path's wetness is 0");
 		PathField dry = f; for (PathSample &q : dry.paths[0].s) q.wl = NAN; dry.build();
 		CHECK(dry.wetness_at(100.f, 0.f, 0.f, tmp) == 0.f, "wetness: none where the (simulated) river is dry");
+	}
+
+	// ---------------------------------------------------------------- river sound
+	{
+		// along +x, 1 m apart: calm (0.1 %) to 40, rapids (5 %) to 60, a 3 m fall at 70, calm again. Water 0.8 m deep.
+		std::vector<RiverSoundSample> in;
+		float bed = 20.f;
+		for (int i = 0; i < 100; i++) {
+			if (i > 0) bed -= i <= 40 ? 0.001f : i <= 60 ? 0.05f : (i == 70 || i == 71) ? 1.5f : 0.001f;
+			RiverSoundSample q; q.x = (float)i; q.z = 0.f; q.nx = 0.f; q.nz = 1.f; q.hw = 4.f; q.edge = 5.f; q.bed = bed; q.level = bed + 0.8f;
+			in.push_back(q);
+		}
+		RiverSoundMap m; m.build(in, 0.f);
+		printf("      sound: calm v %.2f Fr %.2f, rapids v %.2f Fr %.2f, %d fall(s) of %.1f m\n", m.s[20].v, m.s[20].froude, m.s[50].v, m.s[50].froude, (int)m.falls.size(), m.falls.empty() ? 0.f : m.falls[0].height);
+		CHECK(m.s[20].rapids < 0.1f && m.s[50].rapids > 0.9f, "sound: a gentle reach is calm, a steep one white water");
+		CHECK(m.falls.size() == 1 && std::fabs(m.falls[0].height - 3.f) < 0.2f && m.falls[0].x >= 70.f && m.falls[0].x <= 72.f, "sound: the fall is found, at its foot, with its height");
+		{ // a cascade as a staircase (a 1.5 m step every 2 m, 6 steps) is one fall of 9 m
+			std::vector<RiverSoundSample> st = in;
+			for (int i = 0; i < 100; i++) st[i].level = st[i].bed + 0.8f - (i < 80 ? 0.f : 1.5f * (float)std::min(6, (i - 79 + 1) / 2));
+			RiverSoundMap ms; ms.build(st, 0.f);
+			float big = 0.f;
+			for (const RiverSoundFall &f : ms.falls) big = std::max(big, f.height);
+			CHECK(big > 8.5f && big < 9.5f, "sound: a staircase cascade is one tall fall");
+		}
+		{ // the user's stretches: calm over the rapids, silent, a fall of their own, no automatic fall there
+			std::vector<int> modes(100, SOUND_AUTO);
+			for (int i = 45; i <= 55; i++) modes[i] = SOUND_CALM;
+			for (int i = 0; i <= 10; i++) modes[i] = SOUND_SILENT;
+			for (int i = 68; i <= 73; i++) modes[i] = SOUND_CALM; // over the automatic fall
+			for (int i = 25; i <= 27; i++) modes[i] = SOUND_FALL; // a fall where the ground is gentle
+			RiverSoundMap mm; mm.build(in, 0.f, {}, modes);
+			float gs = 0.f;
+			const bool calm = mm.s[50].rapids == 0.f && mm.s[58].rapids > 0.9f, silent = mm.s[5].calm_gain == 0.f;
+			const bool fall = mm.falls.size() == 1 && mm.falls[0].x >= 24.f && mm.falls[0].x <= 28.f && std::fabs(mm.falls[0].height - 2.f) < 0.1f;
+			mm.loudest(0, 5.f, 21.f, 3.f, 4.f, gs);
+			CHECK(calm && silent && fall, "sound: per-point modes: calm, silent, a fall of their own (2 m), the automatic one gone");
+		}
+		{
+			float a, b, c, d;
+			river_sound_reach(KIND_FALL, 3.f, a, b);
+			river_sound_reach(KIND_FALL, 30.f, c, d);
+			CHECK(a == 6.5f && b == 190.f && c == 17.f && d == 400.f, "sound: automatic size and range of a fall (capped at 10 m)");
+		}
+		float g = 0.f;
+		const int lc = m.loudest(0, 20.f, 21.f, 10.f, 4.f, g), lr = m.loudest(1, 20.f, 21.f, 10.f, 4.f, g);
+		CHECK(lc >= 15 && lc <= 25 && lr >= 40 && lr <= 45, "sound: the calm sound sits beside the listener, the rapids' at their nearest end");
+		float lv, dp, cx, cz;
+		const bool w = m.water_at(20.f, 2.f, m.s[20].bed + 0.1f, lv, dp, cx, cz);
+		CHECK(w && std::fabs(dp - 0.7f) < 1e-3f && cx > 0.f && std::fabs(cz) < 1e-4f, "sound: in the water: its depth and a current down the river");
+		CHECK(!m.water_at(20.f, 8.f, m.s[20].bed, lv, dp, cx, cz) && !m.water_at(20.f, 2.f, m.s[20].level + 0.5f, lv, dp, cx, cz) && !m.water_at(-5.f, 0.f, 0.f, lv, dp, cx, cz),
+				"sound: no water beyond the banks, on high ground or past the ends");
+		m.water_at(20.f, 2.f, m.s[20].bed, lv, dp, cx, cz, true);
+		CHECK(cx < 0.f, "sound: an upstream river's current runs the other way");
+		// a body: starting in the water is quiet; falling in splashes; bobbing at the surface doesn't
+		RiverContact c;
+		CHECK(c.step(true, 0.f, 1.f, 0.0) == RiverContact::NONE && c.in, "sound: a body that starts in the water makes no splash");
+		RiverContact d;
+		d.step(true, 2.f, 1.f, 0.0);
+		const bool entered = d.step(true, 0.9f, 1.f, 0.1) == RiverContact::ENTERED;
+		const bool bob = d.step(true, 1.02f, 1.f, 0.2) == RiverContact::NONE && d.step(true, 0.99f, 1.f, 0.3) == RiverContact::NONE;
+		const bool left = d.step(true, 1.2f, 1.f, 0.4) == RiverContact::LEFT;
+		CHECK(entered && bob && left, "sound: in, bobbing at the surface without events, out");
+		CHECK(splash_gain(0.2f, 0.5f, 0.8f) == 0.f && splash_gain(6.f, 0.f, 0.8f) > splash_gain(2.f, 0.f, 0.8f) && splash_gain(4.f, 0.f, 1.5f) > splash_gain(4.f, 0.f, 0.3f),
+				"sound: walking in is no splash; a harder fall and a bigger body are louder");
+		CHECK(splash_pitch(1.6f) < splash_pitch(0.3f) && wade_gain(0.f, 0.5f) == 0.f && wade_gain(2.f, 0.5f) > wade_gain(1.f, 0.5f), "sound: big bodies sound lower; wading follows the speed");
 	}
 
 	// ---------------------------------------------------------------- waterfalls, displacement

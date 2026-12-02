@@ -12,6 +12,35 @@
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="add_sound_marker">
+			<return type="RiverSoundMarker" />
+			<param index="0" name="world_position" type="Vector3" />
+			<description>
+				Adds a [RiverSoundMarker] under this river on the water near [param world_position], of the kind of sound the water makes there (Calm, Rapids or Fall), and selects it (one undo step in the editor). The path panel's [b]Add sound marker[/b] button does this at the selected point.
+			</description>
+		</method>
+		<method name="get_point_sound_mode" qualifiers="const">
+			<return type="int" />
+			<param index="0" name="index" type="int" />
+			<description>
+				The sound mode of curve point [param index]: 0 Auto, 1 Calm, 2 Rapids, 3 Fall, 4 Silent. It applies half way to the neighbouring points. Set it in the path panel ([b]Sound:[/b]) or with [method set_point_sound_mode].
+			</description>
+		</method>
+		<method name="set_point_sound_mode">
+			<return type="void" />
+			<param index="0" name="index" type="int" />
+			<param index="1" name="mode" type="int" />
+			<description>
+				Auto: calm, rapids or a fall, from the water's depth and slope. Calm / Rapids: that sound there whatever the water does. Fall: a waterfall's sound at the lowest point of the stretch (as tall as it drops, at least the point's Fall height or 2 m), rapids along it; automatic falls are only found on Auto stretches. Silent: no river sound there ([RiverSoundMarker]s still play).
+			</description>
+		</method>
+		<method name="get_water_at">
+			<return type="Dictionary" />
+			<param index="0" name="position" type="Vector3" />
+			<description>
+				The water of this river at a world position (water meshes only): [code]in_water[/code] (bool), [code]level[/code] (the surface height), [code]depth[/code] (m, surface to ground) and [code]current[/code] (Vector3, m/s, slower toward the banks). The level is the simulated one once the river was simulated. Use it for footsteps, buoyancy or swimming.
+			</description>
+		</method>
 		<method name="get_centerline" qualifiers="const">
 			<return type="PackedVector3Array" />
 			<param index="0" name="spacing" type="float" default="1.0" />
@@ -386,5 +415,101 @@
 		<member name="bed_shape" type="int" setter="set_bed_shape" getter="get_bed_shape" default="0">
 			Cross-section of the channel when [member bank_curve] is empty. [b]Bowl[/b]: deepest in the middle, rising all the way to the edges; shallow water runs down the middle only. [b]Flat[/b]: a natural river bed, full depth across 70 % of the width, then the banks; even shallow, fast water spreads across the whole width.
 		</member>
+		<member name="sound_bus" type="StringName" setter="set_sound_bus" getter="get_sound_bus" default="&amp;&quot;Master&quot;">
+			The audio bus all of this river's sounds play on.
+		</member>
+		<member name="sound_calm" type="AudioStream" setter="set_sound_calm" getter="get_sound_calm">
+			A loop of calm, babbling water. It is heard from the loudest calm stretch for the listener and slides along the river as you move, so the river sounds like a line, not one speaker; louder where the current is faster. Empty: none.
+		</member>
+		<member name="sound_exit" type="AudioStream" setter="set_sound_exit" getter="get_sound_exit">
+			Played once when a body of [member live_group] climbs out of the water (dripping, a slosh); louder when it was deeper and moves faster. An [AudioStreamRandomizer] varies it.
+		</member>
+		<member name="sound_fall" type="AudioStream" setter="set_sound_fall" getter="get_sound_fall">
+			A loop of a waterfall, played at the foot of each fall of the river (the three loudest for the listener at once); taller falls are louder, carry further and sound deeper.
+		</member>
+		<member name="sound_in_editor" type="bool" setter="set_sound_in_editor" getter="get_sound_in_editor" default="false">
+			Also play the river's sounds in the editor's 3D view (off: only in the running game).
+		</member>
+		<member name="sound_rapids" type="AudioStream" setter="set_sound_rapids" getter="get_sound_rapids">
+			A loop of white water, heard from the loudest stretch of rapids. Rapids are where the flow is fast and shallow (its Froude number near 1) or the bed is steep (over about 2 %), worked out from the water's depth and surface slope.
+		</member>
+		<member name="sound_splash" type="AudioStream" setter="set_sound_splash" getter="get_sound_splash">
+			Played once when a body of [member live_group] falls into the water: louder the harder it hits and the bigger it is, lower for bigger bodies. Walking in slowly makes no splash (only wading). An [AudioStreamRandomizer] varies it.
+		</member>
+		<member name="sound_volume_db" type="float" setter="set_sound_volume_db" getter="get_sound_volume_db" default="0.0">
+			Added to all of this river's sounds (the kinds' own volumes and the markers' come on top).
+		</member>
+		<member name="sound_wade" type="AudioStream" setter="set_sound_wade" getter="get_sound_wade">
+			A loop played for each body of [member live_group] in the water: louder the faster it moves through the water (the current counts, so standing in a fast river is heard) and the deeper it is.
+		</member>
+		<member name="sound_bank_offset" type="float" setter="set_sound_bank_offset" getter="get_sound_bank_offset" default="0.0">
+			Metres: the automatic sounds (calm, rapids, falls) sit this far toward the left bank (+, looking along the drawing direction) or the right bank (-).
+		</member>
+		<member name="sound_calm_range" type="float" setter="set_sound_calm_range" getter="get_sound_calm_range" default="0.0">
+			Metres: beyond this distance the calm sound is silent. 0 = automatic (80 m + 4 x the river's mean half width).
+		</member>
+		<member name="sound_calm_size" type="float" setter="set_sound_calm_size" getter="get_sound_calm_size" default="0.0">
+			Metres: within this distance the calm sound is at full loudness; the larger, the further it carries (it falls off as 1 / distance beyond). 0 = automatic (the mean half width, 2 to 10 m).
+		</member>
+		<member name="sound_calm_volume_db" type="float" setter="set_sound_calm_volume_db" getter="get_sound_calm_volume_db" default="0.0">
+			Added to [member sound_volume_db] for the calm sound and Calm markers.
+		</member>
+		<member name="sound_exit_volume_db" type="float" setter="set_sound_exit_volume_db" getter="get_sound_exit_volume_db" default="0.0">
+			Added to [member sound_volume_db] for [member sound_exit].
+		</member>
+		<member name="sound_fall_range" type="float" setter="set_sound_fall_range" getter="get_sound_fall_range" default="0.0">
+			Metres: beyond this distance a fall is silent. 0 = automatic (100 m + 30 m per metre of fall, up to 10 m).
+		</member>
+		<member name="sound_fall_size" type="float" setter="set_sound_fall_size" getter="get_sound_fall_size" default="0.0">
+			Metres: within this distance a fall is at full loudness. 0 = automatic (2 m + 1.5 x its height, up to 25 m).
+		</member>
+		<member name="sound_fall_volume_db" type="float" setter="set_sound_fall_volume_db" getter="get_sound_fall_volume_db" default="0.0">
+			Added to [member sound_volume_db] for falls and Fall markers.
+		</member>
+		<member name="sound_follow_speed" type="float" setter="set_sound_follow_speed" getter="get_sound_follow_speed" default="3.0">
+			How quickly the calm and rapids sounds slide along the river to their loudest point for the listener (per second). Lower: smoother when it jumps between stretches; 0: at once.
+		</member>
+		<member name="sound_height" type="float" setter="set_sound_height" getter="get_sound_height" default="0.0">
+			Metres: the automatic sounds sit this far above the water surface.
+		</member>
+		<member name="sound_interact_range" type="float" setter="set_sound_interact_range" getter="get_sound_interact_range" default="0.0">
+			Metres: beyond this distance splashes, wading and climbing out are silent. 0 = automatic (70 m for splashes and climbing out, 50 m for wading).
+		</member>
+		<member name="sound_interact_size" type="float" setter="set_sound_interact_size" getter="get_sound_interact_size" default="0.0">
+			Metres: within this distance splashes, wading and climbing out are at full loudness. 0 = from the body's size.
+		</member>
+		<member name="sound_rapids_range" type="float" setter="set_sound_rapids_range" getter="get_sound_rapids_range" default="0.0">
+			Metres: beyond this distance the rapids are silent. 0 = automatic (150 m + 6 x the mean half width).
+		</member>
+		<member name="sound_rapids_size" type="float" setter="set_sound_rapids_size" getter="get_sound_rapids_size" default="0.0">
+			Metres: within this distance the rapids are at full loudness. 0 = automatic (1.5 x the mean half width, 3 to 20 m).
+		</member>
+		<member name="sound_rapids_volume_db" type="float" setter="set_sound_rapids_volume_db" getter="get_sound_rapids_volume_db" default="0.0">
+			Added to [member sound_volume_db] for the rapids and Rapids markers.
+		</member>
+		<member name="sound_splash_volume_db" type="float" setter="set_sound_splash_volume_db" getter="get_sound_splash_volume_db" default="0.0">
+			Added to [member sound_volume_db] for [member sound_splash].
+		</member>
+		<member name="sound_wade_volume_db" type="float" setter="set_sound_wade_volume_db" getter="get_sound_wade_volume_db" default="0.0">
+			Added to [member sound_volume_db] for [member sound_wade].
+		</member>
 	</members>
+	<signals>
+		<signal name="water_entered">
+			<param index="0" name="body" type="Node3D" />
+			<param index="1" name="position" type="Vector3" />
+			<param index="2" name="speed" type="float" />
+			<description>
+				A node of [member live_group] went into this river's water (running game, or the editor with [member sound_in_editor]). [param position] is on the surface, [param speed] its speed (m/s). A node that starts in the water doesn't count.
+			</description>
+		</signal>
+		<signal name="water_exited">
+			<param index="0" name="body" type="Node3D" />
+			<param index="1" name="position" type="Vector3" />
+			<param index="2" name="speed" type="float" />
+			<description>
+				A node of [member live_group] left this river's water.
+			</description>
+		</signal>
+	</signals>
 </class>

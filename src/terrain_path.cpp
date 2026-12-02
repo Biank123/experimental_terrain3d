@@ -24,6 +24,7 @@
 #include "core/river_patch.h"
 #include "river_gpu.h"
 #include "river_live.h"
+#include "river_sound.h"
 #include "terrain_displacement.h"
 #include "scatter_editor_plugin.h"
 #include <godot_cpp/classes/editor_undo_redo_manager.hpp>
@@ -41,6 +42,10 @@
 #include <godot_cpp/classes/worker_thread_pool.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 #include "terrain_scatter.h"
+#include "river_sound_marker.h"
+#include "core/river_sound.h"
+
+static void point_span(const Ref<Curve3D> &p_c, int p_index, int p_samples, int &r_a, int &r_b);
 
 using namespace godot;
 
@@ -205,6 +210,10 @@ Array TerrainPath::get_curve_data() const {
 	sp.resize(n);
 	for (int i = 0; i < n; i++) sp.set(i, i < point_flow_speeds.size() ? (float)point_flow_speeds[i] : -1.f);
 	a.push_back(sp);
+	PackedFloat32Array snd; // the sound mode
+	snd.resize(n);
+	for (int i = 0; i < n; i++) snd.set(i, i < point_sound_modes.size() ? (float)point_sound_modes[i] : -1.f);
+	a.push_back(snd);
 	return a;
 }
 
@@ -441,6 +450,10 @@ void TerrainPath::set_curve_data(const Array &p_data) {
 	if (p_data.size() > 8) point_pool_depths = p_data[8];
 	if (p_data.size() > 9) point_pool_lengths = p_data[9];
 	if (p_data.size() > 10) point_flow_speeds = p_data[10];
+	if (p_data.size() > 11) {
+		point_sound_modes = p_data[11];
+		sound_version++;
+	}
 	Array d = p_data;
 	if (p_data.size() >= 3) {
 		// P2: Auto points follow their neighbours, so dragging one point bends the curve smoothly around it
@@ -772,10 +785,14 @@ void TerrainPath::_notification(int p_what) {
 	}
 	if (p_what == NOTIFICATION_INTERNAL_PROCESS) {
 		river_live::tick(this, get_process_delta_time());
+		// sound: water meshes, in a running game (and in the editor when asked), while shown
+		const bool audible = mesh_type == 2 && get_enabled() && is_visible_in_tree() && (!Engine::get_singleton()->is_editor_hint() || sound_in_editor);
+		if (audible || sound) ensure_sound()->tick(get_process_delta_time(), audible);
 		return;
 	}
 	if (p_what == NOTIFICATION_EXIT_TREE) {
 		river_live::remove(this);
+		sound.reset(); // (its players leave with the path)
 		free_mesh_instance(); // out of the world (it is made again on entering)
 		if (sim_job) { // removed while simulating: stop it (the river that runs it waits and frees the others)
 			std::shared_ptr<SimJob> job = sim_job;
@@ -916,6 +933,118 @@ void TerrainPath::set_water_level(float v) {
 	water_level = v;
 	on_mesh_setting_changed();
 	if (uses_wetness() && !uses_simulated_levels()) notify_changed(); // the wet bank line follows the water
+}
+
+RiverSound *TerrainPath::ensure_sound() {
+	if (!sound) sound.reset(new RiverSound(this));
+	return sound.get();
+}
+
+void TerrainPath::sound_changed() {
+	if (sound) sound->streams_changed();
+	for (int i = 0; i < get_child_count(); i++) // their "no sound" warning
+		if (RiverSoundMarker *m = Object::cast_to<RiverSoundMarker>(get_child(i))) m->update_configuration_warnings();
+}
+
+void TerrainPath::sound_reach(int p_kind, float p_scale, float &r_size, float &r_range) const {
+	sc::river_sound_reach(p_kind, p_scale, r_size, r_range);
+	const float size = p_kind == sc::KIND_CALM ? sound_calm_size : p_kind == sc::KIND_RAPIDS ? sound_rapids_size : sound_fall_size;
+	const float range = p_kind == sc::KIND_CALM ? sound_calm_range : p_kind == sc::KIND_RAPIDS ? sound_rapids_range : sound_fall_range;
+	if (size > 0.f) r_size = size;
+	if (range > 0.f) r_range = range;
+}
+
+float TerrainPath::sound_kind_volume_db(int p_kind) const {
+	return p_kind == sc::KIND_CALM ? sound_calm_volume_db : p_kind == sc::KIND_RAPIDS ? sound_rapids_volume_db : sound_fall_volume_db;
+}
+
+void TerrainPath::update_sound_gizmos() {
+	for (int i = 0; i < get_child_count(); i++)
+		if (RiverSoundMarker *m = Object::cast_to<RiverSoundMarker>(get_child(i))) m->update_gizmos();
+}
+
+int TerrainPath::get_point_sound_mode(int p_index) const {
+	const float v = p_index >= 0 && p_index < point_sound_modes.size() ? (float)point_sound_modes[p_index] : -1.f;
+	return v < 0.f ? (int)sc::SOUND_AUTO : std::min((int)sc::SOUND_SILENT, (int)std::lround(v));
+}
+
+void TerrainPath::set_point_sound_mode(int p_index, int p_mode) {
+	if (p_index < 0) return;
+	if (point_sound_modes.size() <= p_index) {
+		const int old = point_sound_modes.size();
+		point_sound_modes.resize(p_index + 1);
+		for (int i = old; i <= p_index; i++) point_sound_modes.set(i, -1.f);
+	}
+	point_sound_modes.set(p_index, (float)std::min((int)sc::SOUND_SILENT, std::max(0, p_mode)));
+	sound_version++;
+}
+
+// Per centre line sample (p_count, about 1 m apart): the mode of the curve point it belongs to (half way to each
+// neighbour), and the fall height a Fall stretch gets at least (that point's Fall height when set).
+void TerrainPath::sound_modes_along(int p_count, std::vector<int> &r_modes, std::vector<float> &r_fall_heights) const {
+	r_modes.assign(std::max(0, p_count), (int)sc::SOUND_AUTO);
+	r_fall_heights.assign(std::max(0, p_count), 0.f);
+	const Ref<Curve3D> c = get_curve();
+	if (c.is_null() || p_count < 2) return;
+	for (int i = 0; i < c->get_point_count(); i++) {
+		const int m = get_point_sound_mode(i);
+		if (m == sc::SOUND_AUTO) continue;
+		int a, b;
+		point_span(c, i, p_count, a, b);
+		const float h = i < point_fall_heights.size() ? (float)point_fall_heights[i] : 0.f;
+		for (int k = a; k <= b; k++) {
+			r_modes[k] = m;
+			r_fall_heights[k] = std::max(r_fall_heights[k], h);
+		}
+	}
+}
+
+RiverSoundMarker *TerrainPath::add_sound_marker(const Vector3 &p_world) {
+	if (!is_inside_tree() || mesh_type != 2) return nullptr;
+	float level = NAN;
+	const int kind = ensure_sound()->kind_at(p_world, level);
+	RiverSoundMarker *m = memnew(RiverSoundMarker);
+	static const char *names[] = { "CalmSound", "RapidsSound", "FallSound" };
+	m->set_name(names[kind]);
+	m->set_kind(kind);
+	const Vector3 at(p_world.x, std::isfinite(level) ? level + 0.3f : p_world.y, p_world.z);
+	m->set_transform(Transform3D(Basis(), get_global_transform().affine_inverse().xform(at)));
+	Node *owner = get_owner() ? get_owner() : get_tree()->get_edited_scene_root();
+	ScatterEditorPlugin *pl = ScatterEditorPlugin::get_singleton();
+	EditorUndoRedoManager *ur = pl ? pl->get_undo_redo_manager() : nullptr;
+	if (!ur) {
+		add_child(m, true);
+		m->set_owner(owner);
+		return m;
+	}
+	ur->create_action("Add river sound marker", UndoRedo::MERGE_DISABLE, this);
+	ur->add_do_method(this, "add_child", m, true);
+	ur->add_do_method(m, "set_owner", owner);
+	ur->add_do_reference(m);
+	EditorInterface *ei = EditorInterface::get_singleton();
+	if (EditorSelection *sel = ei ? ei->get_selection() : nullptr) { // selected: drag it with the move gizmo
+		ur->add_do_method(sel, "clear");
+		ur->add_do_method(sel, "add_node", m);
+		ur->add_do_method(ei, "edit_node", m);
+		ur->add_undo_method(sel, "clear");
+		ur->add_undo_method(sel, "add_node", this);
+		ur->add_undo_method(ei, "edit_node", this);
+	}
+	ur->add_undo_method(this, "remove_child", m);
+	ur->commit_action();
+	return m;
+}
+
+Dictionary TerrainPath::get_water_at(const Vector3 &p_position) {
+	Dictionary d;
+	float level = 0.f, depth = 0.f;
+	Vector3 current;
+	const bool in = mesh_type == 2 && is_inside_tree() && ensure_sound()->water_at(p_position, level, depth, current);
+	d["in_water"] = in;
+	d["level"] = in ? level : 0.f;
+	d["depth"] = in ? depth : 0.f;
+	d["current"] = in ? current : Vector3();
+	return d;
 }
 
 void TerrainPath::on_mesh_setting_changed() {
@@ -1380,6 +1509,7 @@ void TerrainPath::on_sim_look_changed() {
 TerrainPath::TerrainPath() { path_node = true; }
 
 TerrainPath::~TerrainPath() {
+	sound.reset();
 	free_mesh_instance();
 	if (sim_job) {
 		sim_job->cancel.store(true);
@@ -2317,6 +2447,7 @@ void TerrainPath::reverse_path() {
 void TerrainPath::compute_bank_report() {
 	bank.clear();
 	bank_len = 0.f;
+	bank_version++;
 	if (mesh_type != 2 || !is_inside_tree() || !get_enabled()) return;
 	TerrainScatter *ts = get_scatter();
 	if (!ts) return;
@@ -3088,6 +3219,7 @@ void TerrainPath::_validate_property(PropertyInfo &p_property) const {
 	if (n == StringName("mesh_offset") && mesh_type != 1) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if (n == StringName("water_level") && mesh_type != 2) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if ((n == StringName("bank_wetness") || n == StringName("wet_band_height")) && path_mode != 1 && mesh_type != 2) p_property.usage = PROPERTY_USAGE_STORAGE;
+	if (String(n).begins_with("sound_") && mesh_type != 2) p_property.usage = PROPERTY_USAGE_STORAGE; // the Sound group only for water
 	// P4: the stored result is not edited by hand; the Simulation group only for water
 	if (n == StringName("sim_active") || n == StringName("sim_signature") || n == StringName("sim_spill") || n == StringName("sim_overflow_points") ||
 			n == StringName("sim_levels") || n == StringName("sim_in_master")) {
@@ -3111,6 +3243,10 @@ void TerrainPath::_validate_property(PropertyInfo &p_property) const {
 	ClassDB::bind_method(D_METHOD("set_" #NAME, "value"), &TerrainPath::set_##NAME); \
 	ClassDB::bind_method(D_METHOD("get_" #NAME), &TerrainPath::get_##NAME); \
 	ADD_PROPERTY(PropertyInfo(VT, #NAME), "set_" #NAME, "get_" #NAME);
+#define SP_BIND_RES(NAME) \
+	ClassDB::bind_method(D_METHOD("set_" #NAME, "value"), &TerrainPath::set_##NAME); \
+	ClassDB::bind_method(D_METHOD("get_" #NAME), &TerrainPath::get_##NAME); \
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, #NAME, PROPERTY_HINT_RESOURCE_TYPE, "AudioStream"), "set_" #NAME, "get_" #NAME);
 #define SP_BIND_RANGE(NAME, VT, HINT) \
 	ClassDB::bind_method(D_METHOD("set_" #NAME, "value"), &TerrainPath::set_##NAME); \
 	ClassDB::bind_method(D_METHOD("get_" #NAME), &TerrainPath::get_##NAME); \
@@ -3261,6 +3397,47 @@ void TerrainPath::_bind_methods() {
 	SP_BIND_RANGE(live_obstacle_strength, Variant::FLOAT, "0,3,0.01,or_greater")
 	SP_BIND_RANGE(live_radius, Variant::FLOAT, "5,200,1,or_greater,suffix:m")
 	SP_BIND_RANGE(live_distance, Variant::FLOAT, "5,300,1,or_greater,suffix:m")
+	ADD_GROUP("Sound", "sound_");
+	SP_BIND_RANGE(sound_volume_db, Variant::FLOAT, "-60,24,0.1,suffix:dB")
+	SP_BIND(sound_bus, Variant::STRING_NAME)
+	SP_BIND(sound_in_editor, Variant::BOOL)
+	ADD_SUBGROUP("Calm", "sound_");
+	SP_BIND_RES(sound_calm)
+	SP_BIND_RANGE(sound_calm_volume_db, Variant::FLOAT, "-60,24,0.1,suffix:dB")
+	SP_BIND_RANGE(sound_calm_range, Variant::FLOAT, "0,500,1,or_greater,suffix:m")
+	SP_BIND_RANGE(sound_calm_size, Variant::FLOAT, "0,50,0.1,or_greater,suffix:m")
+	ADD_SUBGROUP("Rapids", "sound_");
+	SP_BIND_RES(sound_rapids)
+	SP_BIND_RANGE(sound_rapids_volume_db, Variant::FLOAT, "-60,24,0.1,suffix:dB")
+	SP_BIND_RANGE(sound_rapids_range, Variant::FLOAT, "0,500,1,or_greater,suffix:m")
+	SP_BIND_RANGE(sound_rapids_size, Variant::FLOAT, "0,50,0.1,or_greater,suffix:m")
+	ADD_SUBGROUP("Falls", "sound_");
+	SP_BIND_RES(sound_fall)
+	SP_BIND_RANGE(sound_fall_volume_db, Variant::FLOAT, "-60,24,0.1,suffix:dB")
+	SP_BIND_RANGE(sound_fall_range, Variant::FLOAT, "0,1000,1,or_greater,suffix:m")
+	SP_BIND_RANGE(sound_fall_size, Variant::FLOAT, "0,50,0.1,or_greater,suffix:m")
+	ADD_SUBGROUP("Placement", "sound_");
+	SP_BIND_RANGE(sound_height, Variant::FLOAT, "-5,20,0.05,or_greater,or_less,suffix:m")
+	SP_BIND_RANGE(sound_bank_offset, Variant::FLOAT, "-50,50,0.1,or_greater,or_less,suffix:m")
+	SP_BIND_RANGE(sound_follow_speed, Variant::FLOAT, "0,20,0.1,or_greater,suffix:/s")
+	ADD_SUBGROUP("Interaction", "sound_");
+	SP_BIND_RES(sound_splash)
+	SP_BIND_RANGE(sound_splash_volume_db, Variant::FLOAT, "-60,24,0.1,suffix:dB")
+	SP_BIND_RES(sound_wade)
+	SP_BIND_RANGE(sound_wade_volume_db, Variant::FLOAT, "-60,24,0.1,suffix:dB")
+	SP_BIND_RES(sound_exit)
+	SP_BIND_RANGE(sound_exit_volume_db, Variant::FLOAT, "-60,24,0.1,suffix:dB")
+	SP_BIND_RANGE(sound_interact_range, Variant::FLOAT, "0,500,1,or_greater,suffix:m")
+	SP_BIND_RANGE(sound_interact_size, Variant::FLOAT, "0,50,0.1,or_greater,suffix:m")
+	ClassDB::bind_method(D_METHOD("set_point_sound_modes", "value"), &TerrainPath::set_point_sound_modes);
+	ClassDB::bind_method(D_METHOD("get_point_sound_modes"), &TerrainPath::get_point_sound_modes);
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "point_sound_modes", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_point_sound_modes", "get_point_sound_modes");
+	ClassDB::bind_method(D_METHOD("get_point_sound_mode", "index"), &TerrainPath::get_point_sound_mode);
+	ClassDB::bind_method(D_METHOD("add_sound_marker", "world_position"), &TerrainPath::add_sound_marker);
+	ClassDB::bind_method(D_METHOD("set_point_sound_mode", "index", "mode"), &TerrainPath::set_point_sound_mode);
+	ClassDB::bind_method(D_METHOD("get_water_at", "position"), &TerrainPath::get_water_at);
+	ADD_SIGNAL(MethodInfo("water_entered", PropertyInfo(Variant::OBJECT, "body", PROPERTY_HINT_NODE_TYPE, "Node3D"), PropertyInfo(Variant::VECTOR3, "position"), PropertyInfo(Variant::FLOAT, "speed")));
+	ADD_SIGNAL(MethodInfo("water_exited", PropertyInfo(Variant::OBJECT, "body", PROPERTY_HINT_NODE_TYPE, "Node3D"), PropertyInfo(Variant::VECTOR3, "position"), PropertyInfo(Variant::FLOAT, "speed")));
 	ADD_GROUP("Simulation", "sim_");
 	SP_BIND_RANGE(sim_discharge, Variant::FLOAT, "0,500,0.01,or_greater,suffix:m³/s")
 	ClassDB::bind_method(D_METHOD("set_sim_quality", "value"), &TerrainPath::set_sim_quality);

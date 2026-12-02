@@ -143,6 +143,10 @@ private:
 	void on_point_speed_changed(double p_value);
 	void on_step_value_changed(double p_value, int p_which);
 	void on_step_mode_selected(int p_index);
+	OptionButton *sound_mode = nullptr; // river sound at the selected point: Auto / Calm / Rapids / Fall / Silent
+	Button *marker_button = nullptr;
+	void on_sound_mode_selected(int p_index);
+	void on_marker_pressed();
 	void on_fix_spills_pressed();
 	void on_ground_pressed();
 	void on_point_width_changed(double p_value);

@@ -1,6 +1,8 @@
 #include "scatter_status.h"
 #include "terrain_path.h"
+#include "river_sound_marker.h"
 
+#include <cmath>
 #include <set>
 
 #include <godot_cpp/classes/editor_interface.hpp>
@@ -61,11 +63,42 @@ PackedStringArray scatter_collect_warnings(TerrainScatter *p_scatter) {
 
 // ------------------------------------------------------------------ gizmo
 bool ScatterGizmoPlugin::_has_gizmo(Node3D *p_node) const {
-	return Object::cast_to<TerrainScatter>(p_node) != nullptr || Object::cast_to<TerrainArea>(p_node) != nullptr;
+	return Object::cast_to<TerrainScatter>(p_node) != nullptr || Object::cast_to<TerrainArea>(p_node) != nullptr || Object::cast_to<RiverSoundMarker>(p_node) != nullptr;
 }
 
 void ScatterGizmoPlugin::_redraw(const Ref<EditorNode3DGizmo> &p_gizmo) {
 	p_gizmo->clear();
+	if (RiverSoundMarker *m = Object::cast_to<RiverSoundMarker>(p_gizmo->get_node_3d())) {
+		// a speaker icon (click it to select), a bright circle for its size (full loudness within) and a faint one for
+		// its range (silent beyond), level in the world whatever the marker's rotation
+		if (!marker_materials_ready) {
+			EditorInterface *ei = EditorInterface::get_singleton();
+			Ref<Theme> th = ei ? ei->get_editor_theme() : Ref<Theme>();
+			marker_icon = th.is_valid() && th->has_icon("AudioStreamPlayer3D", "EditorIcons");
+			if (marker_icon) create_icon_material("sound_marker_icon", th->get_icon("AudioStreamPlayer3D", "EditorIcons"));
+			create_material("sound_marker_size", Color(0.3f, 0.85f, 1.f));
+			create_material("sound_marker_range", Color(0.3f, 0.85f, 1.f, 0.3f));
+			marker_materials_ready = true;
+		}
+		float size, range;
+		m->get_reach(size, range);
+		const Transform3D inv = m->get_global_transform().affine_inverse();
+		const Vector3 c = m->get_global_position();
+		auto ring = [&](float p_r, const char *p_mat) {
+			PackedVector3Array l;
+			const int segs = 64;
+			for (int i = 0; i < segs; i++) {
+				const float a = 6.2831853f * i / segs, b = 6.2831853f * (i + 1) / segs;
+				l.push_back(inv.xform(c + Vector3(std::cos(a) * p_r, 0.f, std::sin(a) * p_r)));
+				l.push_back(inv.xform(c + Vector3(std::cos(b) * p_r, 0.f, std::sin(b) * p_r)));
+			}
+			p_gizmo->add_lines(l, get_material(p_mat, p_gizmo));
+		};
+		ring(size, "sound_marker_size");
+		ring(range, "sound_marker_range");
+		if (marker_icon) p_gizmo->add_unscaled_billboard(get_material("sound_marker_icon", p_gizmo), 0.05f, Color(1, 1, 1));
+		return;
+	}
 	if (TerrainArea *v = Object::cast_to<TerrainArea>(p_gizmo->get_node_3d())) {
 		if (!volume_materials_ready) {
 			create_material("volume_scatter", Color(0.35f, 0.88f, 0.45f));

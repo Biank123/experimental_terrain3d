@@ -10,6 +10,7 @@
 
 #include <godot_cpp/classes/area3d.hpp>
 #include <godot_cpp/classes/array_mesh.hpp>
+#include <godot_cpp/classes/audio_listener3d.hpp>
 #include <godot_cpp/classes/box_mesh.hpp>
 #include <godot_cpp/classes/box_shape3d.hpp>
 #include <godot_cpp/classes/concave_polygon_shape3d.hpp>
@@ -630,6 +631,14 @@ void changed(TerrainPath *p_path) {
 		S->dirty = true;
 		S->dirty_time = S->time;
 	}
+}
+
+Node3D *listener(Node *p_node) {
+	if (!Engine::get_singleton()->is_editor_hint()) {
+		Viewport *vp = p_node->get_viewport();
+		if (vp && vp->get_audio_listener_3d()) return vp->get_audio_listener_3d();
+	}
+	return view_camera(p_node);
 }
 
 void tick(TerrainPath *p_path, double p_delta) {

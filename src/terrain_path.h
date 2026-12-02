@@ -1,6 +1,7 @@
 #pragma once
 
 #include <godot_cpp/classes/array_mesh.hpp>
+#include <godot_cpp/classes/audio_stream.hpp>
 #include <godot_cpp/classes/curve.hpp>
 #include <godot_cpp/classes/material.hpp>
 #include <godot_cpp/classes/mesh_instance3d.hpp>
@@ -24,6 +25,8 @@ struct RiverSim;
 struct StepMark;
 }
 class GroundDisplacement;
+class RiverSound;
+class RiverSoundMarker;
 
 // D3: a road or river. An open centre line, edited in the viewport like a TerrainArea (same editor, same draping);
 // child of a TerrainScatter, which carves and paints it through its terrain changes (F1): moving or deleting the path
@@ -31,6 +34,7 @@ class GroundDisplacement;
 // = a ford). Layers react to paths with ScatterLayer.path_rule.
 class TerrainPath : public TerrainArea {
 	GDCLASS(TerrainPath, TerrainArea);
+	friend class RiverSound;
 
 private:
 	int path_mode = 0; // 0 Road, 1 River, 2 Custom
@@ -124,6 +128,26 @@ private:
 	float live_radius = 25.f; // m around the camera, whichever way it looks
 	float live_distance = 60.f; // m ahead of the camera
 	float water_displacement = 1.f; // how much of Terrain3D's displacement the water counts as ground (0 = none, 1 = as drawn)
+	// sound (water meshes, river_sound.h): empty slots play nothing
+	Ref<AudioStream> sound_calm, sound_rapids, sound_fall, sound_splash, sound_wade, sound_exit;
+	float sound_volume_db = 0.f; // all of them
+	StringName sound_bus = "Master";
+	bool sound_in_editor = false; // also in the editor's 3D view
+	// per kind: volume (dB, on top of sound_volume_db), range (m, silent beyond) and size (m, full loudness within);
+	// range and size 0 = automatic (river_sound_reach)
+	float sound_calm_volume_db = 0.f, sound_calm_range = 0.f, sound_calm_size = 0.f;
+	float sound_rapids_volume_db = 0.f, sound_rapids_range = 0.f, sound_rapids_size = 0.f;
+	float sound_fall_volume_db = 0.f, sound_fall_range = 0.f, sound_fall_size = 0.f;
+	float sound_splash_volume_db = 0.f, sound_wade_volume_db = 0.f, sound_exit_volume_db = 0.f;
+	float sound_interact_range = 0.f, sound_interact_size = 0.f; // splash, wading, climbing out; 0 = from the body's size
+	// where the automatic sounds sit: above the water (m), toward the left bank (+, m; drawing direction) and how fast
+	// calm and rapids slide along with the listener (1/s, 0 = at once)
+	float sound_height = 0.f, sound_bank_offset = 0.f, sound_follow_speed = 3.f;
+	PackedFloat32Array point_sound_modes; // one per curve point (sc::RiverSoundMode); < 0 or missing = Auto
+	uint32_t sound_version = 0; // counts changes of the point sound modes
+	std::unique_ptr<RiverSound> sound;
+	RiverSound *ensure_sound();
+	void sound_changed();
 	std::unique_ptr<GroundDisplacement> make_displacement() const;
 	void push_water_params();
 	Ref<Material> surface_material();
@@ -172,6 +196,7 @@ private:
 	};
 	std::vector<BankSample> bank;
 	float bank_len = 0.f;
+	uint32_t bank_version = 0; // counts every new report (river_sound.cpp follows it)
 	struct SimJob;
 	std::shared_ptr<SimJob> sim_job;
 	int64_t sim_task = -1;
@@ -369,6 +394,57 @@ public:
 	float get_live_radius() const { return live_radius; }
 	void set_live_distance(float v) { live_distance = std::max(0.f, v); }
 	float get_live_distance() const { return live_distance; }
+#define SP_SOUND_PROP(T, N) \
+	void set_##N(const T &v) { N = v; sound_changed(); } \
+	T get_##N() const { return N; }
+	SP_SOUND_PROP(Ref<AudioStream>, sound_calm)
+	SP_SOUND_PROP(Ref<AudioStream>, sound_rapids)
+	SP_SOUND_PROP(Ref<AudioStream>, sound_fall)
+	SP_SOUND_PROP(Ref<AudioStream>, sound_splash)
+	SP_SOUND_PROP(Ref<AudioStream>, sound_wade)
+	SP_SOUND_PROP(Ref<AudioStream>, sound_exit)
+	SP_SOUND_PROP(StringName, sound_bus)
+#undef SP_SOUND_PROP
+	void set_sound_volume_db(float v) { sound_volume_db = v; }
+	float get_sound_volume_db() const { return sound_volume_db; }
+#define SP_SOUND_NUM(N) \
+	void set_##N(float v) { N = v; update_sound_gizmos(); } \
+	float get_##N() const { return N; }
+	SP_SOUND_NUM(sound_calm_volume_db)
+	SP_SOUND_NUM(sound_calm_range)
+	SP_SOUND_NUM(sound_calm_size)
+	SP_SOUND_NUM(sound_rapids_volume_db)
+	SP_SOUND_NUM(sound_rapids_range)
+	SP_SOUND_NUM(sound_rapids_size)
+	SP_SOUND_NUM(sound_fall_volume_db)
+	SP_SOUND_NUM(sound_fall_range)
+	SP_SOUND_NUM(sound_fall_size)
+	SP_SOUND_NUM(sound_splash_volume_db)
+	SP_SOUND_NUM(sound_wade_volume_db)
+	SP_SOUND_NUM(sound_exit_volume_db)
+	SP_SOUND_NUM(sound_interact_range)
+	SP_SOUND_NUM(sound_interact_size)
+	SP_SOUND_NUM(sound_height)
+	SP_SOUND_NUM(sound_bank_offset)
+	SP_SOUND_NUM(sound_follow_speed)
+#undef SP_SOUND_NUM
+	// A kind's (sc::RiverSoundKind) size and range: the set ones, else automatic (p_scale: the river's half width, or a
+	// fall's height). Its volume in dB.
+	void sound_reach(int p_kind, float p_scale, float &r_size, float &r_range) const;
+	float sound_kind_volume_db(int p_kind) const;
+	void update_sound_gizmos(); // the sound markers' circles follow
+	// per curve point: sc::RiverSoundMode (Auto, Calm, Rapids, Fall, Silent)
+	int get_point_sound_mode(int p_index) const;
+	void set_point_sound_mode(int p_index, int p_mode);
+	void set_point_sound_modes(const PackedFloat32Array &v) { point_sound_modes = v; sound_version++; }
+	PackedFloat32Array get_point_sound_modes() const { return point_sound_modes; }
+	void sound_modes_along(int p_count, std::vector<int> &r_modes, std::vector<float> &r_fall_heights) const;
+	// A RiverSoundMarker on the water near p_world, of the kind the water makes there; selected, one undo step.
+	RiverSoundMarker *add_sound_marker(const Vector3 &p_world);
+	void set_sound_in_editor(bool v) { sound_in_editor = v; }
+	bool get_sound_in_editor() const { return sound_in_editor; }
+	// The water of this river at a world position: in_water, level, depth (m), current (m/s, Vector3). Water meshes only.
+	Dictionary get_water_at(const Vector3 &p_position);
 	void set_surface_mesh(const Ref<ArrayMesh> &v);
 	Ref<ArrayMesh> get_surface_mesh() const { return surface_mesh; }
 	// Builds the surface mesh from the terrain as it is now (call after the carve is written). Clears it for mesh_type

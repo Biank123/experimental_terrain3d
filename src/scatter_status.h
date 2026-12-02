@@ -27,6 +27,7 @@ class ScatterGizmoPlugin : public EditorNode3DGizmoPlugin {
 private:
 	bool material_ready = false;
 	bool volume_materials_ready = false;
+	bool marker_materials_ready = false, marker_icon = false;
 
 protected:
 	static void _bind_methods() {}

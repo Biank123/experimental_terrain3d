@@ -374,6 +374,21 @@ Control *ScatterEditorPlugin::create_outline_panel(TerrainArea *p_volume) {
 	point_flow->add_child(width_box);
 	point_flow->add_child(depth_box);
 	point_flow->add_child(point_speed_box);
+	// river sound at the selected point, and markers placed by hand
+	sound_mode = memnew(OptionButton);
+	sound_mode->add_item("Sound: Auto", 0);
+	sound_mode->add_item("Sound: Calm", 1);
+	sound_mode->add_item("Sound: Rapids", 2);
+	sound_mode->add_item("Sound: Fall", 3);
+	sound_mode->add_item("Sound: Silent", 4);
+	sound_mode->set_tooltip_text("The river's sound around the selected point (half way to its neighbours).\nAuto: calm, rapids or a fall, from the water's depth and slope.\nCalm / Rapids: that sound there, whatever the water does.\nFall: a waterfall's sound at the lowest point of the stretch (as tall as it drops, at least this point's Fall height or 2 m), rapids along it.\nSilent: no river sound there (markers still play).\nNeeds sounds in the Sound group.");
+	sound_mode->connect("item_selected", callable_mp(this, &ScatterEditorPlugin::on_sound_mode_selected));
+	point_flow->add_child(sound_mode);
+	marker_button = memnew(Button);
+	marker_button->set_text("Add sound marker");
+	marker_button->set_tooltip_text("A RiverSoundMarker on the water at the selected point (or the middle), of the sound the water makes there; it is selected: drag it anywhere with the move gizmo. Each marker plays the river's sound of its kind (or its own stream) with its own volume, range and size. Its circles in the viewport: full loudness inside the bright one, silent beyond the faint one. Delete it like any node.");
+	marker_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_marker_pressed));
+	point_flow->add_child(marker_button);
 	// P6: bank check for rivers
 	bank_label = memnew(Label);
 	bank_label->set_tooltip_text("Freeboard: how far the water stays below the lower bank at the selected point (the numbers at the points in the viewport). Red = it spills over, yellow = within 15 cm.\nTo contain it: widen the river there (simulated water runs lower in a wider channel), deepen it (depth), lower that stretch (point height, Follow curve), or send less water (sim_discharge). Without a simulation the water sits water_level above the bed, so lower water_level or raise depth.");
@@ -670,6 +685,15 @@ void ScatterEditorPlugin::on_point_speed_changed(double p_value) {
 	if (outline) outline->set_selected_flow_speed((float)p_value);
 }
 
+void ScatterEditorPlugin::on_sound_mode_selected(int p_index) {
+	if (outline) outline->set_selected_sound_mode(sound_mode->get_item_id(p_index));
+	refresh_outline_toolbar();
+}
+
+void ScatterEditorPlugin::on_marker_pressed() {
+	if (outline) outline->add_sound_marker_here();
+}
+
 void ScatterEditorPlugin::on_step_mode_selected(int p_index) {
 	if (outline) outline->set_selected_step(step_mode->get_item_id(p_index));
 	update_overlays();
@@ -893,6 +917,12 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 		point_speed_box->set_visible(spp && spp->get_mesh_type() == 2);
 		point_speed->set_editable(has_speed && !spp->has_simulation());
 		if (has_speed && !point_speed->get_line_edit()->has_focus()) point_speed->set_value_no_signal(std::round(fs * 100.0) / 100.0);
+		const bool water = spp && spp->get_mesh_type() == 2;
+		sound_mode->set_visible(water);
+		marker_button->set_visible(water);
+		const int snd = water && has_point ? outline->get_selected_sound_mode() : -1;
+		sound_mode->set_disabled(snd < 0);
+		if (snd >= 0 && sound_mode->get_selected_id() != snd) sound_mode->select(sound_mode->get_item_index(snd));
 		const bool steps = spp && spp->get_path_mode() == 1;
 		step_mode->set_visible(steps);
 		const int sm = steps && has_point ? outline->get_selected_step() : -1;
