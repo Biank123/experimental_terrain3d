@@ -35,6 +35,7 @@
 #include <chrono>
 #include <mutex>
 #include <set>
+#include <unordered_map>
 #include <thread>
 #include <godot_cpp/classes/multi_mesh.hpp>
 #include <godot_cpp/classes/multi_mesh_instance3d.hpp>
@@ -67,6 +68,7 @@ struct TerrainPath::SimJob {
 	std::vector<int> merged; // per member: the member whose mesh carries its water (-1 = its own)
 	std::vector<float> path_level; // per cell: the path's fixed water level there
 	std::vector<int> sample; // per cell: the nearest sample of its river's centre line
+	std::vector<float> along; // per cell: where it lies along that line, in samples (fractional: levels are interpolated)
 	std::vector<int> samples; // per river: how many
 	std::vector<float> outside; // per cell: metres beyond the channel's edge (< 0 inside)
 	// the live view: the worker copies the water when it is asked to
@@ -1910,6 +1912,7 @@ bool TerrainPath::start_simulation() {
 		sc::smooth_heights(rough[k], 8);
 	}
 	job->sample.assign((size_t)nx * nz, -1);
+	job->along.assign((size_t)nx * nz, -1.f);
 	job->path_level.assign((size_t)nx * nz, NAN);
 	job->samples.clear();
 	for (Member &m : mem) job->samples.push_back(m.cl.size());
@@ -1919,7 +1922,24 @@ bool TerrainPath::start_simulation() {
 		if (k < 0) continue;
 		const int s = mem[k].nearest[i];
 		job->sample[i] = s;
-		job->path_level[i] = mem[k].bed[s] + mem[k].p->water_level;
+		// the cell projected on the centre line next to its nearest sample: a level read there changes smoothly along the
+		// river, not in 1 m steps (on cells finer than that, Normal / High, steps showed as a staircase of water)
+		const Member &m = mem[k];
+		const float wx = S.ox + (i % nx) * cell, wz = S.oz + (i / nx) * cell;
+		float al = (float)s, best = 1e30f;
+		for (int a = std::max(0, s - 1); a <= std::min((int)m.cl.size() - 2, s); a++) {
+			const float ax = m.cl[a].x, az = m.cl[a].z, dx = m.cl[a + 1].x - ax, dz = m.cl[a + 1].z - az;
+			const float l2 = dx * dx + dz * dz;
+			const float u = l2 > 1e-8f ? std::min(1.f, std::max(0.f, ((wx - ax) * dx + (wz - az) * dz) / l2)) : 0.f;
+			const float d = (wx - ax - dx * u) * (wx - ax - dx * u) + (wz - az - dz * u) * (wz - az - dz * u);
+			if (d < best) {
+				best = d;
+				al = (float)a + u;
+			}
+		}
+		job->along[i] = al;
+		const int a0 = std::min((int)m.bed.size() - 1, (int)std::floor(al)), a1 = std::min((int)m.bed.size() - 1, a0 + 1);
+		job->path_level[i] = m.bed[a0] + (m.bed[a1] - m.bed[a0]) * (al - (float)a0) + m.p->water_level;
 		S.manning_at[i] = rough[k][s];
 		job->outside[i] = mem[k].dist[i] - 0.5f * mem[k].ws[s];
 	}
@@ -1935,10 +1955,32 @@ bool TerrainPath::start_simulation() {
 				}
 		}
 	const std::unique_ptr<GroundDisplacement> disp = make_displacement();
+	// The ground between the terrain's vertices, as it is drawn (interpolated): Terrain3D gives the nearest vertex's height,
+	// so cells finer than its spacing (Normal, High) would get a bed of flat treads and steps, and the shallow water on it
+	// a staircase. Each vertex is read once.
+	std::unordered_map<int64_t, float> vtx;
+	auto vertex = [&](int p_x, int p_z) {
+		const int64_t key = ((int64_t)p_x << 32) ^ (uint32_t)p_z;
+		auto it = vtx.find(key);
+		if (it != vtx.end()) return it->second;
+		const float h = ts->get_terrain_height(Vector3(p_x * vs, 0.f, p_z * vs));
+		vtx[key] = h;
+		return h;
+	};
+	auto ground = [&](float p_wx, float p_wz) {
+		const float gx = p_wx / vs, gz = p_wz / vs;
+		const int x = (int)std::floor(gx + 1e-4f), z = (int)std::floor(gz + 1e-4f);
+		const float u = std::min(1.f, std::max(0.f, gx - x)), v = std::min(1.f, std::max(0.f, gz - z));
+		const float a = vertex(x, z);
+		if (u < 1e-3f && v < 1e-3f) return a; // on a vertex (Draft, or cells as large as the spacing)
+		const float b = vertex(x + 1, z), c = vertex(x, z + 1), d = vertex(x + 1, z + 1);
+		if (!std::isfinite(a) || !std::isfinite(b) || !std::isfinite(c) || !std::isfinite(d)) return ts->get_terrain_height(Vector3(p_wx, 0.f, p_wz)); // at a hole or the edge
+		return (a * (1.f - u) + b * u) * (1.f - v) + (c * (1.f - u) + d * u) * v;
+	};
 	for (int i = 0; i < nx * nz; i++) {
 		if (!need[i]) continue;
 		const float wx = S.ox + (i % nx) * cell, wz = S.oz + (i / nx) * cell;
-		const float h = ts->get_terrain_height(Vector3(wx, 0.f, wz));
+		const float h = ground(wx, wz);
 		if (std::isfinite(h)) S.b[i] = h + (disp ? disp->at(wx, wz) : 0.f); // the ground as it is drawn
 		else { // off the terrain: water that gets there is gone
 			S.b[i] = -1.0e4f;
@@ -2589,7 +2631,7 @@ void TerrainPath::clear_simulation() {
 struct TerrainPath::SimGrid {
 	const sc::RiverSim &S;
 	const std::vector<int> &owner, &mesh_owner, &sample;
-	const std::vector<float> &outside, &path_level;
+	const std::vector<float> &outside, &path_level, &along;
 };
 struct TerrainPath::SimField {
 	std::vector<uint8_t> wet, inset; // inset: 1 water, 2 the ring around it (under the bank)
@@ -2672,10 +2714,15 @@ void TerrainPath::sim_field(const SimGrid &A, const std::vector<int> &p_samples,
 		for (int i : S.cells)
 			if (A.outside[i] > keep) wet[i] = 0;
 	}
-	auto level_at = [&](int i) {
+	auto level_at = [&](int i) { // between the samples on either side of the cell (A.along): no 1 m steps
 		if (!sim_limit_climb) return 1e30f;
 		const int k = A.owner[i], q = A.sample[i];
-		return k >= 0 && q >= 0 && q < (int)level[k].size() && std::isfinite(level[k][q]) ? level[k][q] : 1e30f;
+		if (k < 0 || q < 0 || q >= (int)level[k].size() || !std::isfinite(level[k][q])) return 1e30f;
+		const std::vector<float> &l = level[k];
+		const float al = i < (int)A.along.size() && A.along[i] >= 0.f ? A.along[i] : (float)q;
+		const int a0 = std::min((int)l.size() - 1, std::max(0, (int)std::floor(al))), a1 = std::min((int)l.size() - 1, a0 + 1);
+		if (!std::isfinite(l[a0]) || !std::isfinite(l[a1])) return l[q];
+		return l[a0] + (l[a1] - l[a0]) * std::min(1.f, std::max(0.f, al - (float)a0));
 	};
 	// what a bend or a rock may raise the water over the level beside it: a hand's breadth, plus the river's own fall within
 	// the 1 m between samples
@@ -2843,7 +2890,7 @@ void TerrainPath::sim_field(const SimGrid &A, const std::vector<int> &p_samples,
 void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 	ensure_mesh_node();
 	const sc::RiverSim &C = p_job.sim;
-	const SimGrid main_grid = { C, p_job.owner, p_job.mesh_owner, p_job.sample, p_job.outside, p_job.path_level };
+	const SimGrid main_grid = { C, p_job.owner, p_job.mesh_owner, p_job.sample, p_job.outside, p_job.path_level, p_job.along };
 	std::vector<std::vector<float>> level;
 	SimField main_field;
 	sim_field(main_grid, p_job.samples, level, main_field);
@@ -2924,7 +2971,7 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 		const sc::RiverSim &S = p->S;
 		const int n = S.nx * S.nz, k = p->k;
 		std::vector<int> owner(n), mesh_owner(n), sample(n);
-		std::vector<float> outside(n), path_level(n);
+		std::vector<float> outside(n), path_level(n), along(n);
 		// the coarse grid at a fine cell, blended; NaN where a corner it needs isn't p_ok
 		auto blend = [&](int x, int z, const std::function<float(int)> &p_value, const std::function<bool(int)> &p_ok) {
 			const int x0 = p->rect.x0 + x / k, z0 = p->rect.z0 + z / k;
@@ -2949,8 +2996,11 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 				outside[i] = std::isfinite(o) ? o : p_job.outside[c];
 				const float l = blend(x, z, [&](int q) { return p_job.path_level[q]; }, [&](int q) { return std::isfinite(p_job.path_level[q]); });
 				path_level[i] = std::isfinite(l) ? l : p_job.path_level[c];
+				const bool has_along = p_job.along.size() == p_job.sample.size();
+				const float al = has_along ? blend(x, z, [&](int q) { return p_job.along[q]; }, [&](int q) { return p_job.owner[q] == owner[i] && p_job.along[q] >= 0.f; }) : NAN;
+				along[i] = std::isfinite(al) ? al : (has_along ? p_job.along[c] : -1.f);
 			}
-		const SimGrid A = { S, owner, mesh_owner, sample, outside, path_level };
+		const SimGrid A = { S, owner, mesh_owner, sample, outside, path_level, along };
 		SimField F;
 		sim_field(A, p_job.samples, level, F);
 		// toward its border it turns into the coarse surface, and on the border it is that exactly: no seam
