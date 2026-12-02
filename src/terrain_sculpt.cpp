@@ -819,14 +819,15 @@ void TerrainScatter::_set_color_data(const PackedByteArray &p_data) {
 	save_color();
 }
 
-void TerrainScatter::queue_color_cell(int p_cx, int p_cz, const std::vector<uint8_t> &p_on, const std::vector<uint32_t> &p_val, int p_region_size) {
+void TerrainScatter::queue_color_cell(int p_cx, int p_cz, const std::vector<uint8_t> &p_on, const std::vector<uint32_t> &p_val, int p_region_size, const std::vector<uint8_t> &p_wet) {
 	load_color();
-	if (p_on.empty() && !color.find(p_cx, p_cz)) return;
+	if (p_on.empty() && p_wet.empty() && !color.find(p_cx, p_cz)) return;
 	ColorJob j;
 	j.cx = p_cx;
 	j.cz = p_cz;
 	j.on = p_on;
 	j.val = p_val;
+	j.wet = p_wet;
 	const int per = p_region_size / sc::PaintStore::N;
 	color_jobs[{ sc::TerrainView::floor_div(p_cx, per), sc::TerrainView::floor_div(p_cz, per) }].push_back(std::move(j));
 }
@@ -862,7 +863,7 @@ void TerrainScatter::flush_colors(Object *p_terrain) {
 				if (pc) u.cell = *pc;
 				recorder.color_before[cell] = std::move(u);
 			}
-			const bool ch = color.apply_values(j.cx, j.cz, cur, j.on.empty() ? nullptr : j.on.data(), j.val.empty() ? nullptr : j.val.data(), j.touch.empty() ? nullptr : j.touch.data());
+			const bool ch = color.apply_values(j.cx, j.cz, cur, j.on.empty() ? nullptr : j.on.data(), j.val.empty() ? nullptr : j.val.data(), j.touch.empty() ? nullptr : j.touch.data(), j.wet.empty() ? nullptr : j.wet.data());
 			color_dirty = true;
 			if (!ch) continue;
 			for (int y = 0; y < n; y++) memcpy(c + (size_t)(oz + y) * rs + ox, cur + y * n, 4 * n);

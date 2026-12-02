@@ -911,6 +911,13 @@ void TerrainPath::set_water_flow_direction(int v) {
 	on_mesh_setting_changed(); // the direction is in the mesh
 }
 
+void TerrainPath::set_water_level(float v) {
+	if (v == water_level) return;
+	water_level = v;
+	on_mesh_setting_changed();
+	if (uses_wetness() && !uses_simulated_levels()) notify_changed(); // the wet bank line follows the water
+}
+
 void TerrainPath::on_mesh_setting_changed() {
 	if (is_inside_tree() && Engine::get_singleton()->is_editor_hint()) rebuild_surface_mesh(); // the terrain is unchanged: no re-scatter
 	else show_mesh();
@@ -920,6 +927,7 @@ void TerrainPath::set_mesh_type(int v) {
 	v = std::min(2, std::max(0, v));
 	if (v == mesh_type) return;
 	mesh_type = v;
+	if (bank_wetness > 0.f && path_mode != 1) notify_changed(); // water or not: wet banks or not
 	// starting points, like path_mode (a saved mesh_cast_shadows loads after this and wins)
 	if (v == 2) mesh_cast_shadows = false; // water usually casts no shadow
 	if (v == 1) mesh_cast_shadows = true;
@@ -2259,6 +2267,7 @@ void TerrainPath::apply_sim_result(const SimJob &p_job, int p_index) {
 	compute_bank_report();
 	refresh_warnings();
 	update_gizmos();
+	if (uses_wetness()) notify_changed(); // the wet bank line follows the simulated water
 }
 
 // ------------------------------------------------------------------ P6: reverse
@@ -2440,6 +2449,7 @@ void TerrainPath::clear_simulation() {
 	refresh_warnings();
 	rebuild_surface_mesh(); // back to the fixed-level water
 	commit_sim_change("Clear river simulation", before);
+	if (uses_wetness()) notify_changed(); // the wet bank line follows the fixed-level water again
 }
 
 // The water surface from a simulation: a grid over the wet cells and one ring around them (at the neighbours' level,
@@ -3077,6 +3087,7 @@ void TerrainPath::_validate_property(PropertyInfo &p_property) const {
 	if (n == StringName("rebuild_mesh_now") && none) p_property.usage = PROPERTY_USAGE_NONE;
 	if (n == StringName("mesh_offset") && mesh_type != 1) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if (n == StringName("water_level") && mesh_type != 2) p_property.usage = PROPERTY_USAGE_STORAGE;
+	if ((n == StringName("bank_wetness") || n == StringName("wet_band_height")) && path_mode != 1 && mesh_type != 2) p_property.usage = PROPERTY_USAGE_STORAGE;
 	// P4: the stored result is not edited by hand; the Simulation group only for water
 	if (n == StringName("sim_active") || n == StringName("sim_signature") || n == StringName("sim_spill") || n == StringName("sim_overflow_points") ||
 			n == StringName("sim_levels") || n == StringName("sim_in_master")) {
@@ -3152,6 +3163,8 @@ void TerrainPath::_bind_methods() {
 	SP_BIND_RANGE(edge_noise_scale, Variant::FLOAT, "0.1,50,0.1,or_greater,suffix:m")
 	SP_BIND_RANGE(blend_noise, Variant::FLOAT, "0,1,0.01")
 	SP_BIND_RANGE(mix_scale, Variant::FLOAT, "0.1,50,0.1,or_greater,suffix:m")
+	SP_BIND_RANGE(bank_wetness, Variant::FLOAT, "0,1,0.01")
+	SP_BIND_RANGE(wet_band_height, Variant::FLOAT, "0,5,0.01,or_greater,suffix:m")
 	ADD_GROUP("Scatter", "");
 	SP_BIND_RANGE(clearance, Variant::FLOAT, "0,50,0.1,or_greater,suffix:m")
 	SP_BIND_RANGE(edge_density, Variant::FLOAT, "0,1,0.01")

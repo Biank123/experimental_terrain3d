@@ -47,6 +47,21 @@ inline int auto_dominant(float p_normal_y, float p_height, float p_auto_slope, f
 }
 } // namespace ctl
 
+// River wetness on a colour map word (Terrain3D: RGB multiplies the albedo, sRGB; alpha is a roughness offset,
+// 0.5 = none, roughness += 2 x (alpha - 0.5)). p_w 0..1. Wet ground is darker, since water fills the pores and less
+// light comes back out (soil about 0.6 x its dry albedo, linear), and glossier: a water film brings a dry 0.9
+// roughness down to about 0.35. A word already wetter or darker than that keeps its value.
+inline uint32_t wet_color(uint32_t p_c, float p_w) {
+	p_w = std::min(1.f, std::max(0.f, p_w));
+	if (p_w <= 0.f) return p_c;
+	const float dark = std::pow(1.f - 0.4f * p_w, 1.f / 2.2f); // linear darkening, applied to sRGB bytes
+	uint32_t out = 0;
+	for (int s = 0; s < 24; s += 8) out |= (uint32_t)std::lround((float)((p_c >> s) & 255u) * dark) << s;
+	const float a = (float)(p_c >> 24), wet_a = 0.22f * 255.f;
+	const float na = a > wet_a ? a + (wet_a - a) * p_w : a;
+	return out | ((uint32_t)std::lround(na) << 24);
+}
+
 struct PaintCell {
 	static constexpr int PIXELS = 32 * 32;
 	std::vector<uint32_t> orig, written;
@@ -127,8 +142,9 @@ struct PaintStore {
 	}
 
 	// E1: whole words per pixel (the colour map of sculpt areas). p_on[k] = 0: no change here, what was written before is
-	// taken back. p_touch (may be null): only pixels with a non-zero entry are looked at (live painting).
-	bool apply_values(int cx, int cz, uint32_t *r_cur, const uint8_t *p_on, const uint32_t *p_val, const uint8_t *p_touch = nullptr) {
+	// taken back. p_touch (may be null): only pixels with a non-zero entry are looked at (live painting). p_wet (may be
+	// null): river wetness per pixel (0..255), laid over the word (wet_color).
+	bool apply_values(int cx, int cz, uint32_t *r_cur, const uint8_t *p_on, const uint32_t *p_val, const uint8_t *p_touch = nullptr, const uint8_t *p_wet = nullptr) {
 		auto it = cells.find({ cx, cz });
 		PaintCell *c = it == cells.end() ? nullptr : &it->second;
 		bool changed = false;
@@ -137,8 +153,10 @@ struct PaintStore {
 			const bool had = c && c->on[k] && r_cur[k] == c->written[k];
 			const uint32_t base = had ? c->orig[k] : r_cur[k];
 			uint32_t v = base;
-			if (p_on && p_on[k]) {
-				v = p_val[k];
+			const bool val = p_on && p_on[k], wet = p_wet && p_wet[k];
+			if (val || wet) {
+				if (val) v = p_val[k];
+				if (wet) v = wet_color(v, p_wet[k] / 255.f);
 				if (!c) c = &cells[{ cx, cz }];
 				c->orig[k] = base;
 				c->written[k] = v;

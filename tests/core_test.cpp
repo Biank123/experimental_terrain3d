@@ -1659,6 +1659,44 @@ int main() {
 		CHECK(painted && cur[7] == 5u << 27 && ps.empty(), "E1: colour values are repainted and taken back exactly");
 	}
 
+	// ---------------------------------------------------------------- river wetness
+	{
+		const uint32_t white = 0x80FFFFFFu; // neutral: white tint, alpha 0.5 (no roughness change)
+		const uint32_t w1 = wet_color(white, 1.f), wh = wet_color(white, 0.5f);
+		CHECK((w1 & 255u) < 255u && (w1 & 255u) > 150u && (w1 >> 24) < 70u, "wetness: fully wet is darker (not black) and glossier");
+		CHECK((wh & 255u) > (w1 & 255u) && (wh >> 24) > (w1 >> 24) && wet_color(white, 0.f) == white, "wetness: half as wet is in between, none is unchanged");
+		CHECK((wet_color(0x10FFFFFFu, 1.f) >> 24) == 0x10u, "wetness: ground already painted wetter keeps its wetness");
+		// apply_values: wetness over a sculpt colour, and taken back
+		std::vector<uint32_t> cur(1024, white);
+		std::vector<uint8_t> on(1024, 0), wet(1024, 0); on[1] = 1; wet[1] = 255; wet[2] = 255;
+		std::vector<uint32_t> val(1024, 0x80FF0000u); // a blue sculpt tint
+		PaintStore ps;
+		ps.apply_values(0, 0, cur.data(), on.data(), val.data(), nullptr, wet.data());
+		const bool both = cur[1] == wet_color(0x80FF0000u, 1.f) && cur[2] == wet_color(white, 1.f) && cur[3] == white;
+		ps.apply_values(0, 0, cur.data(), nullptr, nullptr);
+		CHECK(both && cur[1] == white && cur[2] == white && ps.empty(), "wetness: laid over the colour map and taken back exactly");
+		// a straight river: bed at 0, water 1 m deep; ground under the water wet, the bank fading with height
+		PathDef P;
+		for (int i = 0; i <= 40; i++) {
+			PathSample q; q.x = 5.f * i; q.z = 0.f; q.y = 0.f; q.hw = 3.f; q.sh = 2.f; q.wl = 1.f; q.wh = 0.3f; q.wr = 1.f;
+			P.s.push_back(q);
+		}
+		P.wetness = 1.f; P.wet_reach = 1.f;
+		PathField f; f.paths.push_back(P); f.build();
+		std::vector<PathHit> tmp;
+		const float under = f.wetness_at(100.f, 0.f, 0.f, tmp), line = f.wetness_at(100.f, 2.5f, 1.05f, tmp);
+		const float high = f.wetness_at(100.f, 4.f, 3.f, tmp), far = f.wetness_at(100.f, 9.f, 1.f, tmp);
+		printf("      wetness: under %.2f, just above the water %.2f, 2 m above %.3f, beyond the reach %.2f\n", under, line, high, far);
+		CHECK(under == 1.f && line > 0.5f && high < 0.01f && far == 0.f, "wetness: wet under the water, fading above it, dry beyond its reach");
+		// a river on a raised bed: ground beside it lower than the water is not under it, only the bank's band is wet
+		const float beside = f.wetness_at(100.f, 3.4f, 0.5f, tmp), below = f.wetness_at(100.f, 8.f, -5.f, tmp);
+		CHECK(beside > 0.3f && below == 0.f, "wetness: ground beside a raised river stays dry beyond the bank's band");
+		PathField off = f; off.paths[0].wetness = 0.f; off.build();
+		CHECK(off.wetness_at(100.f, 0.f, 0.f, tmp) == 0.f, "wetness: off when the path's wetness is 0");
+		PathField dry = f; for (PathSample &q : dry.paths[0].s) q.wl = NAN; dry.build();
+		CHECK(dry.wetness_at(100.f, 0.f, 0.f, tmp) == 0.f, "wetness: none where the (simulated) river is dry");
+	}
+
 	// ---------------------------------------------------------------- waterfalls, displacement
 	{
 		{ // obstacles: an open shell (a photoscan without a bottom) is a rock, a bridge isn't

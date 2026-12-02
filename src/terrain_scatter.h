@@ -84,6 +84,7 @@ private:
 		bool own_sculpt = false;
 		bool own_paths = false; // this node has paths (cells without a PathCell then get none)
 		std::shared_ptr<const sc::PathField> scatter_paths; // paths the layers react to (this and earlier nodes)
+		std::shared_ptr<const sc::PathField> wet_paths; // this node's paths, when one of them wets its banks
 		sc::Scene ground_scene; // terrain + protect only: finishes the ground of a cell when no volume scene exists
 		float ground_scene_protect_factor(float x, float z) const {
 			float p = 0.f;
@@ -103,6 +104,7 @@ private:
 		std::vector<uint32_t> mask, bits; // E1: control map fields of sculpt areas (empty = none)
 		std::vector<uint8_t> color_on; // E1: their colour map pixels (empty = none)
 		std::vector<uint32_t> color;
+		std::vector<uint8_t> wet; // river wetness over the colour map, 0..255 (empty = none)
 	};
 	struct Batch {
 		std::shared_ptr<Snapshot> snap;
@@ -284,12 +286,13 @@ private:
 		int cx = 0, cz = 0;
 		std::vector<uint8_t> on, touch; // touch empty = the whole cell
 		std::vector<uint32_t> val;
+		std::vector<uint8_t> wet; // river wetness (empty = none)
 	};
 	std::map<std::pair<int, int>, std::vector<ColorJob>> color_jobs;
 	String get_color_path() const;
 	void load_color();
 	void save_color();
-	void queue_color_cell(int p_cx, int p_cz, const std::vector<uint8_t> &p_on, const std::vector<uint32_t> &p_val, int p_region_size);
+	void queue_color_cell(int p_cx, int p_cz, const std::vector<uint8_t> &p_on, const std::vector<uint32_t> &p_val, int p_region_size, const std::vector<uint8_t> &p_wet = std::vector<uint8_t>());
 	void flush_colors(Object *p_terrain);
 	// E1 sculpt areas (terrain_sculpt.cpp)
 	struct LivePaint { // a cell being painted right now: only touched pixels change

@@ -32,6 +32,9 @@ struct PathSample {
 	float hw = 2.f; // half width of the flat part
 	float sh = 2.f; // shoulder width
 	float dd = 0.f; // P8: extra depth here (m, a pool > 0, a riffle < 0), added to PathDef::depth
+	// river wetness (PathDef::wetness > 0): the water surface here (NaN = dry), how high above it the banks stay wet (m)
+	// and how far beyond the channel's edge (hw) the wet ground reaches (m)
+	float wl = NAN, wh = 0.f, wr = 0.f;
 };
 
 struct PathDef {
@@ -56,12 +59,16 @@ struct PathDef {
 	float clearance = 1.f; // m beyond the shoulder where scatter still thins out
 	float edge_density = 0.f; // density multiplier at the path's edge (fades to 1 over shoulder + clearance)
 	float edge_scale = 0.5f; // scale multiplier at the path's edge
+	// river wetness: 0..1 (0 = off). Ground under the water and a band above it get wet (wetness_at)
+	float wetness = 0.f;
+	float wet_reach = 0.f; // m beyond hw it may reach (the largest PathSample::wr)
 	uint64_t seed = 0;
 
 	float reach() const {
 		float m = 0.f;
 		for (const PathSample &p : s) m = std::max(m, p.hw + p.sh);
-		return m + std::max(0.f, clearance) + std::max(0.f, edge_noise) + 0.5f * std::max(0.f, center_falloff) + extra_reach();
+		return std::max(m + std::max(0.f, clearance) + std::max(0.f, edge_noise) + 0.5f * std::max(0.f, center_falloff) + extra_reach(),
+				wetness > 0.f ? m + wet_reach : 0.f); // (m >= hw: generous)
 	}
 	float extra_reach() const { return bank_slope > 0.f ? std::max(0.f, slope_reach) : 0.f; }
 	float bank_at(float t) const {
@@ -267,6 +274,7 @@ struct PathHit {
 	float y = 0.f, hw = 0.f, sh = 0.f; // interpolated at the nearest point
 	float dd = 0.f; // P8: extra depth, interpolated
 	float along = 0.f; // 0..1 along the path
+	float wl = NAN, wh = 0.f, wr = 0.f; // river wetness, interpolated (PathSample)
 };
 
 struct PathField {
@@ -293,7 +301,8 @@ struct PathField {
 	}
 
 	// The nearest point of every path within its reach of (x, z), in path order.
-	void query(float x, float z, std::vector<PathHit> &r_out) const {
+	// p_wet: also within the wet ground's reach (wetness_at).
+	void query(float x, float z, std::vector<PathHit> &r_out, bool p_wet = false) const {
 		r_out.clear();
 		if (paths.empty()) return;
 		auto it = grid.find(key((int)std::floor(x / bucket), (int)std::floor(z / bucket)));
@@ -308,7 +317,7 @@ struct PathField {
 			const float px = a.x + vx * u, pz = a.z + vz * u;
 			const float d = std::sqrt((x - px) * (x - px) + (z - pz) * (z - pz));
 			const float hw = a.hw + (b.hw - a.hw) * u, sh = a.sh + (b.sh - a.sh) * u;
-			if (d > hw + sh + P.clearance + P.edge_noise + P.extra_reach()) continue;
+			if (d > hw + sh + std::max(P.clearance + P.edge_noise + P.extra_reach(), p_wet && P.wetness > 0.f ? P.wet_reach : 0.f)) continue;
 			PathHit *h = nullptr;
 			for (PathHit &e : r_out)
 				if (e.path == ps.first) h = &e;
@@ -324,6 +333,9 @@ struct PathField {
 			h->sh = sh;
 			h->dd = a.dd + (b.dd - a.dd) * u;
 			h->along = P.s.size() > 1 ? (ps.second + u) / (float)(P.s.size() - 1) : 0.f;
+			h->wl = std::isnan(a.wl) ? b.wl : std::isnan(b.wl) ? a.wl : a.wl + (b.wl - a.wl) * u;
+			h->wh = a.wh + (b.wh - a.wh) * u;
+			h->wr = a.wr + (b.wr - a.wr) * u;
 		}
 		std::sort(r_out.begin(), r_out.end(), [](const PathHit &l, const PathHit &r) { return l.path < r.path; });
 	}
@@ -409,6 +421,29 @@ struct PathField {
 				r_w = w;
 			}
 		}
+	}
+
+	// River wetness 0..1 at (x, z), ground height p_ground (after the carve). Under the water: wet. Above it, wet ground
+	// fades with the height over the water (PathSample::wh: water drawn up into the soil, lapping, the spray of rapids
+	// and falls) and ends a little beyond the channel's edge (wr). The line wobbles at two scales, so it reads as damp
+	// patches, not a painted stripe. The wettest path wins.
+	float wetness_at(float x, float z, float p_ground, std::vector<PathHit> &r_tmp) const {
+		query(x, z, r_tmp, true);
+		float best = 0.f;
+		for (const PathHit &e : r_tmp) {
+			const PathDef &P = paths[e.path];
+			if (P.wetness <= 0.f || std::isnan(e.wl)) continue;
+			const float n1 = value_noise(P.seed ^ 0x3E7Aull, x / 1.7f, z / 1.7f), n2 = value_noise(P.seed ^ 0x5D1Bull, x / 0.45f, z / 0.45f);
+			const float wh = std::max(0.02f, e.wh * (0.55f + 0.7f * n1 + 0.3f * (n2 - 0.5f)));
+			const float above = p_ground - e.wl;
+			float w = above <= 0.f ? 1.f : std::exp(-above / wh);
+			// beyond the channel the water doesn't reach: ground there lower than the water (a river on a raised bed) is
+			// not under it, so only the band along the bank stays wet
+			const float reach = std::max(0.3f, e.wr * (0.7f + 0.6f * n1));
+			if (e.d > e.hw) w *= 1.f - smoothstep(0.f, reach, e.d - e.hw);
+			best = std::max(best, std::min(1.f, P.wetness) * w);
+		}
+		return best;
 	}
 };
 

@@ -358,6 +358,9 @@ mouth. **Reverse** flips the path with its per-point data.
 
 - `center_textures` and `shoulder_textures` paint the path; `center_falloff`, `edge_noise`, `edge_noise_scale`,
   `blend_noise`, `paint_strength`, `shoulder_strength` and `mix_scale` control the blend.
+- Rivers wet the terrain where the water is (`bank_wetness`, on by default): the bed and a band of the banks above
+  the water line get darker and glossier, more around rapids and the spray of falls, fading back to dry. The line
+  follows the simulated water once the river is simulated. `wet_band_height` sets the band's height (0 = automatic).
 - Layers keep off paths by default (`clearance`, `edge_density`, `edge_scale` on the path). A layer's `path_rule`
   can instead place it **only on paths** (pebbles in a river bed) or **near paths** within `path_distance` (reeds).
 

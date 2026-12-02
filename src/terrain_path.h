@@ -68,6 +68,10 @@ private:
 	float edge_noise_scale = 4.f;
 	float blend_noise = 0.25f;
 	float mix_scale = 2.5f;
+	// rivers (and water meshes): the terrain under the water and a band above it gets wet (darker, glossier) through the
+	// colour map. The band: how high above the water the banks stay wet (m); 0 = automatic (soil, rapids, falls' spray)
+	float bank_wetness = 1.f; // 0..1, 0 = off
+	float wet_band_height = 0.f;
 	float clearance = 1.f;
 	float edge_density = 0.f;
 	float edge_scale = 0.5f;
@@ -269,6 +273,9 @@ public:
 	SP_PROP(PackedInt32Array, center_textures)
 	SP_PROP(PackedInt32Array, shoulder_textures)
 	SP_PROP(float, paint_strength)
+	SP_PROP(float, bank_wetness)
+	SP_PROP(float, wet_band_height)
+	bool uses_wetness() const { return bank_wetness > 0.f && (path_mode == 1 || mesh_type == 2); }
 	SP_PROP(float, shoulder_strength)
 	SP_PROP(float, center_falloff)
 	SP_PROP(float, edge_noise)
@@ -317,7 +324,8 @@ public:
 	void set_##N(T v) { N = v; on_mesh_setting_changed(); } \
 	T get_##N() const { return N; }
 	SP_MESH_PROP(float, mesh_offset)
-	SP_MESH_PROP(float, water_level)
+	void set_water_level(float v); // also moves the wet bank line (bank_wetness)
+	float get_water_level() const { return water_level; }
 	SP_MESH_PROP(float, mesh_extra_width)
 	SP_MESH_PROP(float, mesh_spacing)
 	SP_MESH_PROP(int, mesh_cross_segments)

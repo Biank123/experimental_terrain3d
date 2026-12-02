@@ -155,6 +155,12 @@
 		<member name="mix_scale" type="float" setter="set_mix_scale" getter="get_mix_scale" default="2.5">
 			Metres: size of the patches when [member center_textures] or [member shoulder_textures] list several textures.
 		</member>
+		<member name="bank_wetness" type="float" setter="set_bank_wetness" getter="get_bank_wetness" default="1.0">
+			Rivers and water meshes: 0 to 1, how wet the terrain gets where the water is. The bed under the water is wet and a band of the banks above it fades back to dry, darker and glossier, as real wet soil and rock are (through Terrain3D's colour map: the albedo about 0.6 x in linear light, the roughness down by about 0.55). The water line is the simulated one once the river was simulated, else [member water_level] above the bed. Rapids and falls wet more of the bank (their spray). Ground you painted wetter or darker by hand keeps its value; 0 takes the wetness back out exactly.
+		</member>
+		<member name="wet_band_height" type="float" setter="set_wet_band_height" getter="get_wet_band_height" default="0.0">
+			Metres: how high above the water the banks stay wet. 0 = automatic: about 0.3 m on calm water, up to about 0.65 m on rapids. Falls add their spray on top either way (up to 2 m higher and about 6 m wider).
+		</member>
 		<member name="clearance" type="float" setter="set_clearance" getter="get_clearance" default="1.0">
 			Metres beyond the shoulder over which scatter still thins out (layers with path_rule Avoid).
 		</member>

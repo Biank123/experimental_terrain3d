@@ -1334,6 +1334,78 @@ std::shared_ptr<const sc::Mask> mask_from_volume(const TerrainArea *v, float p_f
 // D3: a path's centre line as the core needs it. With p_terrain the target heights are worked out on it (the terrain
 // this node starts from, before its paths): smoothed, downhill for rivers, or the curve's own height.
 // p_parent: for a branch, its main river's def (built first), so the branch's bed runs into the main bed.
+// River wetness along the path (PathSample wl / wh / wr, see PathField::wetness_at). The water surface: the simulated
+// one where the river was simulated, else water_level above the bed (as the fixed-level mesh; a pool doesn't lower it).
+// How high above it the banks stay wet: about 30 cm on a calm stretch (water drawn up into the soil, small waves),
+// more on rapids, and a lot around a fall, whose spray wets the rocks well above and beside the plunge pool.
+static void path_wetness(const TerrainPath *p_path, const std::vector<float> &p_ys, sc::PathDef &r_def) {
+	const int n = (int)r_def.s.size();
+	if (n < 2 || (int)p_ys.size() != n) return;
+	float len = 0.f;
+	for (int i = 1; i < n; i++) len += Vector2(r_def.s[i].x - r_def.s[i - 1].x, r_def.s[i].z - r_def.s[i - 1].z).length();
+	const float sp = std::max(0.05f, len / (float)(n - 1)); // m between samples (about 1)
+	const PackedFloat32Array sim = p_path->uses_simulated_levels() ? p_path->get_sim_levels() : PackedFloat32Array();
+	const float fixed_band = p_path->get_wet_band_height();
+	std::vector<float> spray(n, 0.f), spray_reach(n, 0.f);
+	// falls: runs of steep bed (over 30 %), their whole drop at the foot
+	for (int i = 0; i + 1 < n;) {
+		if (std::fabs(p_ys[i + 1] - p_ys[i]) < 0.3f * sp) {
+			i++;
+			continue;
+		}
+		int j = i;
+		while (j + 1 < n && std::fabs(p_ys[j + 1] - p_ys[j]) >= 0.3f * sp) j++;
+		const float drop = std::fabs(p_ys[j] - p_ys[i]);
+		const int foot = p_ys[j] < p_ys[i] ? j : i;
+		if (drop >= 0.25f) {
+			// spray grows with the fall, but a long cascade doesn't throw it further than a tall fall would
+			const float d = std::min(drop, 8.f);
+			const float reach = 2.f + 1.5f * d; // m along the river the spray carries from the foot
+			const int k = (int)std::ceil(reach / sp);
+			for (int q = std::max(0, i - k); q <= std::min(n - 1, j + k); q++) {
+				const float dist = (float)std::abs(q - foot) * sp;
+				const float f = q >= i && q <= j ? std::max(0.5f, std::exp(-dist / reach)) : std::exp(-dist / (0.5f * reach));
+				spray[q] = std::max(spray[q], 0.25f * d * f); // up to 2 m above the water
+				spray_reach[q] = std::max(spray_reach[q], (1.f + 0.6f * d) * f); // up to about 6 m beside it
+			}
+		}
+		i = j + 1;
+	}
+	std::vector<float> wl(n);
+	for (int i = 0; i < n; i++) {
+		if (sim.size() > 0) {
+			const int k = std::min(sim.size() - 1, (int64_t)std::lround((float)i * (float)(sim.size() - 1) / (float)(n - 1)));
+			wl[i] = sim[k]; // NaN where the simulated centre is dry
+		} else {
+			wl[i] = p_ys[i] - r_def.depth + p_path->get_water_level();
+		}
+	}
+	// the simulation calls the thin, fast water down a cascade dry: between wet stretches the water still runs there, so
+	// its rocks are wet (the level drawn straight across, at least on the bed). Dry ends stay dry.
+	for (int i = 0, last = -1; i < n; i++) {
+		if (std::isnan(wl[i])) continue;
+		if (last >= 0 && i - last > 1)
+			for (int g = last + 1; g < i; g++) {
+				const float t = (float)(g - last) / (float)(i - last);
+				wl[g] = std::max(p_ys[g] - r_def.depth + 0.05f, wl[last] + (wl[i] - wl[last]) * t);
+			}
+		last = i;
+	}
+	float wet_reach = 0.f;
+	for (int i = 0; i < n; i++) {
+		sc::PathSample &q = r_def.s[i];
+		q.wl = wl[i];
+		const int a = std::max(0, i - 3), b = std::min(n - 1, i + 3);
+		const float slope = std::fabs(p_ys[b] - p_ys[a]) / std::max(sp, (float)(b - a) * sp); // over about 6 m
+		const float rapids = 0.35f * std::min(1.f, slope / 0.06f);
+		q.wh = (fixed_band > 0.f ? fixed_band : 0.3f + rapids) + spray[i];
+		q.wr = 0.75f + q.wh + spray_reach[i];
+		wet_reach = std::max(wet_reach, q.wr);
+	}
+	r_def.wetness = std::min(1.f, std::max(0.f, p_path->get_bank_wetness()));
+	r_def.wet_reach = wet_reach;
+}
+
 static bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_terrain, sc::PathDef &r_def, const sc::PathDef *p_parent = nullptr) {
 	const PackedVector3Array cl = p_path->get_centerline(1.f);
 	if (cl.size() < 2) return false;
@@ -1476,8 +1548,10 @@ static bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_t
 	r_def.edge_density = p_path->get_edge_density();
 	r_def.edge_scale = p_path->get_edge_scale();
 	r_def.seed = (uint64_t)String(p_path->get_name()).hash() * 0x9E3779B97F4A7C15ull;
+	if (p_path->uses_wetness()) path_wetness(p_path, ys, r_def);
 	return true;
 }
+
 
 void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath *> &p_own, std::map<std::pair<int, int>, float *> &r_heights) {
 	// paths the layers react to: those of the earlier nodes (already carved into the terrain) and this node's own
@@ -1509,6 +1583,8 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 	}
 	if (own->paths.empty()) return;
 	own->build();
+	for (const sc::PathDef &d : own->paths)
+		if (d.wetness > 0.f) r_snap.wet_paths = own; // river wetness: worked out per cell on the final ground (run_job)
 	// cells under this node's paths: their carve and paint, computed on the starting terrain, then carved into the copy
 	const int n = sc::DeltaStore::N;
 	const float vs = r_snap.vertex_spacing;
@@ -2223,6 +2299,25 @@ void TerrainScatter::run_job(int p_index) {
 		out.tex.resize(sc::DeltaStore::PIXELS);
 		out.blend.resize(sc::DeltaStore::PIXELS);
 		sc::finish_cell_ground(b->snap->ground_scene, out.cx, out.cz, *cg, out.delta.data(), out.tex.data(), out.blend.data());
+		if (b->snap->wet_paths) { // river wetness, on the ground as it ends up: the snapshot's terrain holds the carve of the
+			// paths and sculpt areas already, out.delta (so far) what objects add
+			const int n = sc::DeltaStore::N;
+			const float vs = b->snap->vertex_spacing;
+			std::vector<sc::PathHit> tmp;
+			sc::TerrainView::Cursor cur;
+			for (int j = 0; j < n; j++)
+				for (int i = 0; i < n; i++) {
+					const int k = j * n + i, vx = out.cx * n + i, vz = out.cz * n + j;
+					float h;
+					if (!b->snap->terrain.vertex_height(vx, vz, h, cur)) continue;
+					const float x = vx * vs, z = vz * vs;
+					const float keep = b->snap->protect.empty() ? 1.f : 1.f - b->snap->ground_scene_protect_factor(x, z);
+					const int wv = (int)std::lround(255.f * keep * b->snap->wet_paths->wetness_at(x, z, h + out.delta[k], tmp));
+					if (wv <= 0) continue;
+					if (out.wet.empty()) out.wet.assign(sc::DeltaStore::PIXELS, 0);
+					out.wet[k] = (uint8_t)std::min(255, wv);
+				}
+		}
 		if (pathc) { // D3: the path carve comes first (objects already stand on it); object paint wins where it is stronger
 			for (int k = 0; k < sc::DeltaStore::PIXELS; k++) {
 				out.delta[k] += pathc->delta[k];
@@ -2240,6 +2335,7 @@ void TerrainScatter::run_job(int p_index) {
 			out.color_on = sculptc->color_on;
 			out.color = sculptc->color;
 		}
+
 		out.has_delta = b->snap->any_influence || b->snap->own_paths || b->snap->own_sculpt;
 		out.has_paint = b->snap->any_paint || b->snap->own_paths;
 	}
@@ -2427,7 +2523,7 @@ void TerrainScatter::apply_cell(const CellParts &p_res, Snapshot &p_snap, Object
 	}
 	// D2: and its paint (none = take this node's paint back out)
 	queue_paint_cell(p_res.cx, p_res.cz, p_res.has_paint ? p_res.tex.data() : nullptr, p_res.has_paint ? p_res.blend.data() : nullptr, p_snap.region_size, &p_res.mask, &p_res.bits);
-	queue_color_cell(p_res.cx, p_res.cz, p_res.color_on, p_res.color, p_snap.region_size); // E1
+	queue_color_cell(p_res.cx, p_res.cz, p_res.color_on, p_res.color, p_snap.region_size, p_res.wet); // E1, river wetness
 }
 
 void TerrainScatter::flush_touched(Object *p_terrain) {
