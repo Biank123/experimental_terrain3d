@@ -34,6 +34,7 @@
 #include <atomic>
 #include <chrono>
 #include <mutex>
+#include <map>
 #include <set>
 #include <unordered_map>
 #include <thread>
@@ -1765,10 +1766,40 @@ std::vector<TerrainPath *> TerrainPath::river_group() {
 		const float g = std::max(0.f, p->sim_corridor) + 2.f;
 		return Rect2(b.position.x - g, b.position.z - g, b.size.x + 2.f * g, b.size.z + 2.f * g);
 	};
+	// Two rivers share a simulation only where their water can meet: their channels (half width) plus sim_corridor of
+	// spill each. Neither their bounding boxes overlapping (two winding or diagonal rivers far apart often do) nor the
+	// ground each simulates overlapping (shoulders and banks reach far beyond the water) is a reason: each river can
+	// simulate its own ground, the other's dry channel in it is not drawn. Branches (rivers under a river) always join.
+	struct Area {
+		PackedVector3Array cl;
+		std::vector<float> rad;
+	};
+	std::map<TerrainPath *, Area> areas;
+	auto area = [&](TerrainPath *p) -> const Area & {
+		auto it = areas.find(p);
+		if (it != areas.end()) return it->second;
+		Area &a = areas[p];
+		a.cl = p->get_centerline(2.f);
+		const std::vector<float> ws = p->widths_along(a.cl.size());
+		const float extra = std::max(0.f, p->sim_corridor);
+		a.rad.resize(a.cl.size());
+		for (int i = 0; i < a.cl.size(); i++) a.rad[i] = 0.5f * ws[i] + extra;
+		return a;
+	};
+	auto touch = [&](TerrainPath *p_a, TerrainPath *p_b) {
+		const Area &a = area(p_a), &b = area(p_b);
+		for (int i = 0; i < a.cl.size(); i++)
+			for (int j = 0; j < b.cl.size(); j++) {
+				const float r = a.rad[i] + b.rad[j] + 2.f; // (+ the 2 m between samples)
+				const float dx = a.cl[i].x - b.cl[j].x, dz = a.cl[i].z - b.cl[j].z;
+				if (dx * dx + dz * dz < r * r) return true;
+			}
+		return false;
+	};
 	for (size_t k = 0; k < out.size(); k++) { // grow: whatever touches a member joins
 		const Rect2 rk = rect(out[k]);
 		for (auto it = cand.begin(); it != cand.end();) {
-			if (rect(*it).intersects(rk)) {
+			if (rect(*it).intersects(rk) && touch(out[k], *it)) {
 				out.push_back(*it);
 				it = cand.erase(it);
 			} else ++it;

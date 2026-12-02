@@ -472,7 +472,7 @@ Branches join cleanly without a simulation:
   runs a few cm under the main surface, which hides it, so no edge or seam shows.
 - **Backwater:** where the branch's bed lies below the main level, the main water backs up into it.
 
-Simulated, a network is simulated as one and rendered as a single water mesh by the main river.
+Simulated, a network is simulated as one and rendered as a single water mesh by the main river. Separate rivers (not branches) are simulated together only where their water can meet: their channels plus `sim_corridor` each come within reach of each other. Rivers that are merely near each other, or whose banks and shoulders overlap, simulate on their own.
 
 ## Several TerrainScatter nodes
 
