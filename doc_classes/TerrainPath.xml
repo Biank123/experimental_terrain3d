@@ -362,10 +362,10 @@
 			Width of the spring, relative to the channel's.
 		</member>
 		<member name="sim_smoothing_width" type="int" setter="set_sim_smoothing_width" getter="get_sim_smoothing_width" default="2">
-			How many times the simulated surface is smoothed for display.
+			How much the simulated water surface is smoothed for display (higher: smoother, wider). The same distance at every [member sim_quality]: it is this many passes on 1 m cells, more on finer ones. The water never goes below the ground.
 		</member>
-		<member name="sim_smoothing_cutoff" type="float" setter="set_sim_smoothing_cutoff" getter="get_sim_smoothing_cutoff" default="0.5">
-			Cells further apart in height than this (metres) are not smoothed together. 0 = smooth everything.
+		<member name="sim_smoothing_cutoff" type="float" setter="set_sim_smoothing_cutoff" getter="get_sim_smoothing_cutoff" default="0.0">
+			0 = smooth everything (the default: water is smooth, also down steps and falls). Set: cells further apart in height than this (metres) are not smoothed together, which keeps a fall's lip sharp but leaves steep stretches stepped.
 		</member>
 		<member name="sim_match_path_height" type="float" setter="set_sim_match_path_height" getter="get_sim_match_path_height" default="0.0">
 			Pulls the simulated surface toward the path's fixed level: 0 = as simulated, 1 = the path's level.

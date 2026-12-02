@@ -163,7 +163,7 @@ private:
 	// 
 	int sim_solver = 0; // 0 GPU (CPU when there is none), 1 CPU
 	int sim_smoothing_width = 2;
-	float sim_smoothing_cutoff = 0.5f;
+	float sim_smoothing_cutoff = 0.f; // 0 = smooth everything (water is smooth; a fall's steps showed as stairs)
 	float sim_match_path_height = 0.f;
 	float sim_remove_outside = 0.f;
 	float sim_source_width = 1.f;

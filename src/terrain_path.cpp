@@ -2777,8 +2777,13 @@ void TerrainPath::sim_field(const SimGrid &A, const std::vector<int> &p_samples,
 		fu.swap(su);
 		fv.swap(sv);
 	}
-	const float cutoff = sim_smoothing_cutoff > 0.f ? sim_smoothing_cutoff : 1e30f; // a lip isn't smoothed into its pool
-	for (int pass = 0; pass < std::min(20, std::max(0, sim_smoothing_width)); pass++) {
+	const float cutoff = sim_smoothing_cutoff > 0.f ? sim_smoothing_cutoff : 1e30f; // (set: a lip isn't smoothed into its pool)
+	// The same smoothing in metres at every quality: sim_smoothing_width passes on 1 m cells. A pass of the 3x3 blurs about
+	// a cell, so finer cells (Normal, High) take (1 m / cell)^2 times as many, or the surface would stay rougher there than
+	// on Draft.
+	const float per = 1.f / std::max(0.05f, S.cell);
+	const int passes = std::min(400, (int)std::lround((float)std::max(0, std::min(20, sim_smoothing_width)) * per * per));
+	for (int pass = 0; pass < passes; pass++) {
 		for (int z = 0; z < nz; z++)
 			for (int x = 0; x < nx; x++) {
 				const int i = S.idx(x, z);
@@ -2793,7 +2798,8 @@ void TerrainPath::sim_field(const SimGrid &A, const std::vector<int> &p_samples,
 						s += surf[j];
 						c++;
 					}
-				tmp[i] = S.d[i] < 0.1f ? s / (float)c : std::max(s / (float)c, S.b[i] + 0.5f * MIN_SHOWN); // the smoothing never thins a fall again
+				// never below the ground (a smoothed fall would sink into its steps), and a fall never thinner than before
+				tmp[i] = std::max(s / (float)c, S.b[i] + (S.d[i] < 0.1f ? 0.01f : 0.5f * MIN_SHOWN));
 			}
 		for (int i : S.cells)
 			if (wet[i]) surf[i] = std::min(tmp[i], level_at(i) + lap_at(i));
