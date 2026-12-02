@@ -2064,6 +2064,30 @@ int main() {
 			CHECK(at(L, L.foam, 2.f, 0.6f) > 0.08f && at(L, L.foam, -3.f, 0.f) < 0.02f, "live: foam in its wake, none before it");
 			CHECK(hi - lo > 0.004f, "live: the wake keeps moving");
 			CHECK(L.energy / 10.f < 0.39f, "live: a rock's waves stay bounded");
+			{ // a rock's own strength (live_obstacle_strength), apart from the bodies'
+				float moved[3];
+				const float gains[3] = { 0.f, 0.25f, 1.f };
+				for (int g = 0; g < 3; g++) {
+					LiveRock r2 = rock;
+					r2.gain = gains[g];
+					const std::vector<LiveRock> rs2 = { r2 };
+					RiverLive L2;
+					L2.strength = 1.f;
+					L2.follow(0.f, 0.f, stream, false, &rs2);
+					float a = 1e9f, b = -1e9f;
+					for (int k = 0; k < 900; k++) {
+						L2.run({}, 1);
+						if (k > 300) {
+							a = std::min(a, at(L2, L2.h, 2.5f, 0.7f));
+							b = std::max(b, at(L2, L2.h, 2.5f, 0.7f));
+						}
+					}
+					moved[g] = b - a;
+				}
+				printf("  rock strength 0 / 0.25 / 1: wake moves %.4f / %.4f / %.4f m\n", moved[0], moved[1], moved[2]);
+				CHECK(moved[0] < 1e-5f, "live: a rock with strength 0 leaves the water alone");
+				CHECK(moved[1] < 0.5f * moved[2] && moved[1] > 0.f, "live: a weaker rock stirs the water less");
+			}
 			{ // a sheet standing across the current, a tube without ends
 				std::vector<float> sheet, tube;
 				auto quad = [](std::vector<float> &t2, float ax, float az, float bx, float bz, float y0, float y1) {

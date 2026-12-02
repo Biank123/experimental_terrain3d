@@ -121,6 +121,7 @@ struct Part {
 struct Solid {
 	uint64_t key = 0;
 	std::vector<float> tris;
+	float gain = -1.f; // an obstacle's strength; < 0: a body at rest (the bodies' strength)
 };
 struct Mover {
 	uint64_t key = 0;
@@ -187,6 +188,7 @@ void work() {
 			auto it = s.made.find(q.key);
 			if (!q.tris.empty()) r.build(q.tris, s.map);
 			else if (it != s.made.end()) r = std::move(it->second);
+			r.gain = q.gain;
 			if (!r.top.empty()) s.rocks.push_back(r);
 		}
 		s.made.swap(kept);
@@ -337,22 +339,24 @@ void take_rocks(bool p_again) {
 		Transform3D xf;
 		AABB box;
 		uint64_t key;
+		float gain;
 	};
 	std::vector<Found> found;
 	std::set<uint64_t> keys;
 	uint64_t hash = 0;
-	auto take = [&](const Ref<Resource> &p_source, const Transform3D &p_xf, const AABB &p_local) {
+	auto take = [&](const Ref<Resource> &p_source, const Transform3D &p_xf, const AABB &p_local, float p_gain) {
 		const AABB bb = p_xf.xform(p_local);
 		if (found.size() >= 400 || std::max(bb.size.x, bb.size.z) < 0.3f) return;
 		const uint64_t key = hash_of(p_source, p_xf);
 		if (!keys.insert(key).second) return; // in both groups
-		found.push_back({ p_source, p_xf, bb, key });
-		hash += key * 0x9E3779B97F4A7C15ull;
+		found.push_back({ p_source, p_xf, bb, key, p_gain });
+		hash += key * 0x9E3779B97F4A7C15ull + (uint64_t)std::lround(p_gain * 1000.f + 2000.f); // (a new strength: fields again)
 	};
 	std::set<StringName> done;
 	for (TerrainPath *p : s.paths) {
 		if (!is_live(p) || !done.insert(p->get_sim_obstacle_group()).second) continue;
-		p->for_each_obstacle([&](const Ref<Mesh> &p_mesh, const Transform3D &p_xf) { take(p_mesh, p_xf, p_mesh->get_aabb()); });
+		const float gain = p->get_live_obstacle_strength();
+		p->for_each_obstacle([&](const Ref<Mesh> &p_mesh, const Transform3D &p_xf) { take(p_mesh, p_xf, p_mesh->get_aabb(), gain); });
 	}
 	for (auto &q : s.parts) {
 		if (q.second.moving) continue;
@@ -365,7 +369,7 @@ void take_rocks(bool p_again) {
 			bb = AABB((*f)[0], Vector3());
 			for (int k = 1; k < f->size(); k++) bb.expand_to((*f)[k]);
 		}
-		take(q.second.source, q.second.now, bb);
+		take(q.second.source, q.second.now, bb, -1.f);
 	}
 	if (hash == s.rock_hash && !p_again) return;
 	s.rock_hash = hash;
@@ -377,6 +381,7 @@ void take_rocks(bool p_again) {
 		s.rock_boxes.push_back(f.box);
 		Solid q;
 		q.key = f.key;
+		q.gain = f.gain;
 		if (p_again || !s.sent.count(f.key)) q.tris = triangles(f.source, f.xf);
 		s.solids.push_back(std::move(q));
 		sent.insert(f.key);

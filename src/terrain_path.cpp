@@ -3245,6 +3245,7 @@ void TerrainPath::_bind_methods() {
 	SP_BIND(live_in_editor, Variant::BOOL)
 	SP_BIND(live_group, Variant::STRING_NAME)
 	SP_BIND_RANGE(live_strength, Variant::FLOAT, "0,3,0.01,or_greater")
+	SP_BIND_RANGE(live_obstacle_strength, Variant::FLOAT, "0,3,0.01,or_greater")
 	SP_BIND_RANGE(live_radius, Variant::FLOAT, "5,200,1,or_greater,suffix:m")
 	SP_BIND_RANGE(live_distance, Variant::FLOAT, "5,300,1,or_greater,suffix:m")
 	ADD_GROUP("Simulation", "sim_");

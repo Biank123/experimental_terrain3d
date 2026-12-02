@@ -418,7 +418,7 @@ outflow matches the inflow the mean of the next 20 s is kept. Water is never dra
 **Live interaction:** in the running game and in the editor's 3D view, nodes in the group `river_interact` push the water around: waves around a
 player standing in the current, a wake when they move, a ring when they jump in. Select the player, open the **Node** dock,
 **Groups**, add `river_interact`; there is nothing else to set. Collision shapes are used (the visible meshes if there
-are none; open meshes work, still or moving). `live_group` changes the group, `live_strength` 0 turns it off for a river. Works on simulated and fixed-level
+are none; open meshes work, still or moving). `live_group` changes the group, `live_strength` 0 turns it off for a river. `live_obstacle_strength` (0.25) sets how much the rocks of `sim_obstacle_group` stir it, separately from characters (0 = calm water at still rocks). Works on simulated and fixed-level
 water. `live_in_editor` (on) shows it in the editor too. `live_radius` is how far around the camera it reaches in every direction, `live_distance` how far ahead of it. It only changes how the water looks: it doesn't push the
 player, and bodies in the group don't change the simulated flow. Rocks in `sim_obstacle_group` do (when simulating), and
 they get moving waves and foam as well.

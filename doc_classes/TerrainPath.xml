@@ -278,11 +278,14 @@
 		<member name="live_in_editor" type="bool" setter="set_live_in_editor" getter="get_live_in_editor" default="true">
 			Show the live waves and foam of this river in the editor's 3D view too. Off: only in the running game.
 		</member>
+		<member name="live_obstacle_strength" type="float" setter="set_live_obstacle_strength" getter="get_live_obstacle_strength" default="0.25">
+			How hard the rocks of [member sim_obstacle_group] stir the live water: the wavering push of the current and the small waves lapping at them. 0 = they leave it alone (the simulated flow still bends around them); 1 = as hard as a body of [member live_group]. Separate from [member live_strength], which is for characters and other bodies (a body of [member live_group] that stands still keeps using [member live_strength]). Raise it for white water at the rocks, lower it if still rocks look as if they move.
+		</member>
 		<member name="live_radius" type="float" setter="set_live_radius" getter="get_live_radius" default="25.0">
 			How far around the camera live waves and foam reach (metres), in every direction, also beside and behind it. They keep moving there when the camera looks away. See [member live_distance].
 		</member>
 		<member name="live_strength" type="float" setter="set_live_strength" getter="get_live_strength" default="1.0">
-			How strongly the nodes in [member live_group] and the rocks in [member sim_obstacle_group] disturb the water. 0 turns it off for this river. Rivers share one wave grid: the strongest river's value is used for all of them that have it on.
+			How strongly the nodes in [member live_group] disturb the water (the rocks in [member sim_obstacle_group]: [member live_obstacle_strength]). 0 turns live water off for this river. Rivers share one wave grid: the strongest river's value is used for all of them that have it on.
 		</member>
 		<member name="sim_obstacle_group" type="StringName" setter="set_sim_obstacle_group" getter="get_sim_obstacle_group" default="&amp;&quot;&quot;">
 			Name of a node group. Meshes in it (MeshInstance3D and MultiMeshInstance3D, and those under them) stand in the water and the flow goes around them. Rocks may be open shells without a bottom (photoscans), as long as their rim reaches the ground all around. What water can get under, like bridges, is ignored. The water around them is simulated a second time with finer cells (about 0.25 m), except with [member sim_quality] Draft. They also make moving waves and foam (see [member live_group]).

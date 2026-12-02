@@ -127,6 +127,7 @@ struct LiveRock {
 	static constexpr float CELL = 0.125f;
 	int x0 = 0, z0 = 0, w = 0, d = 0; // in cells of the world
 	std::vector<float> top; // -1e30: nothing
+	float gain = -1.f; // how hard it stirs the water: a river's live_obstacle_strength; < 0: as the bodies (strength)
 
 	float bottom = 0.f; // its lowest point
 
@@ -422,6 +423,7 @@ private:
 	};
 	struct RockField { // what a rock does, on its own piece of the grid
 		bool made = false;
+		float gain = -1.f; // the rock's
 		int x0 = 0, z0 = 0, w = 0, d = 0;
 		std::vector<WaterMap::Sample> filled; // where the simulated water has a hole (c 0: not here)
 		std::vector<RockCell> cells;
@@ -528,6 +530,7 @@ private:
 	// That current is the one around it (a simulated one already bends and dies down beside it).
 	void make_field(const LiveRock &r, RockField &f) {
 		f.made = true;
+		f.gain = r.gain;
 		if (r.top.empty()) return;
 		const int wide = std::max(2, (int)std::lround(1.5f / DX)), pad = 2 * wide + 2;
 		f.x0 = (int)std::floor(r.x0 * r.CELL / DX) - pad;
@@ -616,6 +619,8 @@ private:
 		const float t = (float)std::fmod(time, 1000.0);
 		for (const RockField &f : fields) {
 			if (f.cells.empty() || f.x0 + f.w < ox || f.z0 + f.d < oz || f.x0 > ox + N || f.z0 > oz + N) continue;
+			const float strength = f.gain < 0.f ? this->strength : f.gain; // (a rock's own, not the bodies')
+			if (strength <= 0.f) continue;
 			for (const RockCell &q : f.cells) {
 				const int k = cell(q.i, q.j);
 				if (k < 0) continue;

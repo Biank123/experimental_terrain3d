@@ -115,6 +115,7 @@ private:
 	// live interaction (a running game): what is in this node group pushes the water around (river_live.h)
 	StringName live_group = "river_interact";
 	float live_strength = 1.f; // 0 = off
+	float live_obstacle_strength = 0.25f; // the rocks of sim_obstacle_group: how hard they stir the live water (0 = not)
 	bool live_in_editor = true; // also in the editor's 3D view
 	float live_radius = 25.f; // m around the camera, whichever way it looks
 	float live_distance = 60.f; // m ahead of the camera
@@ -352,6 +353,8 @@ public:
 	StringName get_live_group() const { return live_group; }
 	void set_live_strength(float v);
 	float get_live_strength() const { return live_strength; }
+	void set_live_obstacle_strength(float v) { live_obstacle_strength = std::max(0.f, v); }
+	float get_live_obstacle_strength() const { return live_obstacle_strength; }
 	void set_live_in_editor(bool v);
 	bool get_live_in_editor() const { return live_in_editor; }
 	void set_live_radius(float v) { live_radius = std::max(0.f, v); }
