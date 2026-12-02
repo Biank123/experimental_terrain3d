@@ -71,7 +71,7 @@ private:
 	float clearance = 1.f;
 	float edge_density = 0.f;
 	float edge_scale = 0.5f;
-	// width per point and random variation along the path (both add to width x width_curve, in metres)
+	// width per point (adds to width x width_curve, in metres)
 	PackedFloat32Array point_width_offsets; // one per curve point; missing = 0
 	PackedInt32Array point_handle_modes; // P2: one per curve point (HandleMode); missing = from the point's tangents
 	PackedFloat32Array point_depth_offsets; // P8: one per curve point, m deeper (+) or shallower (-); missing = 0
@@ -79,10 +79,12 @@ private:
 	// a Fall point's own fall: height, plunge pool depth and length (m), one per curve point; < 0 or missing = automatic
 	PackedFloat32Array point_fall_heights, point_pool_depths, point_pool_lengths;
 	PackedFloat32Array point_flow_speeds; // one per curve point: the current's speed there (1 = normal); < 0 or missing = 1
-	float width_random_min = 0.f;
-	float width_random_max = 0.f;
-	float width_random_scale = 20.f; // metres along the path between random changes
-	int width_random_seed = 0;
+	// Curling: two octaves of world-space curl noise distort the whole shape. Each bank
+	// is pushed sideways by the flow where it lies, so the channel meanders and its banks swirl. amount: m (0 = off).
+	float curl_1_amount = 0.f;
+	float curl_1_tiling = 60.f; // m: size of the swirls
+	float curl_2_amount = 0.f;
+	float curl_2_tiling = 15.f;
 	// E1: road / water surface mesh, built from the final (carved) terrain after every scatter run
 	int mesh_type = 0; // 0 None, 1 Road surface, 2 Water surface
 	Ref<Material> mesh_material; // empty = a plain default (grey road, see-through blue water)
@@ -275,20 +277,33 @@ public:
 	SP_PROP(float, clearance)
 	SP_PROP(float, edge_density)
 	SP_PROP(float, edge_scale)
-	SP_PROP(float, width_random_min)
-	SP_PROP(float, width_random_max)
-	SP_PROP(int, width_random_seed)
 #undef SP_PROP
-	void set_width_random_scale(float v);
-	float get_width_random_scale() const { return width_random_scale; }
+	void set_curl_1_amount(float v);
+	float get_curl_1_amount() const { return curl_1_amount; }
+	void set_curl_1_tiling(float v);
+	float get_curl_1_tiling() const { return curl_1_tiling; }
+	void set_curl_2_amount(float v);
+	float get_curl_2_amount() const { return curl_2_amount; }
+	void set_curl_2_tiling(float v);
+	float get_curl_2_tiling() const { return curl_2_tiling; }
+	bool has_curl() const { return curl_1_amount > 0.f || curl_2_amount > 0.f; }
 	void set_point_width_offsets(const PackedFloat32Array &v);
 	PackedFloat32Array get_point_width_offsets() const { return point_width_offsets; }
 	// Width offset of curve point p_index in metres (+ wider, - narrower).
 	float get_point_width_offset(int p_index) const;
 	void set_point_width_offset(int p_index, float p_offset);
 	// Full width of the flat part at n evenly spaced samples along the line, the same samples as get_centerline with
-	// n points: width x width_curve + the points' offsets (blended between points) + the random variation; at least 0.1.
+	// n points: width x width_curve + the points' offsets (blended between points), changed by the curling; at least 0.1.
 	std::vector<float> widths_along(int p_count) const;
+private:
+	// the curve itself, n samples (world space), and its widths before the curling
+	PackedVector3Array raw_centerline(int p_count) const;
+	std::vector<float> base_widths_along(int p_count) const;
+	// Curling: moves the samples sideways and changes their widths in place (r_shift: each sample's sideways move, m,
+	// along the left normal). Faded out near both ends, so the ends stay where they were placed (joins, lakes).
+	void apply_curl(PackedVector3Array &r_cl, std::vector<float> &r_w, std::vector<float> *r_shift = nullptr) const;
+	float curl_reach() const; // the farthest a bank can move, m
+public:
 	// Full width at curve point p_index, and where it sits: world position, unit normal in XZ (to the right edge side).
 	bool point_frame(int p_index, Vector3 &r_world, Vector2 &r_normal, float &r_width) const;
 

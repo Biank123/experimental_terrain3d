@@ -320,8 +320,12 @@ Handle types: **Auto** (smooth, follows neighbouring points; the default), **Ali
 **Height:** `height_mode` **Follow terrain smoothed** averages the terrain over `smoothing_length`; **Follow curve**
 uses each point's own height (ramps, embankments, cuttings). Editing a point's height switches to Follow curve.
 
-**Width:** each point has a width offset (`point_width_offsets`), blended to its neighbours. The **Width variation**
-group (`width_random_min/max/scale/seed`) adds natural variation along the path.
+**Width:** each point has a width offset (`point_width_offsets`), blended to its neighbours.
+
+**Curling**: two octaves of world-space curl noise
+(`curl_1_amount`/`curl_1_tiling`, `curl_2_amount`/`curl_2_tiling`) distort the whole road or river. Each bank is pushed
+sideways by the flow where it lies, so the path meanders and wide ones get swirling banks of changing width. Amount is
+the largest sideways move in metres (0 = off), tiling the size of the swirls. The ends stay put.
 
 **Banks on steep ground:** `max_cut` limits how deep the path cuts below the terrain, `bank_angle` lays cut and fill
 slopes back to a natural angle, and `steep_narrowing` narrows the path on steep stretches.

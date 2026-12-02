@@ -130,10 +130,9 @@ float TerrainPath::get_bounds_margin() const {
 	if (width_curve.is_valid() && width_curve->get_point_count() > 0) {
 		for (int i = 0; i <= 16; i++) m = std::max(m, width_at(i / 16.f));
 	}
-	float extra = std::max(0.f, std::max(width_random_min, width_random_max));
 	float po = 0.f;
 	for (int i = 0; i < point_width_offsets.size(); i++) po = std::max(po, (float)point_width_offsets[i]);
-	return 0.5f * (width * m + po + extra) + shoulder_width + clearance + edge_noise + 0.5f * center_falloff + get_slope_reach() + 1.f;
+	return 0.5f * (width * m + po) + curl_reach() + shoulder_width + clearance + edge_noise + 0.5f * center_falloff + get_slope_reach() + 1.f;
 }
 
 float TerrainPath::get_slope_reach() const {
@@ -150,12 +149,6 @@ float TerrainPath::get_slope_reach() const {
 			if (get_point_step(i) == STEP_MODE_FALL) steps = std::max(steps, get_point_step_value_used(i, STEP_VALUE_HEIGHT) + get_point_step_value_used(i, STEP_VALUE_POOL_DEPTH));
 	}
 	return std::min(40.f, (std::max(0.f, use_max_cut()) + std::fabs(depth) + deepest + steps + 2.f) / std::max(0.02f, t));
-}
-
-void TerrainPath::set_width_random_scale(float v) {
-	width_random_scale = std::max(0.5f, v);
-	notify_changed();
-	update_gizmos();
 }
 
 void TerrainPath::set_point_width_offsets(const PackedFloat32Array &v) {
@@ -502,17 +495,7 @@ static inline uint64_t sp_mix(uint64_t x) {
 	return x ^ (x >> 31);
 }
 
-// 0..1, smooth along p_x (value noise with smoothstep between integer knots)
-static float sp_noise1(uint64_t p_seed, float p_x) {
-	const float f = std::floor(p_x);
-	const int64_t i = (int64_t)f;
-	auto knot = [&](int64_t k) { return (float)(sp_mix(p_seed ^ (uint64_t)k * 0xD1B54A32D192ED03ull) >> 40) / (float)(1ull << 24); };
-	float u = p_x - f;
-	u = u * u * (3.f - 2.f * u);
-	return knot(i) + (knot(i + 1) - knot(i)) * u;
-}
-
-std::vector<float> TerrainPath::widths_along(int p_count) const {
+std::vector<float> TerrainPath::base_widths_along(int p_count) const {
 	std::vector<float> out;
 	if (p_count <= 0) return out;
 	out.assign(p_count, std::max(0.1f, width));
@@ -528,8 +511,6 @@ std::vector<float> TerrainPath::widths_along(int p_count) const {
 		if (i > 0) offs[i] = std::max(offs[i], offs[i - 1]);
 		any_offset = any_offset || get_point_width_offset(i) != 0.f;
 	}
-	const bool random = width_random_min != 0.f || width_random_max != 0.f;
-	const uint64_t seed = sp_mix((uint64_t)(int64_t)width_random_seed ^ ((uint64_t)String(get_name()).hash() << 32));
 	int seg = 0;
 	for (int k = 0; k < p_count; k++) {
 		const float t = p_count > 1 ? (float)k / (float)(p_count - 1) : 0.f;
@@ -542,7 +523,6 @@ std::vector<float> TerrainPath::widths_along(int p_count) const {
 			u = u * u * (3.f - 2.f * u); // eases into each point, so the point's width is reached exactly there
 			w += get_point_width_offset(seg) + (get_point_width_offset(seg + 1) - get_point_width_offset(seg)) * u;
 		}
-		if (random) w += width_random_min + (width_random_max - width_random_min) * sp_noise1(seed, d / std::max(0.5f, width_random_scale));
 		out[k] = std::max(0.1f, w);
 	}
 	if (use_steep_narrowing() > 0.f && p_count >= 3) { // P5: narrower where the line is steep (the curve's own height: draped or set)
@@ -558,6 +538,124 @@ std::vector<float> TerrainPath::widths_along(int p_count) const {
 		for (int k = 0; k < p_count; k++) out[k] = std::max(0.1f, out[k] * f[k]);
 	}
 	return out;
+}
+
+// ---- curling: 2D gradient noise in world space; its curl (a swirling,
+// divergence-free flow) pushes each bank sideways, so narrow paths meander and wide ones get swirling banks.
+static float sp_grad2(uint64_t p_seed, int64_t p_ix, int64_t p_iz, float p_fx, float p_fz) {
+	const uint64_t h = sp_mix(p_seed ^ sp_mix((uint64_t)p_ix * 0x9E3779B97F4A7C15ull ^ (uint64_t)p_iz * 0xC2B2AE3D27D4EB4Full));
+	const float a = (float)(h >> 40) * (6.2831853f / 16777216.f);
+	return std::cos(a) * p_fx + std::sin(a) * p_fz;
+}
+
+static float sp_noise2(uint64_t p_seed, float p_x, float p_z) {
+	const float fx = std::floor(p_x), fz = std::floor(p_z);
+	const int64_t ix = (int64_t)fx, iz = (int64_t)fz;
+	const float u = p_x - fx, v = p_z - fz;
+	auto q = [](float t) { return t * t * t * (t * (t * 6.f - 15.f) + 10.f); };
+	const float a = sp_grad2(p_seed, ix, iz, u, v), b = sp_grad2(p_seed, ix + 1, iz, u - 1.f, v);
+	const float c = sp_grad2(p_seed, ix, iz + 1, u, v - 1.f), d = sp_grad2(p_seed, ix + 1, iz + 1, u - 1.f, v - 1.f);
+	const float qu = q(u), qv = q(v);
+	return a + (b - a) * qu + (c - a) * qv + (a - b - c + d) * qu * qv;
+}
+
+// the flow at world (x, z): swirls about p_tiling m across, at most 1 long (95 % of it under 1 before the clamp)
+static Vector2 sp_curl2(uint64_t p_seed, float p_x, float p_z, float p_tiling) {
+	const float u = p_x / p_tiling, v = p_z / p_tiling, h = 0.05f;
+	const float dx = sp_noise2(p_seed, u + h, v) - sp_noise2(p_seed, u - h, v);
+	const float dz = sp_noise2(p_seed, u, v + h) - sp_noise2(p_seed, u, v - h);
+	Vector2 f = Vector2(dz, -dx) * (1.f / (2.f * h * 1.33f));
+	const float l = f.length();
+	return l > 1.f ? f / l : f;
+}
+
+// an octave's amount, at most a quarter of its tiling: more would fold the banks back on themselves
+static float sp_curl_amount(float p_amount, float p_tiling) { return std::min(std::max(0.f, p_amount), 0.25f * p_tiling); }
+
+void TerrainPath::set_curl_1_amount(float v) {
+	curl_1_amount = std::max(0.f, v);
+	notify_changed();
+	update_gizmos();
+}
+
+void TerrainPath::set_curl_1_tiling(float v) {
+	curl_1_tiling = std::max(1.f, v);
+	notify_changed();
+	update_gizmos();
+}
+
+void TerrainPath::set_curl_2_amount(float v) {
+	curl_2_amount = std::max(0.f, v);
+	notify_changed();
+	update_gizmos();
+}
+
+void TerrainPath::set_curl_2_tiling(float v) {
+	curl_2_tiling = std::max(1.f, v);
+	notify_changed();
+	update_gizmos();
+}
+
+float TerrainPath::curl_reach() const {
+	return sp_curl_amount(curl_1_amount, curl_1_tiling) + sp_curl_amount(curl_2_amount, curl_2_tiling);
+}
+
+void TerrainPath::apply_curl(PackedVector3Array &r_cl, std::vector<float> &r_w, std::vector<float> *r_shift) const {
+	const int n = (int)r_cl.size();
+	if (r_shift) r_shift->assign(n, 0.f);
+	if (!has_curl() || n < 2 || (int)r_w.size() != n) return;
+	const float a1 = sp_curl_amount(curl_1_amount, curl_1_tiling), a2 = sp_curl_amount(curl_2_amount, curl_2_tiling);
+	auto flow = [&](float x, float z) {
+		Vector2 f;
+		if (a1 > 0.f) f += sp_curl2(0x5C0FFEE1ull, x, z, curl_1_tiling) * a1;
+		if (a2 > 0.f) f += sp_curl2(0x7A11C0DEull, x, z, curl_2_tiling) * a2;
+		return f;
+	};
+	std::vector<float> along(n, 0.f);
+	for (int i = 1; i < n; i++) along[i] = along[i - 1] + Vector2(r_cl[i].x - r_cl[i - 1].x, r_cl[i].z - r_cl[i - 1].z).length();
+	const float len = along[n - 1];
+	float tiling = 0.f; // the fade at the ends: about half the largest swirl, at most 30 % of the path from each end
+	if (a1 > 0.f) tiling = std::max(tiling, curl_1_tiling);
+	if (a2 > 0.f) tiling = std::max(tiling, curl_2_tiling);
+	const float fade_len = std::max(1e-3f, std::min(0.3f * len, std::max(1.5f * width, 0.5f * tiling)));
+	auto ease = [](float t) { t = std::min(1.f, std::max(0.f, t)); return t * t * (3.f - 2.f * t); };
+	const PackedVector3Array src = r_cl;
+	for (int i = 0; i < n; i++) {
+		const Vector3 a = src[std::max(0, i - 1)], b = src[std::min(n - 1, i + 1)];
+		Vector2 dir(b.x - a.x, b.z - a.z);
+		if (dir.length() < 1e-6f) continue;
+		dir = dir.normalized();
+		const Vector2 nrm(-dir.y, dir.x); // to the left edge, as get_draped_edges
+		const float hw = 0.5f * r_w[i];
+		const Vector2 c(src[i].x, src[i].z);
+		// each bank moves with the flow where it lies (across the path only: along it would just bunch the samples)
+		const float sl = flow(c.x + nrm.x * hw, c.y + nrm.y * hw).dot(nrm);
+		const float sr = flow(c.x - nrm.x * hw, c.y - nrm.y * hw).dot(nrm);
+		const float f = ease(along[i] / fade_len) * ease((len - along[i]) / fade_len);
+		const float shift = 0.5f * (sl + sr) * f;
+		r_cl.set(i, Vector3(src[i].x + nrm.x * shift, src[i].y, src[i].z + nrm.y * shift));
+		r_w[i] = std::max(0.1f, r_w[i] + (sl - sr) * f);
+		if (r_shift) (*r_shift)[i] = shift;
+	}
+}
+
+PackedVector3Array TerrainPath::raw_centerline(int p_count) const {
+	PackedVector3Array out;
+	Ref<Curve3D> c = get_curve();
+	if (c.is_null() || c->get_point_count() < 2 || p_count < 2) return out;
+	const Transform3D xf = is_inside_tree() ? get_global_transform() : get_transform();
+	const float len = (float)c->get_baked_length();
+	if (len <= 1e-4f) return out;
+	for (int i = 0; i < p_count; i++) out.push_back(xf.xform(c->sample_baked(len * (float)i / (float)(p_count - 1), true)));
+	return out;
+}
+
+std::vector<float> TerrainPath::widths_along(int p_count) const {
+	std::vector<float> w = base_widths_along(p_count);
+	if (!has_curl() || p_count < 2) return w;
+	PackedVector3Array cl = raw_centerline(p_count);
+	if (cl.size() == p_count) apply_curl(cl, w);
+	return w;
 }
 
 bool TerrainPath::point_frame(int p_index, Vector3 &r_world, Vector2 &r_normal, float &r_width) const {
@@ -576,10 +674,20 @@ bool TerrainPath::point_frame(int p_index, Vector3 &r_world, Vector2 &r_normal, 
 	r_world = xf.xform(c->get_point_position(p_index));
 	// the same sampling as the carve, so the knob sits exactly on the drawn edge
 	const int n = std::max(2, std::min(20000, (int)std::ceil(len) + 1));
-	const std::vector<float> w = widths_along(n);
+	std::vector<float> w = base_widths_along(n);
+	std::vector<float> sh;
+	PackedVector3Array cl;
+	if (has_curl()) {
+		cl = raw_centerline(n);
+		if (cl.size() == n) apply_curl(cl, w, &sh);
+	}
 	const float f = d / len * (float)(n - 1);
 	const int i0 = std::min(n - 2, (int)f);
 	r_width = w[i0] + (w[i0 + 1] - w[i0]) * (f - (float)i0);
+	if (!sh.empty()) { // curled: the knob sits on the moved edge
+		const float s = sh[i0] + (sh[i0 + 1] - sh[i0]) * (f - (float)i0);
+		r_world += Vector3(r_normal.x * s, 0.f, r_normal.y * s);
+	}
 	return true;
 }
 
@@ -592,6 +700,10 @@ PackedVector3Array TerrainPath::get_centerline(float p_spacing) const {
 	if (len <= 1e-4f) return out;
 	const int n = std::max(2, std::min(20000, (int)std::ceil(len / std::max(0.1f, p_spacing)) + 1));
 	for (int i = 0; i < n; i++) out.push_back(xf.xform(c->sample_baked(len * (float)i / (float)(n - 1), true)));
+	if (has_curl()) {
+		std::vector<float> w = base_widths_along(n);
+		apply_curl(out, w);
+	}
 	return out;
 }
 
@@ -1280,7 +1392,7 @@ String TerrainPath::compute_sim_signature() const {
 	String s = UtilityFunctions::var_to_str(cd);
 	s += UtilityFunctions::var_to_str(is_inside_tree() ? get_global_transform() : get_transform());
 	const float vals[] = { width, shoulder_width, depth, water_level, sim_discharge, (float)sim_quality,
-		(float)height_mode, (float)carve, width_random_min, width_random_max, 3.f /* the simulation's version */ };
+		(float)height_mode, (float)carve, curl_1_amount, curl_1_tiling, curl_2_amount, curl_2_tiling, 3.f /* the simulation's version */ };
 	for (float v : vals) s += String::num(v, 4) + ",";
 	if (uses_bed_steps()) {
 		const float sv[] = { step_reach_slope, step_max_height, step_min_height, step_spacing, step_pool_depth };
@@ -3044,11 +3156,12 @@ void TerrainPath::_bind_methods() {
 	SP_BIND_RANGE(clearance, Variant::FLOAT, "0,50,0.1,or_greater,suffix:m")
 	SP_BIND_RANGE(edge_density, Variant::FLOAT, "0,1,0.01")
 	SP_BIND_RANGE(edge_scale, Variant::FLOAT, "0,1,0.01")
-	ADD_GROUP("Width variation", "");
-	SP_BIND_RANGE(width_random_min, Variant::FLOAT, "-50,50,0.05,or_less,or_greater,suffix:m")
-	SP_BIND_RANGE(width_random_max, Variant::FLOAT, "-50,50,0.05,or_less,or_greater,suffix:m")
-	SP_BIND_RANGE(width_random_scale, Variant::FLOAT, "0.5,500,0.5,or_greater,suffix:m")
-	SP_BIND(width_random_seed, Variant::INT)
+	ADD_GROUP("Curling", "");
+	SP_BIND_RANGE(curl_1_amount, Variant::FLOAT, "0,30,0.1,or_greater,suffix:m")
+	SP_BIND_RANGE(curl_1_tiling, Variant::FLOAT, "1,500,0.5,or_greater,suffix:m")
+	SP_BIND_RANGE(curl_2_amount, Variant::FLOAT, "0,30,0.1,or_greater,suffix:m")
+	SP_BIND_RANGE(curl_2_tiling, Variant::FLOAT, "1,500,0.5,or_greater,suffix:m")
+	ADD_GROUP("", "");
 	SP_BIND(point_width_offsets, Variant::PACKED_FLOAT32_ARRAY)
 	ClassDB::bind_method(D_METHOD("set_point_depth_offsets", "value"), &TerrainPath::set_point_depth_offsets);
 	ClassDB::bind_method(D_METHOD("get_point_depth_offsets"), &TerrainPath::get_point_depth_offsets);

@@ -65,6 +65,18 @@
 		<member name="shoulder_width" type="float" setter="set_shoulder_width" getter="get_shoulder_width" default="3.0">
 			Metres on each side over which the path blends back into your terrain.
 		</member>
+		<member name="curl_1_amount" type="float" setter="set_curl_1_amount" getter="get_curl_1_amount" default="0.0">
+			Curling: the largest distance in metres that the first octave of curl noise pushes the path's shape sideways. 0 = off. The noise lies in world space, and each bank moves with the flow where it lies. A path narrow compared with [member curl_1_tiling] meanders as a whole. A wide one also gets swirling banks, so its width changes along it. Applies to roads and rivers: the carve, paint, surface mesh, simulation and scatter clearance all follow it. Both ends stay where they were placed (it fades out towards them), so branches still join their river. At most a quarter of [member curl_1_tiling] is used, more would fold the banks back on themselves.
+		</member>
+		<member name="curl_1_tiling" type="float" setter="set_curl_1_tiling" getter="get_curl_1_tiling" default="60.0">
+			Size of the first octave's swirls in metres: large = long, lazy bends; small = tight wiggles.
+		</member>
+		<member name="curl_2_amount" type="float" setter="set_curl_2_amount" getter="get_curl_2_amount" default="0.0">
+			Second octave of curling, in metres, added to the first. Use it for smaller detail on top of [member curl_1_amount], with a smaller [member curl_2_tiling].
+		</member>
+		<member name="curl_2_tiling" type="float" setter="set_curl_2_tiling" getter="get_curl_2_tiling" default="15.0">
+			Size of the second octave's swirls in metres.
+		</member>
 		<member name="depth" type="float" setter="set_depth" getter="get_depth" default="0.0">
 			Metres below the centre height in the middle of the channel. 0 = flat. Below 0 raises a ridge (a causeway).
 		</member>
@@ -154,18 +166,6 @@
 		</member>
 		<member name="point_width_offsets" type="PackedFloat32Array" setter="set_point_width_offsets" getter="get_point_width_offsets" default="PackedFloat32Array()">
 			Width offset per curve point in metres (+ wider, - narrower), added to [member width] x [member width_curve] and blended smoothly between points. Edit it in the viewport (the round knob on the edge of the selected point, or Ctrl+wheel over a point) or the toolbar's Width field. Points without an entry use 0. Adding or deleting points in the viewport keeps it in step.
-		</member>
-		<member name="width_random_min" type="float" setter="set_width_random_min" getter="get_width_random_min" default="0.0">
-			Random width variation, smallest value in metres (negative narrows). Along the path the width drifts between [member width_random_min] and [member width_random_max], changing about every [member width_random_scale] metres. Both 0 = off.
-		</member>
-		<member name="width_random_max" type="float" setter="set_width_random_max" getter="get_width_random_max" default="0.0">
-			Random width variation, largest value in metres. See [member width_random_min].
-		</member>
-		<member name="width_random_scale" type="float" setter="set_width_random_scale" getter="get_width_random_scale" default="20.0">
-			Metres along the path between random width changes: small = quick wobble, large = long, slow swells.
-		</member>
-		<member name="width_random_seed" type="int" setter="set_width_random_seed" getter="get_width_random_seed" default="0">
-			Change it for a different random width pattern (the path's name is mixed in, so two paths differ anyway).
 		</member>
 		<member name="mesh_type" type="int" setter="set_mesh_type" getter="get_mesh_type" default="0">
 			[b]None[/b] (0): no mesh. [b]Road surface[/b] (1): a ribbon over the flat width (plus [member mesh_extra_width]), [member mesh_offset] above the ground. [b]Water surface[/b] (2): a flat water surface [member water_level] above the river bed, out to where the banks rise above it. Built from the final, carved terrain after every scatter run (and after undo / redo), so it always fits the trench and your sculpting. Saved with the scene; a running game needs no rebuild.
