@@ -340,6 +340,32 @@ struct PathField {
 		std::sort(r_out.begin(), r_out.end(), [](const PathHit &l, const PathHit &r) { return l.path < r.path; });
 	}
 
+	// N4: metres from (x, z) to the nearest river's channel edge (negative inside it), looking up to about p_max away.
+	// 1e30 when no river is that close.
+	float river_edge_distance(float x, float z, float p_max) const {
+		float best = 1e30f;
+		if (paths.empty()) return best;
+		const int r = (int)std::ceil(std::max(0.f, p_max) / bucket);
+		const int bx = (int)std::floor(x / bucket), bz = (int)std::floor(z / bucket);
+		for (int dz = -r; dz <= r; dz++)
+			for (int dx = -r; dx <= r; dx++) {
+				auto it = grid.find(key(bx + dx, bz + dz));
+				if (it == grid.end()) continue;
+				for (const auto &ps : it->second) {
+					const PathDef &P = paths[ps.first];
+					if (!P.river) continue;
+					const PathSample &a = P.s[ps.second], &b = P.s[ps.second + 1];
+					const float vx = b.x - a.x, vz = b.z - a.z;
+					const float len2 = vx * vx + vz * vz;
+					float u = len2 > 1e-12f ? ((x - a.x) * vx + (z - a.z) * vz) / len2 : 0.f;
+					u = std::min(1.f, std::max(0.f, u));
+					const float px = a.x + vx * u - x, pz = a.z + vz * u - z;
+					best = std::min(best, std::sqrt(px * px + pz * pz) - (a.hw + (b.hw - a.hw) * u));
+				}
+			}
+		return best;
+	}
+
 	// Height change at (x, z) over terrain height p_base. Later paths win where they overlap.
 	float carve(float x, float z, float p_base, std::vector<PathHit> &r_tmp) const {
 		query(x, z, r_tmp);

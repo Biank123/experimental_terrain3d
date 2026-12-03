@@ -159,5 +159,71 @@
 		<member name="height_curve_to" type="float" setter="set_height_curve_to" getter="get_height_curve_to" default="100.0">
 			World height (metres) where the height curves end (the right end of their X range). Must be above [member height_curve_from].
 		</member>
+		<member name="spacing_by_size" type="float" setter="set_spacing_by_size" getter="get_spacing_by_size" default="0.0">
+			Lets small instances stand closer than [member min_spacing]: the spacing of two instances follows the larger one's size (from [member scale_min]..[member scale_max] and clumps). 0 = everyone keeps [member min_spacing] (as before), 1 = the smallest may touch. Saplings can then crowd together, but not right up against a big tree.
+		</member>
+		<member name="scale_skew" type="float" setter="set_scale_skew" getter="get_scale_skew" default="0.0">
+			How sizes are spread between [member scale_min] and [member scale_max]. 0 = evenly (as before). Higher = many small and few large instances, like a real stand of young and old plants.
+		</member>
+		<member name="slope_orientation" type="int" setter="set_slope_orientation" getter="get_slope_orientation" default="0">
+			Turns instances with the slope: [b]Random[/b] (as before), [b]Downhill[/b] (the mesh's local +Z points down the slope: fallen trees, debris) or [b]Across slope[/b] (+Z along the contour: logs that rolled, shrubs). [member yaw_random] spreads the direction (0.1 = about 18 degrees either way). Flat ground keeps a random direction.
+		</member>
+		<member name="clump_amount" type="float" setter="set_clump_amount" getter="get_clump_amount" default="0.0">
+			Share of the plants that grow in clumps instead of alone. 0 = off: evenly spread, as before. The number of plants stays the same: they move from between the clumps into them. 1 = all in clumps, nothing in between.
+		</member>
+		<member name="clump_radius" type="float" setter="set_clump_radius" getter="get_clump_radius" default="3.0">
+			Size of a clump (m).
+		</member>
+		<member name="clump_spacing" type="float" setter="set_clump_spacing" getter="get_clump_spacing" default="15.0">
+			Average distance between clump centres (m). Larger = fewer, denser clumps.
+		</member>
+		<member name="clump_size_random" type="float" setter="set_clump_size_random" getter="get_clump_size_random" default="0.5">
+			Each clump is up to this much smaller than [member clump_radius] (0.5 = between half and full size).
+		</member>
+		<member name="clump_falloff" type="float" setter="set_clump_falloff" getter="get_clump_falloff" default="0.5">
+			0 = plants evenly spread inside a clump. 1 = dense in the middle, thinning out to the edge.
+		</member>
+		<member name="clump_center_scale" type="float" setter="set_clump_center_scale" getter="get_clump_center_scale" default="0.0">
+			Plants in the middle of a clump are up to this much bigger (0.5 = 50 % bigger), fading to normal size at its edge, like a parent plant with offspring around it. 0 = off.
+		</member>
+		<member name="canopy_radius" type="float" setter="set_canopy_radius" getter="get_canopy_radius" default="0.0">
+			This layer casts shade on the layers placed after it (lower priority), within this radius of each instance (m, grows with the instance's scale). Set it on trees: about the crown's radius. 0 = casts no shade.
+		</member>
+		<member name="light" type="int" setter="set_light" getter="get_light" default="0">
+			How this layer reacts to the shade of earlier layers' [member canopy_radius]: [b]Any[/b] (off, as before), [b]Sun[/b] (thins out under canopies: grass, flowers), [b]Shade[/b] (only under canopies: ferns, moss).
+		</member>
+		<member name="light_strength" type="float" setter="set_light_strength" getter="get_light_strength" default="1.0">
+			How strongly [member light] acts. 1 = Sun plants are gone in full shade, Shade plants gone in the open; 0.5 = halved there.
+		</member>
+		<member name="slope_facing" type="int" setter="set_slope_facing" getter="get_slope_facing" default="0">
+			Prefer slopes that face the sun or face away from it. Flat ground suits both. [b]Any[/b] = off (as before).
+		</member>
+		<member name="slope_facing_strength" type="float" setter="set_slope_facing_strength" getter="get_slope_facing_strength" default="1.0">
+			How strongly [member slope_facing] acts. At 1, slopes steeper than about 20 degrees facing the wrong way get nothing.
+		</member>
+		<member name="sun_azimuth_degrees" type="float" setter="set_sun_azimuth_degrees" getter="get_sun_azimuth_degrees" default="180.0">
+			Direction of the midday sun for [member slope_facing], in degrees clockwise from north (-Z). 180 = south (+Z), as in the northern hemisphere; 0 for the southern.
+		</member>
+		<member name="moisture" type="int" setter="set_moisture" getter="get_moisture" default="0">
+			Prefer wet or dry ground: [b]Any[/b] (off, as before), [b]Wet[/b] (hollows, gullies and river banks: willows, ferns, reeds), [b]Dry[/b] (ridges and knolls, not by rivers). Worked out from the terrain's shape and the rivers (TerrainPath with a river type), nothing to paint.
+		</member>
+		<member name="moisture_strength" type="float" setter="set_moisture_strength" getter="get_moisture_strength" default="1.0">
+			How strongly [member moisture] acts (0..1).
+		</member>
+		<member name="moisture_range" type="float" setter="set_moisture_range" getter="get_moisture_range" default="15.0">
+			Size of the hollows and ridges that count, and how far from a river the ground is still wet (m). Larger = broad valleys; smaller = small dips.
+		</member>
+		<member name="edge_preference" type="int" setter="set_edge_preference" getter="get_edge_preference" default="0">
+			Where in the area this layer grows, by distance from the area's outline: [b]Anywhere[/b] (off, as before), [b]Near the edge[/b] (a belt of shrubs and young trees along a forest edge), [b]Away from the edge[/b] (big trees thin out toward the edge). Only inside [TerrainArea]s, not when the node scatters the whole terrain.
+		</member>
+		<member name="edge_band" type="float" setter="set_edge_band" getter="get_edge_band" default="10.0">
+			Width of the edge belt (m) for [member edge_preference] and [member edge_lean_degrees].
+		</member>
+		<member name="edge_strength" type="float" setter="set_edge_strength" getter="get_edge_strength" default="1.0">
+			How strongly [member edge_preference] acts (0..1).
+		</member>
+		<member name="edge_lean_degrees" type="float" setter="set_edge_lean_degrees" getter="get_edge_lean_degrees" default="0.0">
+			Instances near the area's outline lean outward, toward the open side and the light, by up to this angle at the outline, fading to upright over [member edge_band]. 0 = off.
+		</member>
 	</members>
 </class>

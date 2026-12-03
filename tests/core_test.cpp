@@ -2410,6 +2410,225 @@ int main() {
 		CHECK(!Q.run(15.f, 12.f, [&](float) { return ++n < 3; }) && n == 3, "patch: can be cancelled");
 	}
 
+	// N1-N6: natural placement (clumps, sizes, light, slope facing, moisture, edges, slope orientation)
+	{
+		auto run = [&](Scene &sc_, int li, int c0, int c1) {
+			std::vector<Instance> out;
+			CellGenerator g(sc_);
+			for (int cz = c0; cz < c1; cz++)
+				for (int cx = c0; cx < c1; cx++) {
+					CellResult r = g.generate(cx, cz);
+					out.insert(out.end(), r.per_layer[li].begin(), r.per_layer[li].end());
+				}
+			return out;
+		};
+		auto scale_of = [](const Instance &in) { return std::sqrt(in.b[0] * in.b[0] + in.b[1] * in.b[1] + in.b[2] * in.b[2]); };
+		// counts in 4 m bins over [32, 224)^2: variance / mean (1 = random, > 1 = clumped)
+		auto dispersion = [](const std::vector<Instance> &v) {
+			std::vector<int> bins(48 * 48, 0);
+			for (const Instance &in : v) {
+				const int i = (int)((in.gx - 32.f) / 4.f), j = (int)((in.gz - 32.f) / 4.f);
+				if (i >= 0 && j >= 0 && i < 48 && j < 48) bins[j * 48 + i]++;
+			}
+			double m = 0, q = 0;
+			for (int b : bins) m += b;
+			m /= bins.size();
+			for (int b : bins) q += (b - m) * (b - m);
+			return q / bins.size() / std::max(1e-9, m);
+		};
+		LayerParams base; base.name = "plants"; base.seed = 7; base.density = 0.5f; base.footprint = 0.2f; base.mesh_ids = { 0 };
+		Scene s1; s1.terrain = &tv; s1.layers = { base };
+		const std::vector<Instance> even = run(s1, 0, 1, 7);
+		LayerParams cl = base; cl.clump_amount = 1.f; cl.clump_radius = 3.f; cl.clump_spacing = 12.f; cl.clump_center_scale = 0.6f;
+		Scene s2; s2.terrain = &tv; s2.layers = { cl };
+		const std::vector<Instance> clumped = run(s2, 0, 1, 7);
+		const double de = dispersion(even), dc = dispersion(clumped);
+		printf("      clumps: %zu instances evenly, %zu in clumps; dispersion %.2f -> %.2f\n", even.size(), clumped.size(), de, dc);
+		CHECK(std::fabs((double)clumped.size() / even.size() - 1.0) < 0.08, "clumps: about as many plants as without clumps");
+		CHECK(de < 1.4 && dc > 3.0, "clumps: plants gather in groups (bin counts far more uneven)");
+		// bigger in the middle: compare with the clump field
+		double in_mid = 0, n_mid = 0, at_edge = 0, n_edge = 0;
+		for (const Instance &in : clumped) {
+			float d, m;
+			clump_at(cl, in.gx, in.gz, d, m);
+			if (m > 1.4f) { in_mid += scale_of(in); n_mid++; }
+			else if (m < 1.05f) { at_edge += scale_of(in); n_edge++; }
+		}
+		CHECK(n_mid > 0 && n_edge > 0 && in_mid / n_mid > 1.3 * at_edge / n_edge, "clumps: plants in a clump's middle are bigger");
+		LayerParams half = cl; half.clump_amount = 0.5f; half.clump_center_scale = 0.f;
+		Scene s3; s3.terrain = &tv; s3.layers = { half };
+		const double dh = dispersion(run(s3, 0, 1, 7));
+		CHECK(dh > de && dh < dc, "clumps: half the amount is in between");
+
+		// N2 sizes
+		LayerParams sk = base; sk.scale_min = 0.5f; sk.scale_max = 2.f; sk.scale_skew = 1.f;
+		LayerParams un = sk; un.scale_skew = 0.f;
+		Scene s4; s4.terrain = &tv; s4.layers = { un };
+		Scene s5; s5.terrain = &tv; s5.layers = { sk };
+		double mu = 0, ms = 0;
+		const auto vu = run(s4, 0, 2, 4), vs_ = run(s5, 0, 2, 4);
+		for (auto &in : vu) mu += scale_of(in);
+		for (auto &in : vs_) ms += scale_of(in);
+		mu /= vu.size();
+		ms /= vs_.size();
+		printf("      scale_skew: mean scale %.2f -> %.2f\n", mu, ms);
+		CHECK(vu.size() == vs_.size() && ms < mu - 0.3, "scale_skew: many small, few large (same positions)");
+		LayerParams sp = base; sp.density = 0.3f; sp.min_spacing = 3.f; sp.scale_min = 0.3f; sp.scale_max = 1.5f; sp.spacing_by_size = 1.f; sp.footprint = 0.01f;
+		LayerParams sp0 = sp; sp0.spacing_by_size = 0.f;
+		Scene s6; s6.terrain = &tv; s6.layers = { sp };
+		Scene s7; s7.terrain = &tv; s7.layers = { sp0 };
+		const auto v6 = run(s6, 0, 2, 5), v7 = run(s7, 0, 2, 5);
+		int bad = 0, close_small = 0;
+		for (size_t i = 0; i < v6.size(); i++)
+			for (size_t j = i + 1; j < v6.size(); j++) {
+				const float d = std::hypot(v6[i].gx - v6[j].gx, v6[i].gz - v6[j].gz);
+				const float lim = 3.f * std::max(scale_of(v6[i]), scale_of(v6[j])) / 1.5f;
+				if (d < lim - 1e-3f) bad++;
+				if (d < 1.5f) close_small++;
+			}
+		printf("      spacing_by_size: %zu -> %zu instances, %d pairs closer than 1.5 m, %d too close\n", v7.size(), v6.size(), close_small, bad);
+		CHECK(bad == 0 && close_small > 0 && v6.size() > v7.size(), "spacing_by_size: small ones stand closer, never closer than the larger one's spacing");
+
+		// N3 light: trees with canopies; sun plants thin out under them, shade plants only grow there
+		LayerParams tr; tr.name = "trees"; tr.seed = 3; tr.density = 0.01f; tr.min_spacing = 8.f; tr.footprint = 0.5f; tr.mesh_ids = { 1 }; tr.canopy = 4.f;
+		LayerParams sun = base; sun.name = "sun"; sun.density = 1.f; sun.light = 1;
+		LayerParams shade = base; shade.name = "shade"; shade.seed = 8; shade.density = 1.f; shade.light = 2;
+		Scene s8; s8.terrain = &tv; s8.layers = { tr, sun, shade };
+		std::vector<Instance> trees_, suns, shades;
+		{
+			CellGenerator g(s8);
+			for (int cz = 2; cz < 5; cz++)
+				for (int cx = 2; cx < 5; cx++) {
+					CellResult r = g.generate(cx, cz);
+					trees_.insert(trees_.end(), r.per_layer[0].begin(), r.per_layer[0].end());
+					suns.insert(suns.end(), r.per_layer[1].begin(), r.per_layer[1].end());
+					shades.insert(shades.end(), r.per_layer[2].begin(), r.per_layer[2].end());
+				}
+		}
+		// p_frac 0.6: the crown's fully shaded core, 1: the whole crown. Only the middle of the area counts: trees of the
+		// cells around it are not in trees_.
+		auto under = [&](const Instance &in, float p_frac) {
+			for (const Instance &t : trees_)
+				if (std::hypot(t.gx - in.gx, t.gz - in.gz) < p_frac * 4.f * (t.r / 0.5f)) return true;
+			return false;
+		};
+		auto middle = [](const Instance &in) { return in.gx > 76.f && in.gx < 148.f && in.gz > 76.f && in.gz < 148.f; };
+		int sun_core = 0, sun_n = 0, shade_out = 0, shade_n = 0;
+		for (auto &in : suns) if (middle(in)) { sun_n++; sun_core += under(in, 0.6f); }
+		for (auto &in : shades) if (middle(in)) { shade_n++; shade_out += !under(in, 1.f); }
+		printf("      light: %zu trees; sun plants %d (%d in a crown's shaded core), shade plants %d (%d outside every crown)\n", trees_.size(), sun_n, sun_core, shade_n, shade_out);
+		CHECK(trees_.size() > 10 && sun_n > 1000 && sun_core == 0, "light: sun plants keep out of the crowns' shade");
+		CHECK(shade_n > 50 && shade_out == 0, "light: shade plants only under the crowns");
+
+		// N3 slope facing: the sun in the south (+Z): normals with nz > 0 face it
+		LayerParams fs = base; fs.density = 1.f; fs.aspect = 1;
+		LayerParams fa = fs; fa.aspect = 2;
+		Scene s9; s9.terrain = &tv; s9.layers = { fs };
+		Scene s10; s10.terrain = &tv; s10.layers = { fa };
+		auto mean_nz = [&](Scene &sc_) {
+			double sum = 0;
+			const auto v = run(sc_, 0, 1, 7);
+			TerrainView::Cursor cur;
+			for (auto &in : v) {
+				TerrainSample t;
+				sample_terrain(tv, in.gx, in.gz, t, cur);
+				sum += t.nz;
+			}
+			return sum / std::max<size_t>(1, v.size());
+		};
+		const double nz_toward = mean_nz(s9), nz_away = mean_nz(s10);
+		printf("      slope facing: mean normal z %.3f (toward the sun) / %.3f (away)\n", nz_toward, nz_away);
+		CHECK(nz_toward > 0.03 && nz_away < -0.03, "slope facing: toward the sun on south slopes, away on north slopes");
+
+		// N4 moisture: wet plants in hollows and near a river, dry ones on the crests
+		LayerParams wet = base; wet.density = 1.f; wet.moisture = 1; wet.moisture_range = 20.f;
+		LayerParams dry = wet; dry.moisture = 2;
+		Scene s11; s11.terrain = &tv; s11.layers = { wet };
+		Scene s12; s12.terrain = &tv; s12.layers = { dry };
+		auto mean_h = [&](const std::vector<Instance> &v) { double h = 0; for (auto &in : v) h += in.gy; return h / std::max<size_t>(1, v.size()); };
+		const auto vw = run(s11, 0, 1, 7), vd = run(s12, 0, 1, 7);
+		printf("      moisture: wet %zu at mean height %.2f m, dry %zu at %.2f m\n", vw.size(), mean_h(vw), vd.size(), mean_h(vd));
+		CHECK(mean_h(vw) < -2.0 && mean_h(vd) > 1.0, "moisture: wet plants in the hollows, dry ones on the crests");
+		auto rf = std::make_shared<PathField>();
+		PathDef river; river.river = true;
+		for (int k = 0; k <= 40; k++) { PathSample ps{}; ps.x = 40.f + k * 4.f; ps.z = 120.f; ps.hw = 3.f; ps.sh = 0.f; ps.wl = NAN; river.s.push_back(ps); }
+		rf->paths.push_back(river);
+		rf->build();
+		Scene s13; s13.terrain = &tv; s13.paths = rf; LayerParams wr = wet; wr.path_rule = 1; s13.layers = { wr };
+		int near_r = 0, far_r = 0;
+		for (auto &in : run(s13, 0, 1, 7))
+			if (in.gx > 50.f && in.gx < 190.f) {
+				const float dz = std::fabs(in.gz - 120.f);
+				if (dz < 10.f) near_r++;
+				else if (dz < 30.f) far_r++;
+			}
+		// per metre of width: the near band is 20 m wide (both banks), the far one 40 m
+		printf("      moisture: river: %.0f wet plants per m of width within 10 m of the channel, %.0f at 10-30 m\n", near_r / 20.0, far_r / 40.0);
+		CHECK(near_r / 20.0 > 1.5 * far_r / 40.0, "moisture: wet plants crowd along a river");
+
+		// N5 edges and lean
+		std::vector<std::pair<float, float>> sq = { { 40, 40 }, { 200, 40 }, { 200, 200 }, { 40, 200 } };
+		LayerParams ne = base; ne.density = 1.f; ne.edge = 1; ne.edge_band = 10.f;
+		LayerParams ae = ne; ae.edge = 2;
+		LayerParams ln = base; ln.density = 0.2f; ln.edge_lean = 0.3f; ln.edge_band = 10.f;
+		auto edge_d = [](const Instance &in) { return std::min({ in.gx - 40.f, 200.f - in.gx, in.gz - 40.f, 200.f - in.gz }); };
+		Scene s14; s14.terrain = &tv; s14.region = build_mask(sq, 0.f, 0.5f, true); s14.layers = { ne };
+		Scene s15 = s14; s15.layers = { ae };
+		Scene s16 = s14; s16.layers = { ln };
+		int ne_in = 0, ae_in = 0;
+		const auto v14 = run(s14, 0, 1, 7), v15 = run(s15, 0, 1, 7);
+		for (auto &in : v14) ne_in += edge_d(in) < 10.f;
+		for (auto &in : v15) ae_in += edge_d(in) < 10.f;
+		printf("      edges: near the edge %d of %zu within 10 m; away from it %d of %zu\n", ne_in, v14.size(), ae_in, v15.size());
+		// without a preference 23 % of the square lies within 10 m of its outline
+		CHECK(ne_in == (int)v14.size() && ae_in < 0.15 * v15.size(), "edges: a belt along the outline, or keeping away from it");
+		int leaning = 0, wrong = 0, upright = 0;
+		for (auto &in : run(s16, 0, 1, 7)) {
+			const float ul = std::sqrt(in.b[3] * in.b[3] + in.b[4] * in.b[4] + in.b[5] * in.b[5]);
+			const float ux = in.b[3] / ul, uz = in.b[5] / ul;
+			const float d = edge_d(in);
+			const float ox = in.gx - 40.f == d ? -1.f : 200.f - in.gx == d ? 1.f : 0.f, oz = in.gz - 40.f == d ? -1.f : 200.f - in.gz == d ? 1.f : 0.f;
+			if (d < 2.f) { if (ux * ox + uz * oz > 0.15f) leaning++; else wrong++; }
+			if (d > 12.f && std::hypot(ux, uz) < 1e-4f) upright++;
+		}
+		printf("      edge lean: %d lean outward at the outline (%d not), %d upright inside\n", leaning, wrong, upright);
+		CHECK(leaning > 10 && wrong == 0 && upright > 100, "edge lean: outward at the outline, upright deeper inside");
+
+		// N6 slope orientation: local +Z down the slope, or along it
+		LayerParams so = base; so.yaw_random = 0.f; so.slope_orient = 1;
+		LayerParams sa = so; sa.slope_orient = 2;
+		Scene s17; s17.terrain = &tv; s17.layers = { so };
+		Scene s18; s18.terrain = &tv; s18.layers = { sa };
+		int down_ok = 0, down_n = 0, across_ok = 0, across_n = 0;
+		TerrainView::Cursor cur;
+		for (int pass = 0; pass < 2; pass++)
+			for (auto &in : run(pass ? s18 : s17, 0, 2, 4)) {
+				TerrainSample t;
+				sample_terrain(tv, in.gx, in.gz, t, cur);
+				const float hl = std::hypot(t.nx, t.nz);
+				if (hl < 0.05f) continue;
+				const float zl = std::hypot(in.b[6], in.b[8]);
+				const float dot = (in.b[6] * t.nx + in.b[8] * t.nz) / (zl * hl);
+				if (pass == 0) { down_n++; down_ok += dot > 0.99f; }
+				else { across_n++; across_ok += std::fabs(dot) < 0.02f; }
+			}
+		printf("      slope orientation: %d of %d point downhill, %d of %d lie across\n", down_ok, down_n, across_ok, across_n);
+		CHECK(down_n > 100 && down_ok == down_n && across_ok == across_n, "slope orientation: downhill / across the slope");
+
+		// cells agree at their borders with every feature on: one cell alone = the same cell in a batch
+		LayerParams all = cl; all.light = 1; all.moisture = 1; all.aspect = 1; all.edge = 1; all.min_spacing = 0.8f; all.spacing_by_size = 0.5f; all.scale_skew = 0.5f;
+		Scene s19; s19.terrain = &tv; s19.region = build_mask(sq, 4.f, 0.5f, true); s19.paths = rf; s19.layers = { tr, all };
+		CellGenerator ga(s19), gb(s19);
+		for (int k = 0; k < 9; k++) gb.generate(k % 3, k / 3);
+		const CellResult ra = ga.generate(1, 1), rb = gb.generate(1, 1); // the area's corner: on its edge
+		bool same = ra.per_layer[1].size() == rb.per_layer[1].size() && !ra.per_layer[1].empty();
+		printf("      order check: %zu alone, %zu among neighbours\n", ra.per_layer[1].size(), rb.per_layer[1].size());
+		for (size_t i = 0; i < std::min(ra.per_layer[1].size(), rb.per_layer[1].size()); i++)
+			if (std::memcmp(&ra.per_layer[1][i], &rb.per_layer[1][i], sizeof(Instance))) { printf("      first difference at %zu: (%.3f %.3f) vs (%.3f %.3f) scale %.4f vs %.4f\n", i, ra.per_layer[1][i].gx, ra.per_layer[1][i].gz, rb.per_layer[1][i].gx, rb.per_layer[1][i].gz, ra.per_layer[1][i].b[0], rb.per_layer[1][i].b[0]); break; }
+		for (size_t i = 0; same && i < ra.per_layer[1].size(); i++) same = std::memcmp(&ra.per_layer[1][i], &rb.per_layer[1][i], sizeof(Instance)) == 0;
+		CHECK(same, "natural placement: a cell comes out the same alone or among its neighbours");
+	}
+
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
 	return fails;
 }

@@ -18,7 +18,7 @@
 
 using namespace godot;
 
-std::shared_ptr<const sc::Mask> mask_from_volume(const TerrainArea *v, float p_falloff); // terrain_scatter.cpp
+std::shared_ptr<const sc::Mask> mask_from_volume(const TerrainArea *v, float p_falloff, bool p_distance = false); // terrain_scatter.cpp
 
 // Terrain3D's height is the sum of your terrain and every delta, so a base worked out from it again differs by rounding.
 // Differences below this are not a change: the cached base and result are kept.

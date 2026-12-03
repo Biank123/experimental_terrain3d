@@ -238,6 +238,8 @@ public:
 	SC_PROP(bool, footprint_from_mesh, false)
 	SC_PROP(bool, use_exclusion_raster, false) // enable for dense layers (grass): O(1) overlap lookups
 	SC_PROP(float, raster_resolution, 0.5f)
+	// N2: 0..1, small instances may stand closer than min_spacing (the larger of two decides). 0 = off.
+	SC_PROP(float, spacing_by_size, 0.f)
 
 	// Transform
 	SC_PROP(float, scale_min, 0.8f)
@@ -248,6 +250,37 @@ public:
 	SC_PROP(float, align_to_normal, 0.f)
 	SC_PROP(float, sink_depth, 0.f)
 	SC_PROP(float, color_variation, 0.f)
+	// N2: 0..1, 0 = sizes evenly between scale_min and scale_max; more = many small, few large
+	SC_PROP(float, scale_skew, 0.f)
+	// N6: 0 Random, 1 Downhill (local +Z down the slope), 2 Across slope. yaw_random spreads around it.
+	SC_PROP(int, slope_orientation, 0)
+
+	// N1 Clumps: clump_amount 0 = off (evenly spread, as before)
+	SC_PROP(float, clump_amount, 0.f)
+	SC_PROP(float, clump_radius, 3.f)
+	SC_PROP(float, clump_spacing, 15.f)
+	SC_PROP(float, clump_size_random, 0.5f)
+	SC_PROP(float, clump_falloff, 0.5f)
+	SC_PROP(float, clump_center_scale, 0.f)
+
+	// N3 Light. canopy_radius > 0: this layer shades later layers. light / slope_facing 0 = Any (off).
+	SC_PROP(float, canopy_radius, 0.f)
+	SC_PROP(int, light, 0)
+	SC_PROP(float, light_strength, 1.f)
+	SC_PROP(int, slope_facing, 0)
+	SC_PROP(float, slope_facing_strength, 1.f)
+	SC_PROP(float, sun_azimuth_degrees, 180.f)
+
+	// N4 Moisture: 0 Any (off), 1 Wet, 2 Dry
+	SC_PROP(int, moisture, 0)
+	SC_PROP(float, moisture_strength, 1.f)
+	SC_PROP(float, moisture_range, 15.f)
+
+	// N5 Edges of the area: 0 Anywhere (off), 1 Near the edge, 2 Away from the edge
+	SC_PROP(int, edge_preference, 0)
+	SC_PROP(float, edge_band, 10.f)
+	SC_PROP(float, edge_strength, 1.f)
+	SC_PROP(float, edge_lean_degrees, 0.f)
 
 	// Filters
 	SC_PROP(float, slope_min_degrees, 0.f)

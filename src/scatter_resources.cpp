@@ -19,6 +19,11 @@ using namespace godot;
 	ClassDB::bind_method(D_METHOD("get_" #NAME), &CLS::get_##NAME); \
 	ADD_PROPERTY(PropertyInfo(VT, #NAME), "set_" #NAME, "get_" #NAME);
 
+#define SC_BIND_ENUM(CLS, NAME, HINT) \
+	ClassDB::bind_method(D_METHOD("set_" #NAME, "value"), &CLS::set_##NAME); \
+	ClassDB::bind_method(D_METHOD("get_" #NAME), &CLS::get_##NAME); \
+	ADD_PROPERTY(PropertyInfo(Variant::INT, #NAME, PROPERTY_HINT_ENUM, HINT), "set_" #NAME, "get_" #NAME);
+
 #define SC_BIND_RANGE(CLS, NAME, VT, HINT) \
 	ClassDB::bind_method(D_METHOD("set_" #NAME, "value"), &CLS::set_##NAME); \
 	ClassDB::bind_method(D_METHOD("get_" #NAME), &CLS::get_##NAME); \
@@ -341,6 +346,7 @@ void ScatterLayer::_bind_methods() {
 	SC_BIND(ScatterLayer, footprint_from_mesh, Variant::BOOL)
 	SC_BIND(ScatterLayer, use_exclusion_raster, Variant::BOOL)
 	SC_BIND_RANGE(ScatterLayer, raster_resolution, Variant::FLOAT, "0.05,4,0.01,or_greater,suffix:m/px")
+	SC_BIND_RANGE(ScatterLayer, spacing_by_size, Variant::FLOAT, "0,1,0.01")
 
 	ADD_GROUP("Transform", "");
 	SC_BIND_RANGE(ScatterLayer, scale_min, Variant::FLOAT, "0.01,50,0.01,or_greater")
@@ -351,6 +357,36 @@ void ScatterLayer::_bind_methods() {
 	SC_BIND_RANGE(ScatterLayer, align_to_normal, Variant::FLOAT, "0,1,0.01")
 	SC_BIND_RANGE(ScatterLayer, sink_depth, Variant::FLOAT, "-5,5,0.01,or_less,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterLayer, color_variation, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_RANGE(ScatterLayer, scale_skew, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_ENUM(ScatterLayer, slope_orientation, "Random,Downhill,Across slope")
+
+	// N1-N5: natural placement. Everything off by default (the layer is placed as before).
+	ADD_GROUP("Clumps", "clump_");
+	SC_BIND_RANGE(ScatterLayer, clump_amount, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_RANGE(ScatterLayer, clump_radius, Variant::FLOAT, "0.1,50,0.1,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterLayer, clump_spacing, Variant::FLOAT, "0.5,200,0.1,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterLayer, clump_size_random, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_RANGE(ScatterLayer, clump_falloff, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_RANGE(ScatterLayer, clump_center_scale, Variant::FLOAT, "0,2,0.01,or_greater")
+
+	ADD_GROUP("Light", "");
+	SC_BIND_RANGE(ScatterLayer, canopy_radius, Variant::FLOAT, "0,30,0.1,or_greater,suffix:m")
+	SC_BIND_ENUM(ScatterLayer, light, "Any,Sun,Shade")
+	SC_BIND_RANGE(ScatterLayer, light_strength, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_ENUM(ScatterLayer, slope_facing, "Any,Toward the sun,Away from the sun")
+	SC_BIND_RANGE(ScatterLayer, slope_facing_strength, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_RANGE(ScatterLayer, sun_azimuth_degrees, Variant::FLOAT, "0,360,1,suffix:deg")
+
+	ADD_GROUP("Moisture", "");
+	SC_BIND_ENUM(ScatterLayer, moisture, "Any,Wet,Dry")
+	SC_BIND_RANGE(ScatterLayer, moisture_strength, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_RANGE(ScatterLayer, moisture_range, Variant::FLOAT, "2,100,0.5,or_greater,suffix:m")
+
+	ADD_GROUP("Edges", "edge_");
+	SC_BIND_ENUM(ScatterLayer, edge_preference, "Anywhere,Near the edge,Away from the edge")
+	SC_BIND_RANGE(ScatterLayer, edge_band, Variant::FLOAT, "0.5,100,0.5,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterLayer, edge_strength, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_RANGE(ScatterLayer, edge_lean_degrees, Variant::FLOAT, "0,30,0.1,suffix:deg")
 
 	ADD_GROUP("Filters", "");
 	SC_BIND_RANGE(ScatterLayer, slope_min_degrees, Variant::FLOAT, "0,90,0.1,suffix:deg")

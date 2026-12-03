@@ -11,6 +11,8 @@ node at run time.
 
 - Rule-based layers: density, slope, height, texture and noise filters, scale/rotation/tilt variation, priorities.
 - Overlap rules between layers: hard and soft avoid, attract ("branches only under trees").
+- Natural placement: clumps, many small and few large plants, shade under canopies, wet hollows and dry ridges,
+  sunny and shady slopes, forest edges (all off by default).
 - Scatter volumes with live updates as you edit, sculpt or paint, plus a low-density preview while dragging.
 - Non-destructive sculpting with Terrain3D's tools and brushes, on layers you can move, weaken, invert or delete.
 - Non-destructive terrain changes: mounds, flattening and ground paint around objects; protect areas.
@@ -143,7 +145,8 @@ them. Every action is one undo step.
 - **Inline warnings** appear above the field that causes them: no mesh, unknown IDs, inverted ranges, conflicting
   texture lists, unreachable noise thresholds, invalid overlap rules.
 
-Layer settings are grouped into **Placement**, **Transform**, **Filters**, **Collision**, **Overlap** and **Terrain**.
+Layer settings are grouped into **Placement**, **Transform**, **Clumps**, **Light**, **Moisture**, **Edges**,
+**Filters**, **Terrain**, **Collision** and **Overlap**.
 Filters include slope, height, texture (ID and weight) and noise masks. Dense layers such as grass should enable
 `use_exclusion_raster`.
 
@@ -171,6 +174,38 @@ To use several models laid out side by side in one file (for example `rocks.glb`
 
 Baking is needed because Terrain3D uses only each MeshInstance3D's mesh (not its transform) and treats several meshes
 in one scene as LODs. The import is not undoable; the generated files are ordinary scenes.
+
+### Natural placement
+
+Real plants are not spread evenly: they grow in groups, by size, in light or shade, wet or dry ground, and thicker at
+a forest's edge. Each of these is a layer setting that is **off by default**, so a layer is placed exactly as before
+until you turn one on. Turn them on one at a time and dial them in.
+
+| Group | Setting | What it does |
+|---|---|---|
+| Clumps | `clump_amount` | Share of plants that grow in clumps (0 = off, 1 = only in clumps). The number of plants stays about the same: they move into the clumps. |
+| | `clump_radius`, `clump_spacing` | Size of a clump and the average distance between clump centres (m). |
+| | `clump_size_random`, `clump_falloff` | Clumps vary in size; 0 falloff = even inside, 1 = dense middle, thin edge. |
+| | `clump_center_scale` | Plants in a clump's middle are up to this much bigger (0.5 = +50 %), like a parent with its offspring. |
+| Transform | `scale_skew` | Many small and few large instances instead of sizes spread evenly between `scale_min` and `scale_max`. |
+| | `slope_orientation` | Turn instances down the slope or across it (logs, debris). `yaw_random` spreads around that direction. |
+| Placement | `spacing_by_size` | Small instances may stand closer than `min_spacing`; the larger of two decides. |
+| Light | `canopy_radius` | Set on trees: they shade the layers placed after them within this radius (grows with scale). |
+| | `light`, `light_strength` | **Sun**: thins out under canopies (grass, flowers). **Shade**: only under canopies (ferns, moss). |
+| | `slope_facing`, `slope_facing_strength`, `sun_azimuth_degrees` | Prefer slopes facing the sun or facing away. 180° = sun in the south (northern hemisphere). Flat ground suits both. |
+| Moisture | `moisture`, `moisture_strength`, `moisture_range` | **Wet**: hollows, gullies and river banks. **Dry**: ridges and knolls. Worked out from the terrain's shape within `moisture_range` and from rivers. |
+| Edges | `edge_preference`, `edge_band`, `edge_strength` | **Near the edge** of the area (a shrub belt) or **Away from the edge** (big trees thin out toward it), within `edge_band` of the area's outline. Only inside areas. |
+| | `edge_lean_degrees` | Instances near the outline lean outward, toward the open side. |
+
+Example forest: trees with `canopy_radius` about their crown radius, `scale_skew` 0.5 and `edge_preference` **Away from
+the edge**; ferns with clumps (`clump_amount` 0.8, radius 2.5 m, spacing 9 m), `light` **Shade** and `moisture`
+**Wet**; grass with `light` **Sun** and light clumping (0.4); shrubs **Near the edge**.
+
+Notes:
+- Shade only comes from layers placed before this one (higher priority), like overlap rules.
+- With `min_spacing`, clumps can only get as tight as the spacing allows; lower it or use `spacing_by_size`.
+- Clumps make scattering a dense layer slower (about 2x for grass in a test scene): more candidates are tested.
+- Fewer of a large layer leaves room for the layers that avoid it: making ferns shade-loving can multiply the grass.
 
 ## Overlap rules
 

@@ -167,6 +167,8 @@ struct Mask {
 	float x0 = 0.f, z0 = 0.f, res = 1.f;
 	int w = 0, h = 0;
 	std::vector<uint8_t> v;
+	// N5: metres from the outline inside the shape, in decimetres (only when built with p_distance; empty otherwise)
+	std::vector<uint16_t> dist;
 	bool intersects(float ax0, float az0, float ax1, float az1) const {
 		return !(ax1 <= x0 || ax0 >= x0 + w * res || az1 <= z0 || az0 >= z0 + h * res);
 	}
@@ -175,9 +177,18 @@ struct Mask {
 		if (i < 0 || j < 0 || i >= w || j >= h) return 0.f;
 		return v[(size_t)j * w + i] * (1.f / 255.f);
 	}
+	bool has_distance() const { return !dist.empty(); }
+	// N5: metres from the outline (0 outside); -1 when the mask keeps no distance
+	float distance(float x, float z) const {
+		if (dist.empty()) return -1.f;
+		int i = (int)std::floor((x - x0) / res), j = (int)std::floor((z - z0) / res);
+		if (i < 0 || j < 0 || i >= w || j >= h) return 0.f;
+		return dist[(size_t)j * w + i] * 0.1f;
+	}
 };
 
-inline std::shared_ptr<Mask> build_mask(const std::vector<std::pair<float, float>> &poly, float falloff, float min_res = 0.5f) {
+// p_distance (N5): also keep each texel's distance to the outline (Mask::distance)
+inline std::shared_ptr<Mask> build_mask(const std::vector<std::pair<float, float>> &poly, float falloff, float min_res = 0.5f, bool p_distance = false) {
 	if (poly.size() < 3) return nullptr;
 	float minx = 1e30f, maxx = -1e30f, minz = 1e30f, maxz = -1e30f;
 	for (auto &p : poly) {
@@ -209,7 +220,7 @@ inline std::shared_ptr<Mask> build_mask(const std::vector<std::pair<float, float
 		}
 	}
 	m->v.assign((size_t)W * H, 0);
-	if (falloff <= 0.f) {
+	if (falloff <= 0.f && !p_distance) {
 		for (size_t i = 0; i < in.size(); i++) m->v[i] = in[i] ? 255 : 0;
 		return m;
 	}
@@ -230,10 +241,12 @@ inline std::shared_ptr<Mask> build_mask(const std::vector<std::pair<float, float
 			if (c == 0.f) continue;
 			c = std::min({ c, at(i + 1, j) + 1.f, at(i, j + 1) + 1.f, at(i + 1, j + 1) + D, at(i - 1, j + 1) + D });
 		}
+	if (p_distance) m->dist.assign(d.size(), 0);
 	for (size_t i = 0; i < d.size(); i++) {
 		if (!in[i]) continue;
 		float dist = std::max(0.f, (d[i] - 0.5f) * m->res);
-		m->v[i] = (uint8_t)std::lround(smoothstep(0.f, falloff, dist) * 255.f);
+		m->v[i] = falloff > 0.f ? (uint8_t)std::lround(smoothstep(0.f, falloff, dist) * 255.f) : 255;
+		if (p_distance) m->dist[i] = (uint16_t)std::min(65535L, std::lround(dist * 10.f));
 	}
 	return m;
 }
@@ -371,8 +384,57 @@ struct LayerParams {
 	std::vector<std::shared_ptr<const Footprint>> footprints; // F1: ground outline per mesh slot (null = circle)
 	float outline_extent = 0.f; // mesh units: furthest outline point of any footprint (0 = no outline)
 
+	// N1 clumps: part of the plants grow in groups around clump centres (a jittered grid clump_spacing apart). The
+	// average density stays `density`; it is moved from between the clumps into them. 0 amount = off.
+	float clump_amount = 0.f; // 0..1: share of the density that goes into clumps
+	float clump_radius = 3.f; // m
+	float clump_spacing = 15.f; // m between clump centres (on average)
+	float clump_size_random = 0.5f; // 0..1: each clump is up to this much smaller
+	float clump_falloff = 0.5f; // 0 = even inside the clump, 1 = dense centre thinning out to the edge
+	float clump_center_scale = 0.f; // plants in a clump's middle are up to this much bigger (0.5 = +50 %)
+	// N2 sizes
+	float scale_skew = 0.f; // 0..1: 0 = sizes evenly between scale_min and scale_max, more = many small, few large
+	float spacing_by_size = 0.f; // 0..1: min_spacing shrinks for small instances (the larger of a pair decides)
+	// N3 light. canopy: this layer shades later layers within canopy * instance scale (m), 0 = casts no shade.
+	float canopy = 0.f;
+	int light = 0; // 0 any, 1 sun (thins out in shade), 2 shade (only in shade)
+	float light_strength = 1.f;
+	int aspect = 0; // 0 any, 1 slopes facing the sun, 2 slopes facing away
+	float aspect_strength = 1.f;
+	float sun_azimuth = 3.14159265f; // radians clockwise from north (-Z): pi = the sun is in the south (+Z)
+	// N4 moisture: from the ground's shape (hollows wet, ridges dry) and rivers, within moisture_range metres
+	int moisture = 0; // 0 any, 1 wet, 2 dry
+	float moisture_strength = 1.f;
+	float moisture_range = 15.f;
+	// N5 edges of the area: distance from its outline
+	int edge = 0; // 0 anywhere, 1 near the edge, 2 away from the edge
+	float edge_band = 10.f; // m
+	float edge_strength = 1.f;
+	float edge_lean = 0.f; // radians: lean outward (toward the open side) near the edge, fading over edge_band
+	// N6: 0 random yaw, 1 local +Z points downhill, 2 +Z across the slope (yaw_random spreads around it)
+	int slope_orient = 0;
+
+	bool clumps_on() const { return clump_amount > 0.f && clump_radius > 0.f && clump_spacing > 0.f; }
+	// N1: the densest a clump gets, relative to the average (the smallest clump, at its centre)
+	float clump_peak() const {
+		if (!clumps_on()) return 1.f;
+		const float rmin = clump_radius * std::max(0.05f, 1.f - std::min(1.f, std::max(0.f, clump_size_random)));
+		const float shape = 1.f - (2.f / 3.f) * std::min(1.f, std::max(0.f, clump_falloff));
+		return clump_spacing * clump_spacing / (3.14159265f * rmin * rmin * shape);
+	}
+	// N1: candidates come from a grid this much denser, the clump density brings them back to the average
+	float clump_grid() const {
+		if (!clumps_on()) return 1.f;
+		const float a = std::min(1.f, clump_amount);
+		return std::max(1.f, std::min(32.f, (1.f - a) + a * 1.25f * clump_peak()));
+	}
+	// the largest scale an instance can have (N1 clumps make the middle bigger)
+	float scale_peak() const { return scale_max * (clumps_on() ? 1.f + std::max(0.f, clump_center_scale) : 1.f); }
+	// N3-N5: needs the per-candidate pass (nature_ok)
+	bool has_nature() const { return light != 0 || aspect != 0 || moisture != 0 || edge != 0; }
+
 	// derived
-	float max_radius() const { return footprint * scale_max; }
+	float max_radius() const { return footprint * scale_peak(); }
 	float influence_reach() const {
 		if (!influence.enabled) return 0.f;
 		return shape_reach(influence.shape, influence.offset, influence.falloff, influence.noise_amount);
@@ -383,7 +445,7 @@ struct LayerParams {
 	}
 	float shape_reach(int p_shape, float p_offset, float p_falloff, float p_noise) const {
 		const float sh = p_shape == 1 && outline_extent > 0.f ? outline_extent : footprint;
-		return (sh + std::max(0.f, p_offset) + std::max(0.f, p_falloff)) * scale_max + std::max(0.f, p_noise);
+		return (sh + std::max(0.f, p_offset) + std::max(0.f, p_falloff)) * scale_peak() + std::max(0.f, p_noise);
 	}
 	bool changes_ground() const { return emit && (influence.enabled || paint.enabled); }
 	bool rule_is_soft(const AvoidRule &a) const { return a.soft && !ignore_soft_rules; }
@@ -406,6 +468,34 @@ struct LayerParams {
 	}
 };
 
+// N1: the clump field at (x, z): density multiplier (1 on average over the terrain) and scale multiplier (bigger toward
+// a clump's middle). Each clump centre's kernel integrates to clump_spacing^2, one centre per clump_spacing^2: the
+// average stays exactly 1, so turning clumps on moves plants into groups without changing how many there are.
+inline void clump_at(const LayerParams &L, float x, float z, float &r_density, float &r_scale) {
+	const float S = L.clump_spacing, R = L.clump_radius;
+	const float rr = std::min(1.f, std::max(0.f, L.clump_size_random)), f = std::min(1.f, std::max(0.f, L.clump_falloff));
+	const float shape = 1.f - (2.f / 3.f) * f; // integral of the kernel over the unit disc / pi
+	const uint64_t seed = L.seed ^ 0xC1A3B5D7ull;
+	const int reach = (int)std::ceil(R / S) + 1;
+	const int ci = (int)std::floor(x / S), cj = (int)std::floor(z / S);
+	float c = 0.f, tbest = 2.f;
+	for (int dj = -reach; dj <= reach; dj++)
+		for (int di = -reach; di <= reach; di++) {
+			const uint64_t h = hash_i(seed, ci + di, cj + dj);
+			const float r = R * (1.f - rr * u01(h, 2));
+			if (r <= 1e-3f) continue;
+			const float dx = x - (float(ci + di) + u01(h, 0)) * S, dz = z - (float(cj + dj) + u01(h, 1)) * S;
+			const float d2 = dx * dx + dz * dz;
+			if (d2 >= r * r) continue;
+			const float t = std::sqrt(d2) / r, q = 1.f - t * t;
+			c += ((1.f - f) + f * q * q) * S * S / (3.14159265f * r * r * shape);
+			tbest = std::min(tbest, t);
+		}
+	const float a = std::min(1.f, std::max(0.f, L.clump_amount));
+	r_density = (1.f - a) + a * c;
+	r_scale = tbest < 1.f ? 1.f + std::max(0.f, L.clump_center_scale) * (1.f - smoothstep(0.f, 1.f, tbest)) : 1.f;
+}
+
 struct Instance {
 	float ox, oy, oz; // output origin (world, after sink)
 	float gx, gz; // ground position used for overlap tests
@@ -426,7 +516,7 @@ inline bool shape_distance(const LayerParams &L, const Instance &o, int p_shape,
 	r_s = L.footprint > 1e-6f ? o.r / L.footprint : 1.f;
 	const float wx = x - o.gx, wz = z - o.gz;
 	const float d2 = wx * wx + wz * wz;
-	const float reach = p_bound * (r_s / std::max(1e-6f, L.scale_max)) + std::max(0.f, p_noise);
+	const float reach = p_bound * (r_s / std::max(1e-6f, L.scale_peak())) + std::max(0.f, p_noise);
 	if (d2 >= reach * reach) return false; // cheap circle test first
 	const Footprint *fp = nullptr;
 	if (p_shape == 1 && o.mesh_slot >= 0 && o.mesh_slot < (int)L.footprints.size()) fp = L.footprints[o.mesh_slot].get();
@@ -725,10 +815,13 @@ private:
 		float yaw = 0.f;
 	};
 
-	// Candidates of a layer in [x0,x1) x [z0,z1) from the global jittered grid.
+	// Candidates of a layer in [x0,x1) x [z0,z1) from the global jittered grid. fn(x, z, hash, clump scale multiplier).
+	// N1: with clumps the grid is denser and each candidate is kept by the clump density there.
 	template <typename F>
 	void for_each_candidate(const LayerParams &L, float x0, float z0, float x1, float z1, F &&fn) {
-		float step = 1.f / std::sqrt(std::max(L.density * L.grid_multiplier(), 1e-6f));
+		const bool clumps = L.clumps_on();
+		const float cg = L.clump_grid();
+		float step = 1.f / std::sqrt(std::max(L.density * L.grid_multiplier() * cg, 1e-6f));
 		long long i0 = (long long)std::floor(x0 / step), i1 = (long long)std::floor(x1 / step);
 		long long j0 = (long long)std::floor(z0 / step), j1 = (long long)std::floor(z1 / step);
 		for (long long j = j0; j <= j1; j++) {
@@ -737,7 +830,13 @@ private:
 				float x = (float(i) + u01(h, 0)) * step;
 				float z = (float(j) + u01(h, 1)) * step;
 				if (x < x0 || x >= x1 || z < z0 || z >= z1) continue;
-				fn(x, z, h);
+				float cm = 1.f;
+				if (clumps) {
+					float cd;
+					clump_at(L, x, z, cd, cm);
+					if (u01(h, 16) * cg >= cd) continue;
+				}
+				fn(x, z, h, cm);
 			}
 		}
 	}
@@ -879,6 +978,92 @@ private:
 		return true;
 	}
 
+	// N3-N5: shade, slope facing, moisture and the area's edge thin the layer out (one acceptance draw for all of them).
+	bool nature_ok(const LayerParams &L, const Cand &c, const std::vector<Infl> &p_casters) {
+		float m = 1.f;
+		auto apply = [&](float p_fit, float p_strength) { // p_fit: 1 = ideal spot, 0 = unsuitable
+			m *= 1.f - std::min(1.f, std::max(0.f, p_strength)) * (1.f - std::min(1.f, std::max(0.f, p_fit)));
+		};
+		if (L.light != 0) {
+			const float sh = shade_at(c.x, c.z, p_casters);
+			apply(L.light == 1 ? 1.f - sh : sh, L.light_strength);
+		}
+		if (L.aspect != 0) {
+			// horizontal part of the ground's normal toward the sun: > 0 the slope faces the sun. Flat ground fits both.
+			const float a = c.ts.nx * std::sin(L.sun_azimuth) - c.ts.nz * std::cos(L.sun_azimuth);
+			apply(L.aspect == 1 ? 1.f + 3.f * a : 1.f - 3.f * a, L.aspect_strength);
+		}
+		if (L.moisture != 0) {
+			const float w = wetness(c.x, c.z, std::max(1.f, L.moisture_range));
+			apply(L.moisture == 1 ? smoothstep(0.35f, 0.75f, w) : 1.f - smoothstep(0.45f, 0.85f, w), L.moisture_strength);
+		}
+		if (L.edge != 0) {
+			const Mask *reg = L.has_own_masks ? L.own_region.get() : scene.region.get();
+			const float d = reg ? reg->distance(c.x, c.z) : -1.f;
+			if (d >= 0.f) {
+				const float t = smoothstep(0.f, std::max(0.1f, L.edge_band), d); // 0 at the outline, 1 deep inside
+				apply(L.edge == 1 ? 1.f - t : t, L.edge_strength);
+			}
+		}
+		return m >= 1.f || u01(c.h, 15) < m;
+	}
+
+	// N3: 0 open sky .. 1 under the canopies (overlapping canopies darken further)
+	float shade_at(float x, float z, const std::vector<Infl> &p_casters) const {
+		float lit = 1.f;
+		for (const Infl &f : p_casters) {
+			const float s = f.L->footprint > 1e-6f ? f.o->r / f.L->footprint : 1.f;
+			const float R = f.L->canopy * s;
+			const float dx = f.o->gx - x, dz = f.o->gz - z, d2 = dx * dx + dz * dz;
+			if (d2 >= R * R) continue;
+			lit *= 1.f - (1.f - smoothstep(0.6f * R, R, std::sqrt(d2)));
+		}
+		return 1.f - lit;
+	}
+
+	// N4: 0 dry .. 1 wet. A coarse grid of nodes on world-aligned positions (so neighbouring cells agree), bilinear
+	// between them. Each node: how far the ground lies below its surroundings within the range (hollows are wet, ridges
+	// dry, flat ground 0.5), and how close a river's channel is.
+	std::unordered_map<uint64_t, float> wet_memo;
+	float wet_node(int ix, int iz, float g, float R) {
+		const uint64_t key = hash_i((uint64_t)std::lround(R * 10.f), ix, iz, 41);
+		auto it = wet_memo.find(key);
+		if (it != wet_memo.end()) return it->second;
+		const float x = ix * g, z = iz * g;
+		float w = 0.5f;
+		TerrainSample ts;
+		if (sample_terrain(*scene.terrain, x, z, ts, cursor)) {
+			const float h0 = ts.y;
+			float sum = 0.f;
+			int n = 0;
+			for (int ring = 0; ring < 2; ring++)
+				for (int k = 0; k < 8; k++) {
+					const float a = 0.785398f * (k + 0.5f * ring), r = ring ? R : 0.5f * R;
+					TerrainSample q;
+					if (sample_terrain(*scene.terrain, x + r * std::cos(a), z + r * std::sin(a), q, cursor)) {
+						sum += q.y;
+						n++;
+					}
+				}
+			if (n > 0) w = 0.5f + 0.5f * std::min(1.f, std::max(-1.f, (sum / n - h0) / (0.15f * R)));
+		}
+		if (scene.paths) {
+			const float d = scene.paths->river_edge_distance(x, z, R);
+			if (d < R) w = std::max(w, 1.f - smoothstep(0.f, R, std::max(0.f, d)));
+		}
+		wet_memo.emplace(key, w);
+		return w;
+	}
+	float wetness(float x, float z, float R) {
+		const float g = std::min(8.f, std::max(0.5f, R / 8.f));
+		const float fx = x / g, fz = z / g;
+		const int ix = (int)std::floor(fx), iz = (int)std::floor(fz);
+		const float tx = fx - ix, tz = fz - iz;
+		const float a = wet_node(ix, iz, g, R), b = wet_node(ix + 1, iz, g, R);
+		const float c = wet_node(ix, iz + 1, g, R), d = wet_node(ix + 1, iz + 1, g, R);
+		return (a + (b - a) * tx) * (1.f - tz) + (c + (d - c) * tx) * tz;
+	}
+
 	// Instances of layer li emitted by cell (cx,cz). Memoised; recursion only goes to higher-priority layers.
 	const std::vector<Instance> &placed(int li, int cx, int cz) {
 		auto key = std::make_tuple(li, cx, cz);
@@ -910,28 +1095,57 @@ private:
 		std::vector<Infl> infl;
 		influences_near(li, x0 - L.min_spacing, z0 - L.min_spacing, x1 + L.min_spacing, z1 + L.min_spacing, infl, L.see_paint);
 
+		// N3: canopies of the layers placed before this one that cast shade (also around the spacing margin)
+		std::vector<Infl> casters;
+		if (L.light != 0) {
+			for (int j = 0; j < li; j++) {
+				const LayerParams &T = scene.layers[j];
+				if (T.canopy <= 0.f) continue;
+				std::vector<const Instance *> tmp;
+				obstacles_near(j, x0 - L.min_spacing, z0 - L.min_spacing, x1 + L.min_spacing, z1 + L.min_spacing, T.canopy * T.scale_peak(), tmp);
+				for (const Instance *o : tmp) casters.push_back({ o, &T });
+			}
+		}
+		auto candidate = [&](float x, float z, uint64_t h, float cm, Cand &c) {
+			c = Cand{ x, z, h, u01(h, 3), {} };
+			c.mul = cm; // N1: bigger in a clump's middle
+			return terrain_ok(L, x, z, h, c.ts, &infl) && (!L.has_nature() || nature_ok(L, c, casters));
+		};
+
 		// 1) own candidates (+ neighbours within min_spacing for blue-noise ranking)
 		std::vector<Cand> own;
-		for_each_candidate(L, x0, z0, x1, z1, [&](float x, float z, uint64_t h) {
-			Cand c{ x, z, h, u01(h, 3), {} };
-			if (terrain_ok(L, x, z, h, c.ts, &infl)) own.push_back(c);
+		for_each_candidate(L, x0, z0, x1, z1, [&](float x, float z, uint64_t h, float cm) {
+			Cand c;
+			if (candidate(x, z, h, cm, c)) own.push_back(c);
 		});
 
 		if (L.min_spacing > 0.f && !own.empty()) {
 			std::vector<Cand> near_;
 			const float m = L.min_spacing;
-			for_each_candidate(L, x0 - m, z0 - m, x1 + m, z1 + m, [&](float x, float z, uint64_t h) {
-				Cand c{ x, z, h, u01(h, 3), {} };
-				if (terrain_ok(L, x, z, h, c.ts, &infl)) near_.push_back(c);
+			for_each_candidate(L, x0 - m, z0 - m, x1 + m, z1 + m, [&](float x, float z, uint64_t h, float cm) {
+				Cand c;
+				if (candidate(x, z, h, cm, c)) near_.push_back(c);
 			});
 			const float m2 = m * m;
+			// N2: small instances may stand closer: the spacing of a pair follows the larger one's size
+			const float k = std::min(1.f, std::max(0.f, L.spacing_by_size)), peak = L.scale_peak();
+			std::vector<float> qs;
+			if (k > 0.f)
+				for (const Cand &q : near_) qs.push_back(std::min(1.f, lerp_scale(L, q.h) * q.mul / peak));
 			std::vector<Cand> kept;
 			for (const Cand &p : own) {
 				bool ok = true;
-				for (const Cand &q : near_) {
+				const float ps = k > 0.f ? std::min(1.f, lerp_scale(L, p.h) * p.mul / peak) : 1.f;
+				for (size_t qi = 0; qi < near_.size(); qi++) {
+					const Cand &q = near_[qi];
 					if (q.h == p.h) continue;
 					float dx = q.x - p.x, dz = q.z - p.z;
-					if (dx * dx + dz * dz < m2 && q.rank < p.rank) { ok = false; break; }
+					float lim = m2;
+					if (k > 0.f) {
+						const float f = 1.f - k + k * std::max(ps, qs[qi]);
+						lim = m2 * f * f;
+					}
+					if (dx * dx + dz * dz < lim && q.rank < p.rank) { ok = false; break; }
 				}
 				if (ok) kept.push_back(p);
 			}
@@ -1130,7 +1344,11 @@ private:
 		return out;
 	}
 
-	static float lerp_scale(const LayerParams &L, uint64_t h) { return L.scale_min + (L.scale_max - L.scale_min) * u01(h, 4); }
+	static float lerp_scale(const LayerParams &L, uint64_t h) {
+		float u = u01(h, 4);
+		if (L.scale_skew > 0.f) u = std::pow(u, 1.f + 4.f * std::min(1.f, L.scale_skew)); // N2: many small, few large
+		return L.scale_min + (L.scale_max - L.scale_min) * u;
+	}
 
 	Instance finalize(const LayerParams &L, const Cand &c) {
 		Instance in{};
@@ -1142,6 +1360,21 @@ private:
 			float ta = L.tilt_max * u01(c.h, 6), td = 6.2831853f * u01(c.h, 7);
 			ux += std::sin(ta) * std::cos(td);
 			uz += std::sin(ta) * std::sin(td);
+		}
+		if (L.edge_lean > 0.f) { // N5: lean toward the open side near the area's edge
+			const Mask *reg = L.has_own_masks ? L.own_region.get() : scene.region.get();
+			const float d = reg ? reg->distance(c.x, c.z) : -1.f;
+			if (d >= 0.f && d < L.edge_band) {
+				const float e = reg->res;
+				const float gx = reg->distance(c.x + e, c.z) - reg->distance(c.x - e, c.z);
+				const float gz = reg->distance(c.x, c.z + e) - reg->distance(c.x, c.z - e);
+				const float gl = std::sqrt(gx * gx + gz * gz);
+				if (gl > 1e-6f) {
+					const float lean = std::sin(L.edge_lean * (1.f - smoothstep(0.f, std::max(0.1f, L.edge_band), d)));
+					ux -= lean * gx / gl; // outward: where the distance to the outline shrinks
+					uz -= lean * gz / gl;
+				}
+			}
 		}
 		float ul = std::sqrt(ux * ux + uy * uy + uz * uz);
 		ux /= ul; uy /= ul; uz /= ul;
@@ -1155,7 +1388,21 @@ private:
 		float fx = ry * uz - rz * uy, fy = rz * ux - rx * uz, fz = rx * uy - ry * ux;
 		// yaw around up
 		// D9 orient: yaw_random then spreads around the direction (0.1 = +-18 degrees) instead of the full circle
-		float yaw = c.has_yaw ? c.yaw + 6.2831853f * L.yaw_random * (u01(c.h, 8) - 0.5f) : 6.2831853f * L.yaw_random * u01(c.h, 8);
+		bool has_yaw = c.has_yaw;
+		float yaw0 = c.yaw;
+		if (!has_yaw && L.slope_orient != 0) { // N6: along the fall line, or across it (logs, rocks, shrubs on slopes)
+			float hx = c.ts.nx, hz = c.ts.nz; // the normal's horizontal part points downhill
+			if (hx * hx + hz * hz > 3e-4f) { // steeper than about 1 degree
+				if (L.slope_orient == 2) {
+					const float t = hx;
+					hx = -hz;
+					hz = t;
+				}
+				has_yaw = true;
+				yaw0 = std::atan2(-hx, hz);
+			}
+		}
+		float yaw = has_yaw ? yaw0 + 6.2831853f * L.yaw_random * (u01(c.h, 8) - 0.5f) : 6.2831853f * L.yaw_random * u01(c.h, 8);
 		float cy = std::cos(yaw), sy = std::sin(yaw);
 		float r2x = rx * cy + fx * sy, r2y = ry * cy + fy * sy, r2z = rz * cy + fz * sy;
 		// z axis = x cross y = r2 cross up (right-handed, like Godot's Basis). The old code used up cross r2,

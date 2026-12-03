@@ -1180,6 +1180,29 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		p.height_curve_to = L.height_curve_to;
 		p.use_raster = L.use_exclusion_raster;
 		p.raster_res = L.raster_resolution;
+		// N1-N6: natural placement (all off by default)
+		p.spacing_by_size = std::min(1.f, std::max(0.f, L.spacing_by_size));
+		p.scale_skew = std::min(1.f, std::max(0.f, L.scale_skew));
+		p.slope_orient = L.slope_orientation;
+		p.clump_amount = std::min(1.f, std::max(0.f, L.clump_amount));
+		p.clump_radius = std::max(0.1f, L.clump_radius);
+		p.clump_spacing = std::max(0.5f, L.clump_spacing);
+		p.clump_size_random = L.clump_size_random;
+		p.clump_falloff = L.clump_falloff;
+		p.clump_center_scale = std::max(0.f, L.clump_center_scale);
+		p.canopy = std::max(0.f, L.canopy_radius);
+		p.light = L.light;
+		p.light_strength = L.light_strength;
+		p.aspect = L.slope_facing;
+		p.aspect_strength = L.slope_facing_strength;
+		p.sun_azimuth = Math::deg_to_rad(L.sun_azimuth_degrees);
+		p.moisture = L.moisture;
+		p.moisture_strength = L.moisture_strength;
+		p.moisture_range = std::max(2.f, L.moisture_range);
+		p.edge = L.edge_preference;
+		p.edge_band = std::max(0.5f, L.edge_band);
+		p.edge_strength = L.edge_strength;
+		p.edge_lean = Math::deg_to_rad(std::max(0.f, L.edge_lean_degrees));
 		// F1: mound / dip around each instance (editor only, and only while terrain_changes is on)
 		Ref<ScatterTerrainInfluence> ti = L.terrain_influence;
 		if (terrain_changes_active() && ti.is_valid() && ti->get_enabled() && ti->get_height() > 0.f) {
@@ -1305,6 +1328,12 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 				maxavoid = std::max(maxavoid, T.max_radius() + a.max_distance * (a.scale_with_target ? T.scale_max : 1.f));
 			}
 		}
+		// N3-N5: shade from earlier layers' canopies, the ground's shape within moisture_range and the area's outline
+		// within edge_band change this layer, so a change there re-scatters it
+		if (p.light != 0)
+			for (const sc::LayerParams &T : vs.scene.layers) maxavoid = std::max(maxavoid, T.canopy * T.scale_peak());
+		if (p.moisture != 0) maxavoid = std::max(maxavoid, 1.25f * p.moisture_range);
+		if (p.edge != 0 || p.edge_lean > 0.f) maxavoid = std::max(maxavoid, p.edge_band);
 		for (const Snapshot::LayerMask &m : snap.layer_holes)
 			if (m.names.count(p.name)) p.holes.push_back(m.mask);
 		for (const Snapshot::LayerMask &m : snap.layer_protect)
@@ -1323,12 +1352,12 @@ static std::set<std::string> names_set(const PackedStringArray &p_names, const S
 	return out;
 }
 
-std::shared_ptr<const sc::Mask> mask_from_volume(const TerrainArea *v, float p_falloff) {
+std::shared_ptr<const sc::Mask> mask_from_volume(const TerrainArea *v, float p_falloff, bool p_distance = false) {
 	PackedVector2Array poly = v->get_polygon_xz();
 	std::vector<std::pair<float, float>> pts;
 	pts.reserve(poly.size());
 	for (int i = 0; i < poly.size(); i++) pts.push_back({ poly[i].x, poly[i].y });
-	return sc::build_mask(pts, p_falloff);
+	return sc::build_mask(pts, p_falloff, 0.5f, p_distance);
 }
 
 // D3: a path's centre line as the core needs it. With p_terrain the target heights are worked out on it (the terrain
@@ -1704,7 +1733,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 	} else {
 		for (TerrainArea *v : pos) {
 			Ref<ScatterProfile> prof = v->get_profile().is_valid() ? v->get_profile() : profile;
-			auto m = mask_from_volume(v, v->get_edge_falloff());
+			auto m = mask_from_volume(v, v->get_edge_falloff(), true); // N5: keeps the distance to the outline
 			if (!m) {
 				if (!quiet_build) UtilityFunctions::push_warning("TerrainScatter: volume '", v->get_name(), "' needs at least 3 curve points.");
 				continue;
