@@ -186,6 +186,12 @@
 		<member name="clump_center_scale" type="float" setter="set_clump_center_scale" getter="get_clump_center_scale" default="0.0">
 			Plants in the middle of a clump are up to this much bigger (0.5 = 50 % bigger), fading to normal size at its edge, like a parent plant with offspring around it. 0 = off.
 		</member>
+		<member name="clump_shape_noise" type="float" setter="set_clump_shape_noise" getter="get_clump_shape_noise" default="0.0">
+			How irregular each clump's outline is. 0 = round (as before). Higher = stretched and lobed shapes, each clump its own; at 1 the outline reaches from almost the middle to twice [member clump_radius].
+		</member>
+		<member name="clump_count_random" type="float" setter="set_clump_count_random" getter="get_clump_count_random" default="0.0">
+			How much the number of plants varies from clump to clump. 0 = every clump gets about the same number (as before). 1 = most clumps are sparse and a few are packed (up to 3 times the average); the total stays the same.
+		</member>
 		<member name="canopy_radius" type="float" setter="set_canopy_radius" getter="get_canopy_radius" default="0.0">
 			This layer casts shade on the layers placed after it (lower priority), within this radius of each instance (m, grows with the instance's scale). Set it on trees: about the crown's radius. 0 = casts no shade.
 		</member>

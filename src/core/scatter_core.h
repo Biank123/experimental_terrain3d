@@ -392,6 +392,8 @@ struct LayerParams {
 	float clump_size_random = 0.5f; // 0..1: each clump is up to this much smaller
 	float clump_falloff = 0.5f; // 0 = even inside the clump, 1 = dense centre thinning out to the edge
 	float clump_center_scale = 0.f; // plants in a clump's middle are up to this much bigger (0.5 = +50 %)
+	float clump_shape_noise = 0.f; // 0..1: outlines wobble (lobed, stretched) instead of round
+	float clump_count_random = 0.f; // 0..1: how many plants each clump gets varies (many sparse, few packed)
 	// N2 sizes
 	float scale_skew = 0.f; // 0..1: 0 = sizes evenly between scale_min and scale_max, more = many small, few large
 	float spacing_by_size = 0.f; // 0..1: min_spacing shrinks for small instances (the larger of a pair decides)
@@ -420,7 +422,8 @@ struct LayerParams {
 		if (!clumps_on()) return 1.f;
 		const float rmin = clump_radius * std::max(0.05f, 1.f - std::min(1.f, std::max(0.f, clump_size_random)));
 		const float shape = 1.f - (2.f / 3.f) * std::min(1.f, std::max(0.f, clump_falloff));
-		return clump_spacing * clump_spacing / (3.14159265f * rmin * rmin * shape);
+		const float packed = 1.f + 2.f * std::min(1.f, std::max(0.f, clump_count_random)); // the fullest clump: 3x
+		return packed * clump_spacing * clump_spacing / (3.14159265f * rmin * rmin * shape);
 	}
 	// N1: candidates come from a grid this much denser, the clump density brings them back to the average
 	float clump_grid() const {
@@ -475,8 +478,11 @@ inline void clump_at(const LayerParams &L, float x, float z, float &r_density, f
 	const float S = L.clump_spacing, R = L.clump_radius;
 	const float rr = std::min(1.f, std::max(0.f, L.clump_size_random)), f = std::min(1.f, std::max(0.f, L.clump_falloff));
 	const float shape = 1.f - (2.f / 3.f) * f; // integral of the kernel over the unit disc / pi
+	const float sn = std::min(1.f, std::max(0.f, L.clump_shape_noise)), cr = std::min(1.f, std::max(0.f, L.clump_count_random));
+	// a wobbly outline r(1 + sn n(angle)) covers (1 + 0.19 sn^2) times the disc's area on average (n's mean square)
+	const float area = 1.f + 0.19f * sn * sn;
 	const uint64_t seed = L.seed ^ 0xC1A3B5D7ull;
-	const int reach = (int)std::ceil(R / S) + 1;
+	const int reach = (int)std::ceil(R * (1.f + sn) / S) + 1;
 	const int ci = (int)std::floor(x / S), cj = (int)std::floor(z / S);
 	float c = 0.f, tbest = 2.f;
 	for (int dj = -reach; dj <= reach; dj++)
@@ -486,9 +492,20 @@ inline void clump_at(const LayerParams &L, float x, float z, float &r_density, f
 			if (r <= 1e-3f) continue;
 			const float dx = x - (float(ci + di) + u01(h, 0)) * S, dz = z - (float(cj + dj) + u01(h, 1)) * S;
 			const float d2 = dx * dx + dz * dz;
-			if (d2 >= r * r) continue;
-			const float t = std::sqrt(d2) / r, q = 1.f - t * t;
-			c += ((1.f - f) + f * q * q) * S * S / (3.14159265f * r * r * shape);
+			float re = r; // the clump's radius in this direction
+			if (sn > 0.f && d2 < r * r * (1.f + sn) * (1.f + sn)) {
+				// three harmonics with this clump's own phases: 2 stretches it, 3 and 5 make lobes. n in -1..1.
+				const float a = std::atan2(dz, dx);
+				const float n = 0.5f * std::sin(2.f * a + 6.2831853f * u01(h, 4)) + 0.3f * std::sin(3.f * a + 6.2831853f * u01(h, 5)) +
+						0.2f * std::sin(5.f * a + 6.2831853f * u01(h, 6));
+				re = r * std::max(0.05f, 1.f + sn * n);
+			}
+			if (d2 >= re * re) continue;
+			const float t = std::sqrt(d2) / re, q = 1.f - t * t;
+			// each clump's share of plants: 1 on average; with count_random 3u^2 (mean 1): many sparse, a few packed
+			const float u = u01(h, 3);
+			const float w = (1.f - cr) + cr * 3.f * u * u;
+			c += w * ((1.f - f) + f * q * q) * S * S / (3.14159265f * r * r * shape * area);
 			tbest = std::min(tbest, t);
 		}
 	const float a = std::min(1.f, std::max(0.f, L.clump_amount));

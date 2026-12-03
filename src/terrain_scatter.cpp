@@ -1190,6 +1190,8 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		p.clump_size_random = L.clump_size_random;
 		p.clump_falloff = L.clump_falloff;
 		p.clump_center_scale = std::max(0.f, L.clump_center_scale);
+		p.clump_shape_noise = L.clump_shape_noise;
+		p.clump_count_random = L.clump_count_random;
 		p.canopy = std::max(0.f, L.canopy_radius);
 		p.light = L.light;
 		p.light_strength = L.light_strength;

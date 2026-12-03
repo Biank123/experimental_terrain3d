@@ -368,6 +368,8 @@ void ScatterLayer::_bind_methods() {
 	SC_BIND_RANGE(ScatterLayer, clump_size_random, Variant::FLOAT, "0,1,0.01")
 	SC_BIND_RANGE(ScatterLayer, clump_falloff, Variant::FLOAT, "0,1,0.01")
 	SC_BIND_RANGE(ScatterLayer, clump_center_scale, Variant::FLOAT, "0,2,0.01,or_greater")
+	SC_BIND_RANGE(ScatterLayer, clump_shape_noise, Variant::FLOAT, "0,1,0.01")
+	SC_BIND_RANGE(ScatterLayer, clump_count_random, Variant::FLOAT, "0,1,0.01")
 
 	ADD_GROUP("Light", "");
 	SC_BIND_RANGE(ScatterLayer, canopy_radius, Variant::FLOAT, "0,30,0.1,or_greater,suffix:m")

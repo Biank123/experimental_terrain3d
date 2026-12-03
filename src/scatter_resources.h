@@ -262,6 +262,8 @@ public:
 	SC_PROP(float, clump_size_random, 0.5f)
 	SC_PROP(float, clump_falloff, 0.5f)
 	SC_PROP(float, clump_center_scale, 0.f)
+	SC_PROP(float, clump_shape_noise, 0.f)
+	SC_PROP(float, clump_count_random, 0.f)
 
 	// N3 Light. canopy_radius > 0: this layer shades later layers. light / slope_facing 0 = Any (off).
 	SC_PROP(float, canopy_radius, 0.f)

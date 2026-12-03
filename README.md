@@ -185,8 +185,10 @@ until you turn one on. Turn them on one at a time and dial them in.
 |---|---|---|
 | Clumps | `clump_amount` | Share of plants that grow in clumps (0 = off, 1 = only in clumps). The number of plants stays about the same: they move into the clumps. |
 | | `clump_radius`, `clump_spacing` | Size of a clump and the average distance between clump centres (m). |
-| | `clump_size_random`, `clump_falloff` | Clumps vary in size; 0 falloff = even inside, 1 = dense middle, thin edge. |
+| | `clump_size_random`, `clump_falloff` | Each clump is between `clump_radius` × (1 − size random) and `clump_radius`; 0 falloff = even inside, 1 = dense middle, thin edge. |
 | | `clump_center_scale` | Plants in a clump's middle are up to this much bigger (0.5 = +50 %), like a parent with its offspring. |
+| | `clump_shape_noise` | Irregular outlines: stretched and lobed instead of round (0 = round). |
+| | `clump_count_random` | The number of plants varies per clump: many sparse, a few packed (0 = all about the same). |
 | Transform | `scale_skew` | Many small and few large instances instead of sizes spread evenly between `scale_min` and `scale_max`. |
 | | `slope_orientation` | Turn instances down the slope or across it (logs, debris). `yaw_random` spreads around that direction. |
 | Placement | `spacing_by_size` | Small instances may stand closer than `min_spacing`; the larger of two decides. |

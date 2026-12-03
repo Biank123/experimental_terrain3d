@@ -2460,6 +2460,54 @@ int main() {
 		const double dh = dispersion(run(s3, 0, 1, 7));
 		CHECK(dh > de && dh < dc, "clumps: half the amount is in between");
 
+		// N1 varied clumps: the field still averages 1 with irregular outlines and uneven plant counts
+		for (int combo = 0; combo < 4; combo++) {
+			LayerParams v = cl; v.clump_falloff = 0.5f;
+			v.clump_shape_noise = (combo & 1) ? 1.f : 0.f;
+			v.clump_count_random = (combo & 2) ? 1.f : 0.f;
+			double sum = 0;
+			int n = 0;
+			for (float z = 0.25f; z < 1200.f; z += 0.5f)
+				for (float x = 0.25f; x < 1200.f; x += 0.5f) {
+					float d, m;
+					clump_at(v, x, z, d, m);
+					sum += d;
+					n++;
+				}
+			printf("      clump field mean (shape noise %.0f, count random %.0f): %.3f\n", v.clump_shape_noise, v.clump_count_random, sum / n);
+			CHECK(std::fabs(sum / n - 1.0) < 0.03, "clumps: varied clumps keep the average density");
+		}
+		{
+			LayerParams v = cl; v.clump_size_random = 0.f; v.clump_shape_noise = 1.f;
+			const uint64_t h = hash_i(v.seed ^ 0xC1A3B5D7ull, 10, 10);
+			const float cx = (10.f + u01(h, 0)) * v.clump_spacing, cz = (10.f + u01(h, 1)) * v.clump_spacing;
+			float lo = 1e9f, hi = 0.f; // how far the clump reaches in 72 directions
+			for (int k = 0; k < 72; k++) {
+				const float a = k * 6.2831853f / 72.f;
+				float reach = 0.f;
+				for (float r = 0.05f; r < 2.f * v.clump_radius; r += 0.05f) {
+					float d, m;
+					LayerParams one = v; one.clump_amount = 1.f;
+					clump_at(one, cx + r * std::cos(a), cz + r * std::sin(a), d, m);
+					if (m > 1.f) reach = r; // inside this clump (or a neighbour; spacing 12 m keeps them apart here)
+				}
+				lo = std::min(lo, reach);
+				hi = std::max(hi, reach);
+			}
+			printf("      clump outline with shape noise 1: reaches %.2f to %.2f m (radius 3)\n", lo, hi);
+			CHECK(hi > 1.5f * lo && hi > 3.5f && lo < 2.5f, "clumps: shape noise gives irregular outlines");
+		}
+		{
+			LayerParams a0 = cl; a0.clump_center_scale = 0.f;
+			LayerParams a1 = a0; a1.clump_count_random = 1.f;
+			Scene sa; sa.terrain = &tv; sa.layers = { a0 };
+			Scene sb; sb.terrain = &tv; sb.layers = { a1 };
+			const auto va = run(sa, 0, 1, 7), vb = run(sb, 0, 1, 7);
+			const double da = dispersion(va), db = dispersion(vb);
+			printf("      clump count random: %zu -> %zu plants, dispersion %.1f -> %.1f\n", va.size(), vb.size(), da, db);
+			CHECK(std::fabs((double)vb.size() / va.size() - 1.0) < 0.08 && db > 1.3 * da, "clumps: count random makes some clumps sparse and some packed");
+		}
+
 		// N2 sizes
 		LayerParams sk = base; sk.scale_min = 0.5f; sk.scale_max = 2.f; sk.scale_skew = 1.f;
 		LayerParams un = sk; un.scale_skew = 0.f;
