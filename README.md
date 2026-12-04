@@ -11,6 +11,7 @@ node at run time.
 
 - Rule-based layers: density, slope, height, texture and noise filters, scale/rotation/tilt variation, priorities.
 - Overlap rules between layers: hard and soft avoid, attract ("branches only under trees").
+- Automatic LODs: simplified levels and baked impostors for every mesh, with switch distances from screen error.
 - Natural placement: clumps, many small and few large plants, shade under canopies, wet hollows and dry ridges,
   sunny and shady slopes, forest edges (all off by default).
 - Scatter volumes with live updates as you edit, sculpt or paint, plus a low-density preview while dragging.
@@ -208,6 +209,34 @@ Notes:
 - With `min_spacing`, clumps can only get as tight as the spacing allows; lower it or use `spacing_by_size`.
 - Clumps make scattering a dense layer slower (about 2x for grass in a test scene): more candidates are tested.
 - Fewer of a large layer leaves room for the layers that avoid it: making ferns shade-loving can multiply the grass.
+
+### Automatic LODs and impostors
+
+You don't have to make LODs for your models. Select a layer, open its **LOD** group and press **Generate LODs**. For
+every mesh of the layer this makes:
+
+- **Simplified levels** with Godot's mesh simplifier, each about half the triangles of the one before
+  (`lod_mesh_levels`).
+- **An impostor** as the last level: a card that always faces the camera and shows the object as baked from
+  `lod_impostor_views` × `lod_impostor_views` directions (albedo and normals, so it is lit and casts shadows like the
+  mesh). It is what makes distant trees and foliage cheap; simplification can't reduce leaf cards.
+- **Switch distances** worked out from screen error: each level switches in where it is at most `lod_pixel_error`
+  pixels off (1 = practically invisible). Levels the impostor beats are left out, and nothing is drawn further than
+  the mesh asset was before. Set `lod_impostor_distance` to choose where the impostor starts.
+
+Everything is saved next to the model, in `<scene folder>/<scene name>_lods/`, and the Terrain3D mesh asset is
+pointed at it. Its own scene and LOD settings are kept: **Remove** puts them back, and generating again starts from
+the original model. Collision shapes of the original scene come along. The toast lists each mesh's chain, for example
+`rock: 13381 -> 6689 (55 m) -> impostor (60 m)`.
+
+Notes:
+- The full-detail model is LOD0 and is never simplified: up close you see exactly your model, so you can afford more
+  detail there.
+- The distances grow with the layer's `scale_max` (a bigger instance shows its error further away). Large trees at
+  1 px may get their impostor only beyond the view distance; raise `lod_pixel_error` or set `lod_impostor_distance`.
+- The impostor doesn't move with wind shaders and looks flat up close; impostors are for the distance.
+- An asset with a `material_override` gets no impostor (the override would replace its material).
+- Each impostor uses two textures of about 3 MB each (12 views × 128 px, compressed).
 
 ## Overlap rules
 
@@ -656,6 +685,7 @@ Inspector tooltips and help pages are generated from `doc_classes/*.xml` at buil
 | `src/terrain_sculpt.cpp`, `src/sculpt_editor.*`, `src/sculpt_brushes.*` | Paint areas: evaluation, viewport painting and panel, brush images |
 | `src/terrain_area.*`, `src/scatter_path.*` | Areas, paths, mesh building, simulation driver |
 | `src/scatter_resources.*`, `src/scatter_presets.cpp` | Profiles, layers, rules and presets |
+| `src/scatter_lod.*`, `project/addons/terrain3d_scatter/materials/impostor.gdshader` | Generate LODs: simplified levels, impostor baking and its shader |
 | `src/scatter_collider.*` | Streaming collision |
 | `src/scatter_editor_plugin.*`, `src/scatter_outline_editor.*` | Editor plugin, toolbar, viewport outline and path editing |
 | `src/scatter_inspector.*`, `src/scatter_status.*` | Inspector plugins, status, warnings |

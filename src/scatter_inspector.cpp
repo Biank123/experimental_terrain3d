@@ -1,4 +1,5 @@
 #include "scatter_inspector.h"
+#include "scatter_lod.h"
 #include "sculpt_editor.h"
 #include "terrain_path.h"
 #include "terrain_area.h"
@@ -520,6 +521,11 @@ bool ScatterInspectorPlugin::_parse_property(Object *p_object, Variant::Type p_t
 	}
 	if (!Object::cast_to<ScatterLayer>(p_object)) return false;
 	static const char *warned[] = { "mesh_ids", "scale_max", "slope_max_degrees", "height_max", "allowed_textures", "forbidden_textures", "noise_threshold", "avoid", "attract", "ignore_soft_rules", "height_curve_to", "variant_weights", "ground_paint" };
+	if (p_name == "lod_mesh_levels") { // L1: the Generate LODs row at the top of the LOD group
+		ScatterLodTools *t = memnew(ScatterLodTools);
+		t->setup(Object::cast_to<ScatterLayer>(p_object));
+		add_custom_control(t);
+	}
 	if (p_name == "variant_weights") { // D8: the import button sits between variant_source and the weights
 		ScatterVariantImport *imp = memnew(ScatterVariantImport);
 		imp->setup(Object::cast_to<ScatterLayer>(p_object));

@@ -6,6 +6,7 @@
 #include <godot_cpp/classes/packed_scene.hpp>
 #include <godot_cpp/classes/resource.hpp>
 #include <godot_cpp/variant/array.hpp>
+#include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/packed_float32_array.hpp>
 #include <godot_cpp/variant/packed_int32_array.hpp>
 #include <godot_cpp/variant/packed_string_array.hpp>
@@ -348,6 +349,19 @@ public:
 	Array get_attract() const { return attract; }
 	// D2: soft avoid rules of this layer act like hard ones (full size, full density, no overlap).
 	SC_PROP(bool, ignore_soft_rules, false)
+
+	// L1 LOD: settings of "Generate LODs" (nothing happens until it is pressed)
+	SC_PROP(int, lod_mesh_levels, 3)
+	SC_PROP(float, lod_pixel_error, 1.f)
+	SC_PROP(bool, lod_impostor, true)
+	SC_PROP(float, lod_impostor_distance, 0.f)
+	SC_PROP(int, lod_impostor_views, 12)
+	SC_PROP(int, lod_impostor_resolution, 128)
+	SC_PROP(bool, lod_impostor_hemisphere, true)
+	SC_PROP(float, lod_impostor_inner_shade, 0.35f)
+	SC_PROP(bool, lod_compress_textures, true)
+	Dictionary generate_lods(Object *p_assets);
+	Dictionary remove_generated_lods(Object *p_assets);
 
 protected:
 	static void _bind_methods();

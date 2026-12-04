@@ -8,6 +8,22 @@
 	</description>
 	<tutorials>
 	</tutorials>
+	<methods>
+		<method name="generate_lods">
+			<return type="Dictionary" />
+			<param index="0" name="terrain_assets" type="Object" default="null" />
+			<description>
+				The [b]Generate LODs[/b] button. For every mesh of [member mesh_ids]: simplified LOD levels and an impostor, saved as [code]&lt;scene folder&gt;/&lt;scene name&gt;_lods/&lt;asset name&gt;.scn[/code] (plus the impostor's two textures), with LOD switch distances from [member lod_pixel_error]. The Terrain3D mesh asset is pointed at that scene; its own scene, LOD ranges, last LODs and fade margin are kept in its metadata. Generating again starts from the original scene. Collision shapes of the original scene are copied along. The impostor is rendered with the GPU, so this works only with a renderer (the editor, or a game window). [code]terrain_assets[/code]: a Terrain3DAssets (null = the one of the edited scene's Terrain3D). Returns [code]{ done: PackedStringArray, skipped: PackedStringArray, error }[/code].
+			</description>
+		</method>
+		<method name="remove_generated_lods">
+			<return type="Dictionary" />
+			<param index="0" name="terrain_assets" type="Object" default="null" />
+			<description>
+				The [b]Remove[/b] button: puts the meshes of this layer back on their own scenes and LOD settings. The generated files stay on disk. Returns [code]{ restored: int, error }[/code].
+			</description>
+		</method>
+	</methods>
 	<members>
 		<member name="enabled" type="bool" setter="set_enabled" getter="get_enabled" default="true">
 			Turn this layer on or off.
@@ -230,6 +246,33 @@
 		</member>
 		<member name="edge_lean_degrees" type="float" setter="set_edge_lean_degrees" getter="get_edge_lean_degrees" default="0.0">
 			Instances near the area's outline lean outward, toward the open side and the light, by up to this angle at the outline, fading to upright over [member edge_band]. 0 = off.
+		</member>
+		<member name="lod_mesh_levels" type="int" setter="set_lod_mesh_levels" getter="get_lod_mesh_levels" default="3">
+			[b]Generate LODs[/b]: how many simplified versions of each mesh to make (each about half the triangles of the one before). Levels the impostor would already replace are left out. 0 = only the impostor.
+		</member>
+		<member name="lod_pixel_error" type="float" setter="set_lod_pixel_error" getter="get_lod_pixel_error" default="1.0">
+			[b]Generate LODs[/b]: how many pixels a lower level may be off (on a 1080 px high screen, 75 degree field of view) before the next one switches in. 1 = practically invisible; higher switches sooner (faster, coarser). The distances also grow with this layer's [member scale_max].
+		</member>
+		<member name="lod_impostor" type="bool" setter="set_lod_impostor" getter="get_lod_impostor" default="true">
+			[b]Generate LODs[/b]: the last level is an impostor: a flat card that always faces the camera and shows the object as baked from many directions (albedo and normals, so it is lit and casts shadows like the mesh). Not made when the Terrain3D mesh asset has a material_override (it would replace the impostor's material).
+		</member>
+		<member name="lod_impostor_distance" type="float" setter="set_lod_impostor_distance" getter="get_lod_impostor_distance" default="0.0">
+			[b]Generate LODs[/b]: where the impostor takes over, in metres. 0 = automatic, from [member lod_pixel_error] and the size of one baked pixel. Set it when the automatic distance is beyond the view distance (large trees at 1 px).
+		</member>
+		<member name="lod_impostor_views" type="int" setter="set_lod_impostor_views" getter="get_lod_impostor_views" default="12">
+			[b]Generate LODs[/b]: the impostor is baked from views × views directions. More = smoother when walking around it, but fewer pixels per view.
+		</member>
+		<member name="lod_impostor_resolution" type="int" setter="set_lod_impostor_resolution" getter="get_lod_impostor_resolution" default="128">
+			[b]Generate LODs[/b]: pixels of each baked view. The two textures are views × resolution wide (12 × 128 = 1536 px, about 3 MB each when compressed).
+		</member>
+		<member name="lod_impostor_hemisphere" type="bool" setter="set_lod_impostor_hemisphere" getter="get_lod_impostor_hemisphere" default="true">
+			[b]Generate LODs[/b]: bake only views from above and the side (twice the detail). Turn off for objects seen from below.
+		</member>
+		<member name="lod_impostor_inner_shade" type="float" setter="set_lod_impostor_inner_shade" getter="get_lod_impostor_inner_shade" default="0.35">
+			[b]Generate LODs[/b]: foliage only (materials with transparency): the impostor's colour darkens by up to this much deep inside the silhouette, since a flat card can't shade its own crown. 0 = off.
+		</member>
+		<member name="lod_compress_textures" type="bool" setter="set_lod_compress_textures" getter="get_lod_compress_textures" default="true">
+			[b]Generate LODs[/b]: store the impostor textures compressed (BPTC or S3TC, desktop GPUs): a quarter of the video memory, slightly softer.
 		</member>
 	</members>
 </class>

@@ -10,6 +10,7 @@
 #include "scatter_editor_plugin.h"
 #include "scatter_inspector.h"
 #include "sculpt_editor.h"
+#include "scatter_lod.h"
 #include "scatter_variants.h"
 #include "scatter_status.h"
 #include "scatter_resources.h"
@@ -28,6 +29,7 @@ void initialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_INTERNAL_CLASS(ScatterAssetPicker);
 		GDREGISTER_INTERNAL_CLASS(ScatterLayerPicker);
 		GDREGISTER_INTERNAL_CLASS(ScatterVariantImport);
+		GDREGISTER_INTERNAL_CLASS(ScatterLodTools); // L1
 		GDREGISTER_INTERNAL_CLASS(ScatterLayerRow); // B5c layer list
 		GDREGISTER_INTERNAL_CLASS(ScatterLayerList);
 		GDREGISTER_INTERNAL_CLASS(SculptPanel); // E1

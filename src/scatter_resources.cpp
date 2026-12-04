@@ -9,6 +9,8 @@
 #include <godot_cpp/variant/callable_method_pointer.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include "scatter_inspector.h"
+#include "scatter_lod.h"
 #include "terrain_area.h"
 #include "terrain_scatter.h"
 
@@ -446,7 +448,23 @@ void ScatterLayer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_attract"), &ScatterLayer::get_attract);
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "attract", PROPERTY_HINT_TYPE_STRING, typed_array_hint("ScatterAttractRule")), "set_attract", "get_attract");
 	SC_BIND(ScatterLayer, ignore_soft_rules, Variant::BOOL)
+
+	ADD_GROUP("LOD", "lod_"); // L1: settings of the Generate LODs button (an editor tool; not used while scattering)
+	SC_BIND_RANGE(ScatterLayer, lod_mesh_levels, Variant::INT, "0,8,1")
+	SC_BIND_RANGE(ScatterLayer, lod_pixel_error, Variant::FLOAT, "0.25,20,0.05,or_greater,suffix:px")
+	SC_BIND(ScatterLayer, lod_impostor, Variant::BOOL)
+	SC_BIND_RANGE(ScatterLayer, lod_impostor_distance, Variant::FLOAT, "0,2000,1,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterLayer, lod_impostor_views, Variant::INT, "4,32,1")
+	SC_BIND_RANGE(ScatterLayer, lod_impostor_resolution, Variant::INT, "32,512,16,suffix:px")
+	SC_BIND(ScatterLayer, lod_impostor_hemisphere, Variant::BOOL)
+	SC_BIND_RANGE(ScatterLayer, lod_impostor_inner_shade, Variant::FLOAT, "0,1,0.01")
+	SC_BIND(ScatterLayer, lod_compress_textures, Variant::BOOL)
+	ClassDB::bind_method(D_METHOD("generate_lods", "terrain_assets"), &ScatterLayer::generate_lods, DEFVAL(Variant()));
+	ClassDB::bind_method(D_METHOD("remove_generated_lods", "terrain_assets"), &ScatterLayer::remove_generated_lods, DEFVAL(Variant()));
 }
+
+Dictionary ScatterLayer::generate_lods(Object *p_assets) { return scatter_generate_lods(this, p_assets ? p_assets : scatter_find_terrain_assets()); }
+Dictionary ScatterLayer::remove_generated_lods(Object *p_assets) { return scatter_remove_lods(this, p_assets ? p_assets : scatter_find_terrain_assets()); }
 
 void ScatterProfile::_bind_methods() {
 	SC_BIND(ScatterProfile, global_seed, Variant::INT)

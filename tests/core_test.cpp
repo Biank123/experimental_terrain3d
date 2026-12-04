@@ -1,5 +1,6 @@
 #include "../src/core/terrain_sculpt.h"
 #include "../src/core/scatter_core.h"
+#include "../src/core/auto_lod.h"
 #include "../src/core/scatter_record.h"
 #include "../src/core/collision_stream.h"
 #include "../src/core/outline_edit.h"
@@ -2675,6 +2676,58 @@ int main() {
 			if (std::memcmp(&ra.per_layer[1][i], &rb.per_layer[1][i], sizeof(Instance))) { printf("      first difference at %zu: (%.3f %.3f) vs (%.3f %.3f) scale %.4f vs %.4f\n", i, ra.per_layer[1][i].gx, ra.per_layer[1][i].gz, rb.per_layer[1][i].gx, rb.per_layer[1][i].gz, ra.per_layer[1][i].b[0], rb.per_layer[1][i].b[0]); break; }
 		for (size_t i = 0; same && i < ra.per_layer[1].size(); i++) same = std::memcmp(&ra.per_layer[1][i], &rb.per_layer[1][i], sizeof(Instance)) == 0;
 		CHECK(same, "natural placement: a cell comes out the same alone or among its neighbours");
+	}
+
+	// L1 auto LOD: impostor view mapping, view cameras, switch distances, LOD level choice
+	{
+		uint64_t h = 99;
+		float worst_full = 0.f, worst_hemi = 0.f;
+		for (int k = 0; k < 20000; k++) {
+			h = splitmix64(h);
+			V3 d = normalized(v3(u01(h, 0) * 2.f - 1.f, u01(h, 1) * 2.f - 1.f, u01(h, 2) * 2.f - 1.f));
+			float u, v;
+			oct_encode(d, false, u, v);
+			const V3 b = oct_decode(u, v, false);
+			worst_full = std::max(worst_full, std::acos(std::min(1.f, dot(d, b))));
+			V3 dh = d;
+			dh.y = std::fabs(dh.y);
+			oct_encode(dh, true, u, v);
+			worst_hemi = std::max(worst_hemi, std::acos(std::min(1.f, dot(dh, oct_decode(u, v, true)))));
+			if (std::fabs(u) > 1.0001f || std::fabs(v) > 1.0001f) worst_hemi = 9.f;
+		}
+		printf("      octahedral round trip: worst %.5f deg (sphere), %.5f deg (hemisphere)\n", worst_full * 57.29578f, worst_hemi * 57.29578f);
+		CHECK(worst_full < 0.01f && worst_hemi < 0.01f, "auto LOD: octahedral mapping round-trips (sphere and hemisphere)");
+		bool up = true, ortho = true;
+		float min_y = 1.f, max_gap = 0.f;
+		const int N = 12;
+		for (int j = 0; j < N; j++)
+			for (int i = 0; i < N; i++) {
+				const V3 d = view_direction(i, j, N, true);
+				min_y = std::min(min_y, d.y);
+				up = up && d.y >= -1e-6f;
+				V3 x, y;
+				frame_basis(d, x, y);
+				const V3 z = cross(x, y);
+				ortho = ortho && std::fabs(dot(x, y)) < 1e-4f && std::fabs(dot(x, d)) < 1e-4f && dot(z, d) > 0.9999f;
+				if (i + 1 < N) max_gap = std::max(max_gap, std::acos(std::min(1.f, dot(d, view_direction(i + 1, j, N, true)))));
+			}
+		printf("      12 x 12 hemisphere views: lowest y %.3f, largest step between neighbours %.1f deg\n", min_y, max_gap * 57.29578f);
+		CHECK(up && ortho && max_gap < 0.45f, "auto LOD: hemisphere views look from above and the side, cameras are right-handed");
+		const float d = lod_switch_distance(0.01f, 1.f);
+		printf("      1 cm of error shows as 1 px at %.2f m (1080 px, 75 deg)\n", d);
+		CHECK(std::fabs(d - 7.037f) < 0.01f && std::fabs(lod_switch_distance(0.01f, 2.f) - d / 2.f) < 1e-4f, "auto LOD: switch distance from screen error");
+		// two surfaces: a leafy one that halves down to 1/32, a trunk that stops at 1/4
+		const std::vector<int> full = { 10000, 2000 };
+		std::vector<std::vector<LodStep>> steps(2);
+		for (int k = 1; k <= 5; k++) steps[0].push_back({ 0.01f * (1 << k), 10000 >> k });
+		steps[1] = { { 0.02f, 1000 }, { 0.05f, 500 } };
+		const std::vector<LodLevel> lv = pick_lod_levels(full, steps, 6);
+		printf("      levels:");
+		for (const LodLevel &l : lv) printf(" %d idx (err %.2f)", l.indices, l.error);
+		printf("\n");
+		CHECK(lv.size() >= 3 && lv[0].indices == 5000 + 1000 && lv[1].indices == 2500 + 500 && lv[2].indices == 1250 + 500 && lv[1].error > lv[0].error,
+				"auto LOD: levels about halve, each surface simplified as far as its own chain goes");
+		CHECK(pick_lod_levels({ 300 }, { {} }, 4).empty(), "auto LOD: no levels when nothing can be simplified");
 	}
 
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
