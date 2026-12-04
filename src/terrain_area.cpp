@@ -145,9 +145,12 @@ PackedStringArray TerrainArea::_get_configuration_warnings() const {
 	if (c.is_null() || c->get_point_count() < min_points()) {
 		w.push_back(path_node ? "The path needs at least 2 points. It does nothing until it has them." : "The curve needs at least 3 points. Nothing is scattered by this volume until it has them.");
 	}
+	if (is_patch() && profile.is_null()) {
+		w.push_back("No profile assigned, so this patch only removes the layers under it. Assign the ScatterProfile to scatter in their place.");
+	}
 	if (picks_layers()) {
 		if (affected_layers.is_empty()) {
-			w.push_back(is_protect() ? "No layers are picked in affected_layers, so no layer is held back here (paths still are). Pick layers or turn affect_all_layers on." : "No layers are picked in affected_layers, so this hole does nothing. Pick layers or turn affect_all_layers on.");
+			w.push_back(is_protect() ? "No layers are picked in affected_layers, so no layer is held back here (paths still are). Pick layers or turn affect_all_layers on." : is_patch() ? "No layers are picked in affected_layers, so the patch is added on top without replacing anything. Pick layers or turn affect_all_layers on." : "No layers are picked in affected_layers, so this hole does nothing. Pick layers or turn affect_all_layers on.");
 		} else if (ts) {
 			const PackedStringArray known = ts->get_layer_choices(true);
 			PackedStringArray missing;
@@ -309,9 +312,9 @@ void TerrainArea::set_curve_data(const Array &p_data) {
 }
 
 double TerrainArea::estimate_instance_count() const {
-	if (!enabled || !is_scatter()) return 0.0;
+	if (!enabled || !(is_scatter() || is_patch())) return 0.0;
 	Ref<ScatterProfile> p = profile;
-	if (p.is_null()) {
+	if (p.is_null() && is_scatter()) { // a patch without a profile scatters nothing
 		if (TerrainScatter *ts = get_scatter()) p = ts->get_profile();
 	}
 	if (p.is_null()) return 0.0;
@@ -365,7 +368,7 @@ AABB TerrainArea::get_bounds() const {
 }
 
 void TerrainArea::set_mode(int v) {
-	v = v < 0 ? 0 : (v > 3 ? 3 : v);
+	v = v < 0 ? 0 : (v > 4 ? 4 : v);
 	if (v == mode) return;
 	mode = v;
 	update_gizmos();
@@ -390,10 +393,11 @@ PackedStringArray TerrainArea::get_layer_choices() const {
 void TerrainArea::_validate_property(PropertyInfo &p_property) const {
 	const StringName n = p_property.name;
 	bool hide = false;
-	if (n == StringName("edge_falloff") || n == StringName("profile")) hide = mode != 0;
+	if (n == StringName("edge_falloff")) hide = mode != 0 && mode != 4;
+	else if (n == StringName("profile")) hide = mode != 0 && mode != 4;
 	else if (n == StringName("feather")) hide = mode != 2 && mode != 3;
 	else if (n == StringName("also_block_scatter")) hide = mode != 2;
-	else if (n == StringName("affect_all_layers")) hide = mode != 1 && mode != 2;
+	else if (n == StringName("affect_all_layers")) hide = mode != 1 && mode != 2 && mode != 4;
 	else if (n == StringName("affected_layers")) hide = !picks_layers();
 	else if (n == StringName("amount") || n == StringName("apply_order") || n == StringName("clip_to_outline") || n == StringName("respect_protect") || n == StringName("add_regions") || n == StringName("fill_tool")) hide = mode != 3 || path_node;
 	else if (n == StringName("fill_strength") || n == StringName("fill_brush")) hide = mode != 3 || fill_tool == 0;
@@ -583,7 +587,7 @@ void TerrainArea::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_bounds"), &TerrainArea::get_bounds);
 
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "enabled"), "set_enabled", "get_enabled");
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "mode", PROPERTY_HINT_ENUM, "Scatter,Hole,Protect terrain,Paint"), "set_mode", "get_mode");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "mode", PROPERTY_HINT_ENUM, "Scatter,Hole,Protect terrain,Paint,Patch"), "set_mode", "get_mode");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "negative", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_negative", "get_negative"); // pre-D5 scenes
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "feather", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"), "set_feather", "get_feather");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "also_block_scatter"), "set_also_block_scatter", "get_also_block_scatter");

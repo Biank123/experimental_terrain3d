@@ -746,6 +746,8 @@ PackedStringArray TerrainScatter::_get_configuration_warnings() const {
 			positive++;
 			if (v->get_profile().is_valid()) volume_with_profile = true;
 		}
+		if (v->get_enabled() && v->is_patch()) positive++; // its own layer: needs no profile here
+
 	}
 	if (vols.empty() && !whole_terrain_without_volumes && find_paths().empty()) {
 		w.push_back("No TerrainArea found, so nothing is scattered. Add one as a child of this node (or enable whole_terrain_without_volumes).");
@@ -985,6 +987,7 @@ void TerrainScatter::track_volumes() {
 		AABB nb = v->get_bounds(), ob = v->get_baked_bounds();
 		rec.bounds = (ob.size == Vector3()) ? nb : ((nb.size == Vector3()) ? ob : nb.merge(ob));
 		if (v->is_scatter()) collect_owned_ids(v->get_profile().is_valid() ? v->get_profile() : profile, rec.mesh_ids);
+		else if (v->is_patch()) collect_owned_ids(v->get_profile(), rec.mesh_ids);
 		rec.mode = v->get_mode();
 		if (volume_records.find(id) == volume_records.end() && volumes_initialized) {
 			appeared = true;
@@ -1337,7 +1340,7 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		if (p.moisture != 0) maxavoid = std::max(maxavoid, 1.25f * p.moisture_range);
 		if (p.edge != 0 || p.edge_lean > 0.f) maxavoid = std::max(maxavoid, p.edge_band);
 		for (const Snapshot::LayerMask &m : snap.layer_holes)
-			if (m.names.count(p.name)) p.holes.push_back(m.mask);
+			if (m.names.count(p.name) && (m.patch < 0 || vs.patch < m.patch)) p.holes.push_back(m.mask);
 		for (const Snapshot::LayerMask &m : snap.layer_protect)
 			if (m.names.count(p.name)) p.protect.push_back(m.mask);
 		snap.dirty_margin = std::max(snap.dirty_margin, 2.f * (p.max_radius() + maxavoid + p.min_spacing) + snap.vertex_spacing);
@@ -1693,13 +1696,14 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 	Object *assets = assets_v;
 
 	// Volumes: positive ones define where to scatter, negative ones cut holes.
-	std::vector<TerrainArea *> pos, neg;
+	std::vector<TerrainArea *> pos, neg, patches;
 	size_t total_volumes = 0;
 	for (TerrainArea *v : find_volumes()) {
 		if (v->is_sculpt()) continue; // E1
 		total_volumes++;
 		if (!v->get_enabled()) continue;
 		if (v->is_scatter()) pos.push_back(v);
+		else if (v->is_patch()) patches.push_back(v);
 		else if (v->is_hole()) neg.push_back(v); // D5: protect areas only cut holes with also_block_scatter
 	}
 	std::vector<std::shared_ptr<const sc::Mask>> holes;
@@ -1709,17 +1713,29 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		if (v->get_affect_all_layers()) holes.push_back(m);
 		else snap->layer_holes.push_back({ m, names_set(v->get_affected_layers(), String()) });
 	}
+	// Patch: a hole over edge_falloff for what it replaces, the mirror of its own scene's fade-in, so the two cross-fade.
+	// It cuts every scene but its own and later patches' (index = tree order).
+	std::vector<std::pair<std::shared_ptr<const sc::Mask>, int>> patch_cuts; // for all layers
+	for (int k = 0; k < (int)patches.size(); k++) {
+		auto m = mask_from_volume(patches[k], patches[k]->get_edge_falloff());
+		if (!m) continue;
+		if (patches[k]->get_affect_all_layers()) patch_cuts.push_back({ m, k });
+		else snap->layer_holes.push_back({ m, names_set(patches[k]->get_affected_layers(), String()), k });
+	}
 	if (terrain_changes_active()) snap->protect = collect_protect_masks(terrain, &snap->protect_all, &snap->layer_protect); // D5: from every node on the terrain
 
-	auto add_scene = [&](const Ref<ScatterProfile> &prof, std::shared_ptr<const sc::Mask> region) {
+	auto add_scene = [&](const Ref<ScatterProfile> &prof, std::shared_ptr<const sc::Mask> region, int p_patch = -1) {
 		if (prof.is_null()) {
 			if (!quiet_build) UtilityFunctions::push_error("TerrainScatter: no ScatterProfile assigned (on the node or on the volume).");
 			return;
 		}
 		auto vs = std::make_unique<VolumeScene>();
+		vs->patch = p_patch;
 		vs->scene.terrain = &snap->terrain;
 		vs->scene.region = region;
 		vs->scene.holes = holes;
+		for (const auto &pc : patch_cuts)
+			if (p_patch < pc.second) vs->scene.holes.push_back(pc.first);
 		vs->scene.protect = snap->protect_all;
 		if (build_layers(*snap, assets, prof, *vs)) {
 			snap->any_influence = snap->any_influence || vs->scene.has_influence();
@@ -1731,7 +1747,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 	if (pos.empty()) {
 		// No positive volume. Only scatter the whole terrain if explicitly asked to (then minus any holes).
 		// Never do it silently: a lone negative volume used to scatter everywhere except its shape.
-		if (whole_terrain_without_volumes && (total_volumes == 0 || !neg.empty())) add_scene(profile, nullptr);
+		if (whole_terrain_without_volumes && (total_volumes == 0 || !neg.empty() || !patches.empty())) add_scene(profile, nullptr);
 	} else {
 		for (TerrainArea *v : pos) {
 			Ref<ScatterProfile> prof = v->get_profile().is_valid() ? v->get_profile() : profile;
@@ -1742,6 +1758,13 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 			}
 			add_scene(prof, m);
 		}
+	}
+	for (int k = 0; k < (int)patches.size(); k++) {
+		TerrainArea *v = patches[k];
+		const Ref<ScatterProfile> prof = v->get_profile();
+		if (prof.is_null()) continue; // no profile: only cuts (the area's warning says so)
+		auto m = mask_from_volume(v, v->get_edge_falloff(), true);
+		if (m) add_scene(prof, m, k);
 	}
 
 	// A4: every mesh id this node can own goes into the snapshot even when no volume scene is valid (disabled volume,
@@ -1881,9 +1904,9 @@ void TerrainScatter::scatter_all_impl(bool p_confirmed) {
 		int positive = 0;
 		for (TerrainArea *v : vols) {
 			AABB b = v->get_bounds();
-			UtilityFunctions::print("TerrainScatter: volume '", v->get_name(), "' ", v->get_enabled() ? "enabled" : "DISABLED", ", ", v->is_sculpt() ? "PAINT" : v->is_protect() ? (v->is_hole() ? "PROTECT TERRAIN + hole" : "PROTECT TERRAIN (still scatters, no terrain changes)") : (v->is_hole() ? "HOLE" : "positive (scatters inside)"),
+			UtilityFunctions::print("TerrainScatter: volume '", v->get_name(), "' ", v->get_enabled() ? "enabled" : "DISABLED", ", ", v->is_sculpt() ? "PAINT" : v->is_patch() ? "PATCH" : v->is_protect() ? (v->is_hole() ? "PROTECT TERRAIN + hole" : "PROTECT TERRAIN (still scatters, no terrain changes)") : (v->is_hole() ? "HOLE" : "positive (scatters inside)"),
 					", ", v->get_polygon_xz().size(), " outline points, x ", b.position.x, "..", b.position.x + b.size.x, " z ", b.position.z, "..", b.position.z + b.size.z);
-			if (v->get_enabled() && (v->is_scatter() || v->is_sculpt())) positive++;
+			if (v->get_enabled() && (v->is_scatter() || v->is_sculpt() || v->is_patch())) positive++;
 		}
 		if (vols.empty() && !whole_terrain_without_volumes)
 			UtilityFunctions::push_warning("TerrainScatter: no TerrainArea found. Add one as a CHILD of this node (or enable whole_terrain_without_volumes). Nothing scattered.");
@@ -2980,6 +3003,10 @@ void TerrainScatter::on_shape_exit(TerrainArea *p_shape) {
 	if (p_shape->is_scatter()) {
 		std::vector<int> ids;
 		collect_owned_ids(p_shape->get_profile().is_valid() ? p_shape->get_profile() : profile, ids);
+		for (int id : ids) extra_clear_ids.insert(id);
+	} else if (p_shape->is_patch()) {
+		std::vector<int> ids;
+		collect_owned_ids(p_shape->get_profile(), ids);
 		for (int id : ids) extra_clear_ids.insert(id);
 	}
 	if (p_shape->is_protect()) dirty_other_nodes(cells, "a protect-terrain area was removed");

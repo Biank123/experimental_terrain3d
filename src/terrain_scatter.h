@@ -36,6 +36,7 @@ private:
 	struct VolumeScene {
 		sc::Scene scene;
 		std::vector<std::vector<int>> layer_mesh_ids; // per sorted layer
+		int patch = -1; // Patch mode: this scene's patch, in tree order (-1: a Scatter area or the whole terrain)
 	};
 	// Everything a batch needs, immutable once the jobs start.
 	struct Snapshot {
@@ -59,6 +60,7 @@ private:
 		struct LayerMask { // hole and protect areas limited to some of this node's layers
 			std::shared_ptr<const sc::Mask> mask;
 			std::set<std::string> names;
+			int patch = -1; // a patch's cut: skips its own scene and later patches' scenes (-1: a hole, cuts all)
 		};
 		std::vector<LayerMask> layer_holes, layer_protect;
 		bool any_influence = false;

@@ -125,6 +125,7 @@
 			[b]Hole[/b] (1): nothing is scattered inside (paths, clearings, buildings). Holes have a hard edge and only apply together with a Scatter volume.
 			[b]Protect terrain[/b] (2): no TerrainScatter on this terrain changes the terrain inside (mounds, dips, and later paths and paint), wherever this volume sits in the scene. Use it to guard terrain you sculpted by hand. Scattering still happens inside unless [member also_block_scatter] is on. Drawn in blue.
 			[b]Paint[/b] (3, called Sculpt in 0.3.0): shapes and paints the terrain with brush strokes that are stored in this node and replayed on the ground under it, so they can be moved, scaled ([member amount]) or deleted at any time, and paths over them come and go cleanly. Nothing is scattered. Drawn in orange.
+			[b]Patch[/b] (4): a Hole and a Scatter area in one. The layers under it (all of this node's layers, or the ones ticked in [member affected_layers]) are removed inside and the layers of its own [member profile] are scattered there instead, cross-fading over [member edge_falloff]. Where patches overlap, the later one in the scene tree wins. Drawn in purple.
 			The inspector shows only the settings of the chosen mode.
 		</member>
 		<member name="feather" type="float" setter="set_feather" getter="get_feather" default="4.0">
@@ -134,7 +135,7 @@
 			Protect terrain only. Also acts as a Hole: nothing is scattered inside.
 		</member>
 		<member name="affect_all_layers" type="bool" setter="set_affect_all_layers" getter="get_affect_all_layers" default="true">
-			Hole and Protect terrain. On: the area affects every layer. Off: only the layers ticked in [member affected_layers].
+			Hole, Protect terrain and Patch. On: the area affects every layer. Off: only the layers ticked in [member affected_layers].
 		</member>
 		<member name="affected_layers" type="PackedStringArray" setter="set_affected_layers" getter="get_affected_layers" default="PackedStringArray()">
 			The layers this area affects when [member affect_all_layers] is off, by name. A Hole removes only these layers. Protect terrain holds back only the mounds, dips and ground paint of these layers, and with [member also_block_scatter] removes only these layers; paths (and paint areas with [member respect_protect]) are always held back. A Protect terrain area can also list layers of other TerrainScatter nodes on the terrain, as [code]&lt;node&gt;/&lt;layer&gt;[/code]. Renaming a layer in the layer list updates this; renaming a TerrainScatter does not.
@@ -143,10 +144,10 @@
 			Deprecated, use [member mode]. [code]true[/code] = Hole. Scenes saved before [member mode] existed load with it, then save [member mode] instead.
 		</member>
 		<member name="edge_falloff" type="float" setter="set_edge_falloff" getter="get_edge_falloff" default="3.0">
-			Distance in metres over which density fades to zero toward the edge. 0 = hard edge.
+			Scatter and Patch. Distance in metres over which density fades to zero toward the edge. 0 = hard edge. In a Patch, the replaced layers fade out over the same distance, so the two blend.
 		</member>
-		<member name="profile" type="ScatterProfile" setter="set_profile" getter="get_profile" default="null">
-			The layers used inside this shape. Leave empty to use the [TerrainScatter]'s profile.
+<member name="profile" type="ScatterProfile" setter="set_profile" getter="get_profile" default="null">
+			Scatter: the layers used inside this shape; leave empty to use the [TerrainScatter]'s profile. Patch: the layers scattered in place of the removed ones; empty = the patch only removes.
 		</member>
 		<member name="scatter_node" type="NodePath" setter="set_scatter_node" getter="get_scatter_node" default="NodePath(&quot;&quot;)">
 			The [TerrainScatter] this volume belongs to. Empty = the nearest TerrainScatter above it in the scene tree (the usual case). Set it to keep a volume elsewhere in the scene, or to give a volume that sits under one TerrainScatter to another one.

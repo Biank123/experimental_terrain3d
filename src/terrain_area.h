@@ -54,14 +54,14 @@ private:
 	float surface_offset = 0.5f; // D1: points and outline sit this far above the terrain
 	bool tilt_warned = false;
 	bool enabled = true;
-	int mode = 0; // D5: 0 Scatter, 1 Hole, 2 Protect terrain, 3 Sculpt (E1)
+	int mode = 0; // D5: 0 Scatter, 1 Hole, 2 Protect terrain, 3 Sculpt (E1), 4 Patch (a hole for the picked layers + its profile)
 	float feather = 4.f; // D5: protect fades out over this many metres inside the edge
 	bool also_block_scatter = false; // D5: a protect area that is also a hole
 	// hole and protect: for every layer, or only for the ones in affected_layers (names, "<node>/<layer>" for other nodes)
 	bool affect_all_layers = true;
 	PackedStringArray affected_layers;
 	float edge_falloff = 3.f;
-	Ref<ScatterProfile> profile; // null = use the parent TerrainScatter's profile
+	Ref<ScatterProfile> profile; // Scatter: null = use the parent TerrainScatter's profile. Patch: what replaces (null = nothing)
 	NodePath scatter_node; // D7: the TerrainScatter this volume belongs to (empty = nearest TerrainScatter ancestor)
 	AABB baked_bounds; // last scattered footprint, so moving/shrinking the volume clears what it left behind
 	float shape_radius = 10.f; // used by reset_to_circle / the reset button
@@ -109,6 +109,9 @@ public:
 	bool is_scatter() const { return mode == 0 && !path_node; }
 	bool is_hole() const { return !path_node && (mode == 1 || (mode == 2 && also_block_scatter)); }
 	bool is_protect() const { return mode == 2 && !path_node; }
+	// Patch: cuts the picked layers (or all of this node's layers) like a hole and scatters its own `profile` inside
+	// instead. The two cross-fade over edge_falloff. A later patch (tree order) replaces an earlier one where they overlap.
+	bool is_patch() const { return mode == 4 && !path_node; }
 	// D3: a TerrainPath (open centre line) rather than an area
 	bool is_path() const { return path_node; }
 	// D3: extra metres around the curve that its footprint covers (a path's width and shoulders)
@@ -125,7 +128,7 @@ public:
 	bool get_affect_all_layers() const { return affect_all_layers; }
 	void set_affected_layers(const PackedStringArray &v) { affected_layers = v; notify_changed(); refresh_warnings(); }
 	PackedStringArray get_affected_layers() const { return affected_layers; }
-	bool picks_layers() const { return (mode == 1 || mode == 2) && !path_node && !affect_all_layers; }
+	bool picks_layers() const { return (mode == 1 || mode == 2 || mode == 4) && !path_node && !affect_all_layers; }
 	PackedStringArray get_layer_choices() const; // what affected_layers can hold
 	// E1
 	std::shared_ptr<SculptCache> sculpt_cache;
