@@ -46,9 +46,10 @@ uniform float edge_speed : hint_range(0.0, 1.0) = 0.3;
 uniform float flow_cycle = 1.6;
 /** How much faster (and rougher) the water gets on steep stretches. */
 uniform float steep_speedup : hint_range(0.0, 4.0) = 1.5;
-/** The fastest the waves and foam are moved (m/s). Faster water (falls, simulated rapids) would stretch them into streaks; it
-shows as more whitewater and choppier waves instead. */
-uniform float max_flow_speed : hint_range(0.5, 10.0) = 2.5;
+/** The fastest the waves and foam are moved (m/s); faster water shows as more whitewater and choppier waves instead. They are
+moved at fixed speeds (0, 0.8, 2.2 and 6 m/s) blended by the local speed, so fast water no longer tears the pattern into
+streaks and needs no low limit. */
+uniform float max_flow_speed : hint_range(0.5, 10.0) = 8.0;
 
 group_uniforms surface;
 uniform float roughness : hint_range(0.0, 1.0) = 0.025;
@@ -197,6 +198,19 @@ float fall_strands(float p_h, float p_y, float p_t) {
 
 // A normal map moved along p_flow (uv units per cycle) in two phases half a cycle apart, crossfaded, so the speed
 // may change across the river without the pattern stretching forever. Returns -1..1.
+// the foam streak pattern moved by p_flow over the cycle p_t (two phases crossfaded, then restored to full contrast)
+vec3 streak_moved(vec2 p_uv, vec2 p_flow, float p_t, vec2 p_dir, float p_stretch) {
+	float p0 = fract(p_t), p1 = fract(p_t + 0.5);
+	float w0 = 1.0 - abs(1.0 - 2.0 * p0);
+	vec3 pat = mix(foam_pattern(p_uv - p_flow * p1 + vec2(3.7, 6.1), p_dir, p_stretch), foam_pattern(p_uv - p_flow * p0, p_dir, p_stretch), w0);
+	return clamp((pat - 0.5) / max(0.5, sqrt(w0 * w0 + (1.0 - w0) * (1.0 - w0))) + 0.5, 0.0, 1.0); // crossfading flattens it half way
+}
+
+// the bubbles moved by p_flow over the cycle p_t: (phase a raft, wall, phase b raft, wall)
+vec4 bubbles_moved(vec2 p_uv, vec2 p_flow, float p_t) {
+	return vec4(foam_bubbles(p_uv - p_flow * fract(p_t)), foam_bubbles(p_uv - p_flow * fract(p_t + 0.5) + vec2(3.7, 6.1)));
+}
+
 vec3 flow_normal(sampler2D p_tex, vec2 p_uv, vec2 p_flow, float p_t, float p_scale) {
 	float p0 = fract(p_t);
 	float p1 = fract(p_t + 0.5);
@@ -223,15 +237,26 @@ void fragment() {
 	fdir = vec2(fdir.x * cos(turn) - fdir.y * sin(turn), fdir.x * sin(turn) + fdir.y * cos(turn));
 	float speed = simulated ? -fspeed * flow_speed_mult :
 							  flow_speed * flow_speed_mult * fspeed * mix(edge_speed, 1.0, COLOR.a) * (1.0 + steep * steep_speedup);
-	// moved at most max_flow_speed: where fast water changes speed from vertex to vertex, a faster scroll stretches the
-	// pattern into streaks
-	vec2 flow = fdir * min(speed, max_flow_speed) * flow_cycle;
+	// Speed bands: the waves and foam are moved at fixed speeds (0, 0.8, 2.2 and 6 m/s) and each place blends the two
+	// nearest its own speed. Within a band everything moves together, so fast water (chutes, below a fall) moves fast
+	// without the streaks a speed that changes from pixel to pixel tears into a moving pattern.
+	float vis = min(speed, max_flow_speed);
+	float band = vis < 0.8 ? vis / 0.8 : (vis < 2.2 ? 1.0 + (vis - 0.8) / 1.4 : 2.0 + min(1.0, (vis - 2.2) / 3.8));
+	int band0 = min(int(band), 2);
+	float band_w = clamp(band - float(band0), 0.0, 1.0);
+	const float BANDS[4] = float[](0.0, 0.8, 2.2, 6.0);
+	vec2 flow = fdir * BANDS[band0] * flow_cycle;
+	vec2 flow_b = fdir * BANDS[band0 + 1] * flow_cycle;
 	float t = TIME / flow_cycle;
 
 	// --- waves
 	float wsize = max(0.05, wave_size_mult);
 	vec3 na = flow_normal(normal_a, UV2, flow, t, wave_scale_a * wsize);
 	vec3 nb = flow_normal(normal_b, UV2, flow * 1.25, t + 0.25, wave_scale_b * wsize);
+	if (band_w > 0.01) { // between two speed bands
+		na = mix(na, flow_normal(normal_a, UV2, flow_b, t, wave_scale_a * wsize), band_w);
+		nb = mix(nb, flow_normal(normal_b, UV2, flow_b * 1.25, t + 0.25, wave_scale_b * wsize), band_w);
+	}
 	vec3 n = normalize(vec3(na.xy + nb.xy * (0.6 + steep * 0.8), na.z * nb.z)); // whiteout blend; choppier on rapids
 	float dist = length(VERTEX);
 	float far = clamp(dist / 250.0, 0.0, 1.0);
@@ -336,16 +361,10 @@ void fragment() {
 	// how much of a slope it is: 0 flat (bubbles) .. 1 from about 20 degrees (foam drawn out down it)
 	float slope = smoothstep(0.985, 0.94, surf_n.y);
 	if (total > 0.02 && face < 0.99 && slope > 0.01) {
-		// moved by exactly the current and cycle of the waves (flow, t, as flow_normal): the foam rides on them
-		vec2 ff = flow;
-		float p0 = fract(t), p1 = fract(t + 0.5);
-		float w0 = 1.0 - abs(1.0 - 2.0 * p0);
+		// moved by exactly the current, speed bands and cycle of the waves: the foam rides on them
 		float stretch = foam_streak * clamp(0.5 + speed * 0.5, 0.5, 2.4);
-		vec3 pa = foam_pattern(UV2 - ff * p0, fdir, stretch);
-		vec3 pb = foam_pattern(UV2 - ff * p1 + vec2(3.7, 6.1), fdir, stretch);
-		vec3 pat = mix(pb, pa, w0);
-		// crossfading flattens the pattern half way: restore it
-		pat = clamp((pat - 0.5) / max(0.5, sqrt(w0 * w0 + (1.0 - w0) * (1.0 - w0))) + 0.5, 0.0, 1.0);
+		vec3 pat = streak_moved(UV2, flow, t, fdir, stretch);
+		if (band_w > 0.01) pat = mix(pat, streak_moved(UV2, flow_b, t, fdir, stretch), band_w);
 		// much foam is clumps and rolls, thin foam is lace
 		float h = mix(pat.x * 0.45 + pat.y * 0.55, pat.x * 0.62 + pat.z * 0.38, smoothstep(0.12, 0.45, total));
 		h += 0.22 * agitated * (crest - 0.5); // fresh whitewater gathers on the waves' faces, lace lies between them
@@ -357,12 +376,11 @@ void fragment() {
 		foam_body = foam * (0.35 + 0.65 * h);
 	}
 	if (total > 0.02 && face < 0.99 && slope < 0.99) {
-		// the same current and cycle as the waves, so the bubbles drift with them (fixed-level water: the slower pattern)
-		vec2 ff = flow;
-		float p0 = fract(t), p1 = fract(t + 0.5);
-		float w0 = 1.0 - abs(1.0 - 2.0 * p0);
-		vec2 pa = foam_bubbles(UV2 - ff * p0);
-		vec2 pb = foam_bubbles(UV2 - ff * p1 + vec2(3.7, 6.1));
+		// the same current, speed bands and cycle as the waves, so the bubbles drift with them
+		float w0 = 1.0 - abs(1.0 - 2.0 * fract(t));
+		vec4 bub = bubbles_moved(UV2, flow, t);
+		if (band_w > 0.01) bub = mix(bub, bubbles_moved(UV2, flow_b, t), band_w);
+		vec2 pa = bub.xy, pb = bub.zw;
 		// each phase is cut on its own and then faded, so bubbles form and pop instead of blurring
 		float limit = mix(0.88, 0.04, pow(total, 0.75));
 		vec2 raft = smoothstep(limit - 0.14, limit + 0.5, vec2(pa.x, pb.x)); // soft: foam thins out, it has no outline
