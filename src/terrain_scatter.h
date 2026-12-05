@@ -115,6 +115,7 @@ private:
 		std::vector<Vector2i> cells;
 		std::vector<CellParts> results;
 		int64_t group_id = -1;
+		uint64_t started_usec = 0; // S2
 		size_t applied = 0;
 		bool jobs_done = false;
 		// A1.5: cells that went stale while the batch was running (a newer change queued them again). Workers skip them
@@ -447,8 +448,26 @@ private:
 	bool stream_radius_warned = false;
 	int64_t stream_instances = 0;
 	float stream_kick = -1.f; // >= 0: s since a change the stream shows without waiting for the normal scatter (-1 = none)
-	std::map<uint64_t, PackedInt32Array> stream_only_layers; // streamed layers no rule points at -> their mesh ids
-	void on_stream_layer_changed();
+	// S2: speed. Layer results shared between cells, batches and edits (normal and stream snapshots), keyed by content.
+	std::shared_ptr<sc::LayerCache> layer_cache = std::make_shared<sc::LayerCache>();
+	void assign_cache_keys(Snapshot &r_snap);
+	// S2: what the layers looked like at the last settings change (fingerprints), to tell stream-only changes apart
+	struct SettingsLayer {
+		uint64_t fp = 0;
+		bool stream = false;
+		PackedInt32Array mesh_ids;
+	};
+	bool settings_known = false;
+	std::map<uint64_t, SettingsLayer> settings_layers;
+	std::map<uint64_t, uint64_t> settings_profiles;
+	bool settings_change_is_stream_only();
+	std::vector<std::pair<int, int>> nearest_first(const std::set<std::pair<int, int>> &p_cells) const;
+	int64_t skipped_same_cells = 0;
+	std::shared_ptr<Snapshot> last_batch_snap; // S2: reused by the next batch while nothing new was queued
+	uint64_t queue_serial = 0, last_snap_serial = 0;
+	bool last_snap_preview = false;
+	uint64_t prof_snapshot_us = 0, prof_generate_us = 0, prof_apply_us = 0; // S2: where a run's time goes (debug_log)
+	int64_t prof_batches = 0, prof_apply_frames = 0;
 	bool has_stream_layers() const;
 	void stream_process(double p_delta);
 	void stream_rebuild();

@@ -34,6 +34,7 @@
 #include <godot_cpp/variant/transform3d.hpp>
 #include <godot_cpp/variant/typed_array.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
+#include <functional>
 
 using namespace godot;
 
@@ -192,6 +193,7 @@ void TerrainScatter::_ready() {
 	resync_watchers();
 	track_volumes();
 	track_owned_ids(); // baseline: what this scene already owns
+	settings_change_is_stream_only(); // S2: baseline fingerprints of the layers
 	volumes_initialized = true;
 	refresh_all_warnings();
 	if (scatter_on_ready && !Engine::get_singleton()->is_editor_hint()) {
@@ -405,10 +407,8 @@ TerrainScatter::~TerrainScatter() {
 	wait_for_batch();
 	stream_clear(); // S1
 	Callable cb = callable_mp(this, &TerrainScatter::on_settings_changed);
-	Callable scb = callable_mp(this, &TerrainScatter::on_stream_layer_changed);
 	for (Ref<Resource> &r : watched) {
 		if (r.is_valid() && r->is_connected("changed", cb)) r->disconnect("changed", cb);
-		if (r.is_valid() && r->is_connected("changed", scb)) r->disconnect("changed", scb);
 	}
 }
 
@@ -821,47 +821,17 @@ void TerrainScatter::connect_volumes() {
 // own profile. Without this a parameter edit was only picked up when a terrain edit or volume move happened to fire.
 void TerrainScatter::resync_watchers() {
 	Callable cb = callable_mp(this, &TerrainScatter::on_settings_changed);
-	Callable scb = callable_mp(this, &TerrainScatter::on_stream_layer_changed); // S1
 	for (Ref<Resource> &r : watched) {
 		if (r.is_valid() && r->is_connected("changed", cb)) r->disconnect("changed", cb);
-		if (r.is_valid() && r->is_connected("changed", scb)) r->disconnect("changed", scb);
 	}
 	watched.clear();
 	watched_ids.clear();
-	stream_only_layers.clear();
-
-	// S1: names that rules of this node's layers point at; a streamed layer nobody points at only changes the stream
-	std::set<String> targets;
-	auto collect_targets = [&](const Ref<ScatterProfile> &p) {
-		if (p.is_null()) return;
-		Array ls = p->get_layers();
-		for (int i = 0; i < ls.size(); i++) {
-			Ref<ScatterLayer> l = ls[i];
-			if (l.is_null()) continue;
-			for (const Ref<ScatterRule> &r : l->get_rules()) {
-				const String n = r->get_layer_name();
-				targets.insert(n.get_slice("/", n.get_slice_count("/") - 1)); // "<node>/<layer>" -> layer
-			}
-		}
-	};
-	collect_targets(profile);
-	for (TerrainArea *v : find_volumes()) collect_targets(v->get_profile());
-	for (TerrainScatter *ts : nodes_on_terrain(get_terrain(), this)) { // D7: later nodes may point at this node's layers
-		collect_targets(ts->get_profile());
-		for (TerrainArea *v : ts->find_volumes()) collect_targets(v->get_profile());
-	}
 
 	auto add = [&](Resource *r) {
 		if (!r) return;
 		if (!watched_ids.insert(r->get_instance_id()).second) return; // already watched (shared resource)
 		watched.push_back(Ref<Resource>(r));
-		ScatterLayer *l = Object::cast_to<ScatterLayer>(r);
-		if (l && l->get_stream_near_camera() && !targets.count(l->get_layer_name())) {
-			stream_only_layers[r->get_instance_id()] = l->get_mesh_ids();
-			r->connect("changed", scb);
-		} else {
-			r->connect("changed", cb);
-		}
+		r->connect("changed", cb);
 	};
 	auto add_profile = [&](const Ref<ScatterProfile> &p) {
 		if (p.is_null()) return;
@@ -900,22 +870,13 @@ void TerrainScatter::track_owned_ids() {
 	owned_ids_known = true;
 }
 
-// S1: a streamed layer that no rule points at changed. Only the stream is redone, unless the change concerns the normal
-// scatter too: streaming switched off (its instances are stored again) or other meshes (the old ones' stored cells).
-void TerrainScatter::on_stream_layer_changed() {
-	for (const auto &kv : stream_only_layers) {
-		ScatterLayer *l = Object::cast_to<ScatterLayer>(ObjectDB::get_instance(kv.first));
-		if (l && (!l->get_stream_near_camera() || l->get_mesh_ids() != kv.second)) {
-			on_settings_changed();
-			return;
-		}
-	}
-	stream_kick = 0.f;
-}
-
 void TerrainScatter::on_settings_changed() {
 	if (!is_inside_tree()) return; // property loading before the node enters the tree
 	stream_kick = 0.f; // S1: show the change in the stream without waiting for the whole re-scatter
+	if (settings_change_is_stream_only()) { // S2: only streamed layers (and streamed ones that follow them) changed
+		if (debug_log) UtilityFunctions::print("TerrainScatter: only streamed layers changed; the stored layers are left as they are.");
+		return;
+	}
 	if (auto_update) track_owned_ids(); // with auto_update off nothing re-scatters, so nothing could be cleared yet
 	resync_watchers();
 	if (!auto_update) return;
@@ -1914,12 +1875,192 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 	}
 	snap->ground_scene.terrain = &snap->terrain;
 	snap->ground_scene.protect = snap->protect_all;
+	if (p_with_terrain) assign_cache_keys(*snap); // S2
 	return snap;
+}
+
+// S2: the layers other layers need (rule targets, shade casters, mounds and paint) and the light ones get a cache key:
+// a hash of the scene (terrain, area, holes, protect areas, paths) and of their own and every earlier layer's
+// parameters. Equal keys mean equal results, so cells, batches and later edits share them through layer_cache.
+void TerrainScatter::assign_cache_keys(Snapshot &r_snap) {
+	const uint64_t terrain_hash = sc::hash_terrain(r_snap.terrain);
+	std::set<uint64_t> live;
+	auto do_scene = [&](sc::Scene &r_scene) {
+		r_scene.cache = layer_cache;
+		sc::Hasher env;
+		env.word(terrain_hash);
+		env.i(stream_build ? 1 : 0); // a stream snapshot reads the finished terrain, the normal one the starting terrain
+		sc::hash_mask(env, r_scene.region.get());
+		env.word(r_scene.holes.size());
+		for (const auto &m : r_scene.holes) sc::hash_mask(env, m.get());
+		env.word(r_scene.protect.size());
+		for (const auto &m : r_scene.protect) sc::hash_mask(env, m.get());
+		sc::hash_paths(env, r_scene.paths.get());
+		const size_t n = r_scene.layers.size();
+		std::vector<bool> needed(n, false);
+		for (size_t i = 0; i < n; i++) {
+			const sc::LayerParams &L = r_scene.layers[i];
+			for (const sc::AvoidRule &a : L.avoid)
+				if (a.layer >= 0 && a.layer < (int)n) needed[a.layer] = true;
+			for (const sc::AttractRule &a : L.attract)
+				if (a.layer >= 0 && a.layer < (int)n) needed[a.layer] = true;
+			if (L.light != 0)
+				for (size_t j = 0; j < i; j++)
+					if (r_scene.layers[j].canopy > 0.f) needed[j] = true;
+			if (L.influence.enabled || L.paint.enabled) needed[i] = true;
+		}
+		uint64_t chain = env.h;
+		for (size_t i = 0; i < n; i++) {
+			sc::LayerParams &L = r_scene.layers[i];
+			chain = sc::splitmix64(chain ^ sc::hash_layer(L));
+			// dense layers nobody needs are not kept: millions of grass blades would push everything else out
+			if (needed[i] || L.density <= 2.f) {
+				L.cache_key = chain;
+				live.insert(chain);
+			} else {
+				L.cache_key = 0;
+			}
+		}
+	};
+	for (auto &vs : r_snap.volumes) do_scene(vs->scene);
+	for (auto &vs : r_snap.partners) do_scene(vs->scene);
+	layer_cache->set_live(stream_build ? 1 : 0, live);
+}
+
+// S2: which settings changed since the last call, by a fingerprint of every saved property of each layer (rules, curves
+// and other sub-resources included). True when every changed layer is streamed, is still streamed with the same meshes,
+// and every layer that depends on one of them through its rules is a streamed layer of this node too: the stored layers
+// can't change, so only the stream is redone. Anything else (a stored layer, a profile, layers added or removed, a
+// layer switched to or from streaming, a later node pointing at it, or no difference found at all) is a full change.
+static uint64_t settings_fingerprint(const Object *p_object, int p_depth) {
+	sc::Hasher h;
+	h.str(std::string(p_object->get_class().utf8().get_data()));
+	const TypedArray<Dictionary> props = p_object->get_property_list();
+	std::function<void(const Variant &)> add = [&](const Variant &v) {
+		if (v.get_type() == Variant::OBJECT) {
+			const Object *o = v;
+			if (o && p_depth < 6 && o->is_class("Resource") && !o->is_class("PackedScene") && !o->is_class("Mesh") && !o->is_class("Texture"))
+				h.word(settings_fingerprint(o, p_depth + 1));
+			else
+				h.word(o ? o->get_instance_id() : 0);
+		} else if (v.get_type() == Variant::ARRAY) {
+			const Array a = v;
+			h.word(a.size());
+			for (int i = 0; i < a.size(); i++) add(a[i]);
+		} else {
+			h.word(v.hash());
+		}
+	};
+	for (int i = 0; i < props.size(); i++) {
+		const Dictionary p = props[i];
+		const int usage = p["usage"];
+		const String name = p["name"];
+		if (!(usage & PROPERTY_USAGE_STORAGE) && name != "isolate") continue;
+		if (name == "resource_path" || name == "resource_name" || name == "resource_local_to_scene" || name == "collision") continue;
+		h.str(std::string(name.utf8().get_data()));
+		add(p_object->get(name));
+	}
+	return h.h;
+}
+
+bool TerrainScatter::settings_change_is_stream_only() {
+	using LayerState = SettingsLayer;
+	std::map<uint64_t, LayerState> layers_now;
+	std::map<uint64_t, uint64_t> profiles_now;
+	std::vector<Ref<ScatterLayer>> mine;
+	auto take = [&](const Ref<ScatterProfile> &p_prof) {
+		if (p_prof.is_null() || profiles_now.count(p_prof->get_instance_id())) return;
+		sc::Hasher ph;
+		ph.i(p_prof->get_global_seed());
+		const Array ls = p_prof->get_layers();
+		for (int i = 0; i < ls.size(); i++) {
+			Ref<ScatterLayer> l = ls[i];
+			ph.word(l.is_valid() ? l->get_instance_id() : 0);
+			if (l.is_null() || layers_now.count(l->get_instance_id())) continue;
+			LayerState st;
+			st.fp = settings_fingerprint(l.ptr(), 0);
+			st.stream = l->get_stream_near_camera() && l->get_enabled();
+			st.mesh_ids = l->get_mesh_ids();
+			layers_now[l->get_instance_id()] = st;
+			mine.push_back(l);
+		}
+		profiles_now[p_prof->get_instance_id()] = ph.h;
+	};
+	take(profile);
+	for (TerrainArea *v : find_volumes()) take(v->get_profile());
+	const bool known = settings_known;
+	const std::map<uint64_t, LayerState> layers_before = std::move(settings_layers);
+	const std::map<uint64_t, uint64_t> profiles_before = std::move(settings_profiles);
+	settings_known = true;
+	settings_profiles = profiles_now;
+	settings_layers.clear();
+	settings_layers = layers_now;
+	if (!known || profiles_before != profiles_now || layers_before.size() != layers_now.size()) return false;
+
+	std::set<String> changed; // layer names
+	for (const Ref<ScatterLayer> &l : mine) {
+		const LayerState &now = layers_now[l->get_instance_id()];
+		auto it = layers_before.find(l->get_instance_id());
+		if (it == layers_before.end()) return false;
+		if (it->second.fp == now.fp) continue;
+		if (!now.stream || !it->second.stream || it->second.mesh_ids != now.mesh_ids) return false;
+		changed.insert(l->get_layer_name());
+	}
+	if (changed.empty()) return false;
+	auto last_slice = [](const String &n) { return n.get_slice("/", n.get_slice_count("/") - 1); };
+	// layers whose rules point at a changed one change too: they must be streamed layers of this node
+	for (bool grew = true; grew;) {
+		grew = false;
+		for (const Ref<ScatterLayer> &l : mine) {
+			if (changed.count(l->get_layer_name())) continue;
+			for (const Ref<ScatterRule> &r : l->get_rules()) {
+				if (!changed.count(last_slice(r->get_layer_name()))) continue;
+				if (!layers_now[l->get_instance_id()].stream) return false;
+				changed.insert(l->get_layer_name());
+				grew = true;
+				break;
+			}
+		}
+	}
+	for (TerrainScatter *ts : nodes_on_terrain(get_terrain(), this)) { // D7: later nodes may point at this node's layers
+		std::vector<Ref<ScatterProfile>> profs{ ts->get_profile() };
+		for (TerrainArea *v : ts->find_volumes()) profs.push_back(v->get_profile());
+		for (const Ref<ScatterProfile> &p : profs) {
+			if (p.is_null()) continue;
+			const Array ls = p->get_layers();
+			for (int i = 0; i < ls.size(); i++) {
+				Ref<ScatterLayer> l = ls[i];
+				if (l.is_null()) continue;
+				for (const Ref<ScatterRule> &r : l->get_rules()) {
+					const String n = r->get_layer_name();
+					if (n.contains("/") && n.get_slice("/", 0) == String(get_name()) && changed.count(last_slice(n))) return false;
+				}
+			}
+		}
+	}
+	return true;
+}
+
+// S2: closest to the camera first, so what you look at updates first (Terrain3D's camera: the editor's or the game's).
+std::vector<std::pair<int, int>> TerrainScatter::nearest_first(const std::set<std::pair<int, int>> &p_cells) const {
+	std::vector<std::pair<int, int>> out(p_cells.begin(), p_cells.end());
+	Object *terrain = get_terrain();
+	Camera3D *cam = terrain ? Object::cast_to<Camera3D>((Object *)terrain->call("get_camera")) : nullptr;
+	if (!cam || !cam->is_inside_tree() || out.size() < 2) return out;
+	const Vector3 p = cam->get_global_position();
+	const float cs = T3D_CELL * (float)(double)terrain->call("get_vertex_spacing");
+	auto d2 = [&](const std::pair<int, int> &c) {
+		const float dx = (c.first + 0.5f) * cs - p.x, dz = (c.second + 0.5f) * cs - p.z;
+		return dx * dx + dz * dz;
+	};
+	std::stable_sort(out.begin(), out.end(), [&](const auto &a, const auto &b) { return d2(a) < d2(b); });
+	return out;
 }
 
 // ------------------------------------------------------------------ queueing
 void TerrainScatter::queue_cell(int cx, int cz) {
 	auto key = std::make_pair(cx, cz);
+	queue_serial++; // S2: new work: the next batch takes a fresh snapshot
 	if (pending_set.insert(key).second) {
 		pending.push_back(Vector2i(cx, cz));
 		run_total_cells++;
@@ -2058,7 +2199,7 @@ void TerrainScatter::scatter_all_impl(bool p_confirmed) {
 	begin_run_if_idle(pending.empty() && !batch, run_start_usec, run_instances);
 	restarted_cells += drop_stale_batch_cells(want); // A1.5: Scatter all redoes them with the current settings
 	cascade_dirty(want); // D7
-	for (const auto &c : want) queue_cell(c.first, c.second);
+	for (const auto &c : nearest_first(want)) queue_cell(c.first, c.second); // S2
 	for (TerrainArea *v : all_volumes) v->set_baked_bounds(v->get_bounds());
 	UtilityFunctions::print("TerrainScatter: queued ", (int64_t)pending.size(), " cells", leftover_cells > 0 ? (String(" (") + String::num_int64(leftover_cells) + " of them clear leftovers of removed volumes)") : String(), ".");
 }
@@ -2485,7 +2626,20 @@ void TerrainScatter::start_next_batch() {
 	if (terrain_changes_active()) // E1
 		for (TerrainArea *v : find_sculpts())
 			if (v->get_add_regions()) sculpt_add_regions_for(v);
-	std::shared_ptr<Snapshot> snap = build_snapshot(true);
+	const uint64_t snap_t0 = Time::get_singleton()->get_ticks_usec();
+	// S2: a run's cells are queued together, so while nothing new was queued and nothing is waiting to be marked dirty,
+	// the settings and the terrain are the ones the last batch used: reuse its snapshot (building one took 70 ms a batch)
+	std::shared_ptr<Snapshot> snap;
+	if (last_batch_snap && last_snap_serial == queue_serial && dirty.empty() && last_snap_preview == use_preview) {
+		snap = last_batch_snap;
+	} else {
+		snap = build_snapshot(true);
+		last_batch_snap = snap;
+		last_snap_serial = queue_serial;
+		last_snap_preview = use_preview;
+	}
+	prof_snapshot_us += Time::get_singleton()->get_ticks_usec() - snap_t0;
+	prof_batches++;
 	if (!snap) {
 		UtilityFunctions::push_warning("TerrainScatter: ", (int64_t)pending.size(), " queued cell(s) dropped because the terrain is not available.");
 		pending.clear();
@@ -2516,6 +2670,7 @@ void TerrainScatter::start_next_batch() {
 	b->stale.reset(new std::atomic<bool>[b->cells.size()]);
 	for (size_t i = 0; i < b->cells.size(); i++) b->stale[i].store(false, std::memory_order_relaxed);
 	batch = std::move(b);
+	batch->started_usec = Time::get_singleton()->get_ticks_usec();
 	batch->group_id = WorkerThreadPool::get_singleton()->add_group_task(callable_mp(this, &TerrainScatter::run_job), (int)batch->cells.size(), -1, false, "TerrainScatter");
 }
 
@@ -2528,6 +2683,7 @@ void TerrainScatter::apply_cell(const CellParts &p_res, Snapshot &p_snap, Object
 	if (region.is_null()) return;
 
 	const size_t nm = p_snap.mesh_ids.size();
+	const bool editor = Engine::get_singleton()->is_editor_hint();
 	std::vector<TypedArray<Transform3D>> xf(nm);
 	std::vector<PackedColorArray> col(nm);
 	const float ox = (float)rx * p_snap.region_size * p_snap.vertex_spacing;
@@ -2576,7 +2732,6 @@ void TerrainScatter::apply_cell(const CellParts &p_res, Snapshot &p_snap, Object
 
 	// B6 (editor only): the record says which cells are the scatter's own output. A cell that holds instances of an owned mesh id
 	// which the record does not explain was painted or changed by hand: leave it alone unless the run was confirmed to overwrite.
-	const bool editor = Engine::get_singleton()->is_editor_hint();
 	const bool guard = editor && !allow_overwrite;
 	Dictionary inst = region->call("get_instances");
 	for (size_t mi = 0; mi < nm; mi++) {
@@ -2586,6 +2741,23 @@ void TerrainScatter::apply_cell(const CellParts &p_res, Snapshot &p_snap, Object
 		if (has_mesh) md = inst[mid];
 		bool has_cell = has_mesh && md.has(key);
 		if (xf[mi].is_empty() && !has_cell) continue; // nothing to write, nothing to clear
+		if (has_cell && !xf[mi].is_empty()) { // S2: same instances as stored (an earlier layer of a change): leave it
+			const Array cur = md[key];
+			if (cur.size() >= 2) {
+				const TypedArray<Transform3D> cx = cur[0];
+				const PackedColorArray cc = cur[1];
+				bool same = cx.size() == xf[mi].size() && cc == col[mi];
+				for (int64_t k = 0; same && k < cx.size(); k++) same = (Transform3D)cx[k] == (Transform3D)xf[mi][k];
+				if (same) {
+					sc::CellKey sk;
+					sk.mid = mid; sk.rx = rx; sk.rz = rz; sk.kx = key.x; sk.kz = key.y;
+					if (!editor || record.classify(sk, (int)cx.size()) == sc::CellState::Ours) {
+						skipped_same_cells++;
+						continue;
+					}
+				}
+			}
+		}
 		sc::CellKey ck;
 		ck.mid = mid; ck.rx = rx; ck.rz = rz; ck.kx = key.x; ck.kz = key.y;
 		if (editor) {
@@ -2665,6 +2837,7 @@ void TerrainScatter::finish_run() {
 	last_instance_count = run_instances;
 	stream_dirty = true; // S1: the terrain or the settings changed
 	if (dirty.empty() && pending.empty()) extra_clear_ids.clear();
+	last_batch_snap.reset(); // S2: the next run starts from a fresh snapshot
 	reset_progress();
 	last_skipped_foreign_cells = skipped_foreign_cells;
 	last_restarted_cells = restarted_cells;
@@ -2680,7 +2853,11 @@ void TerrainScatter::finish_run() {
 	}
 	partner_records_touched.clear();
 	end_run_cleanup("");
-	if (debug_log) UtilityFunctions::print("TerrainScatter: run finished", use_preview ? " (low-density preview)" : "", ", ", last_instance_count, " instances in ", last_duration_ms, " ms.");
+	if (debug_log) UtilityFunctions::print("TerrainScatter: run finished", use_preview ? " (low-density preview)" : "", ", ", last_instance_count, " instances in ", last_duration_ms, " ms; ", skipped_same_cells, " unchanged cell(s) not rewritten; layer cache ", (int64_t)layer_cache->size_instances(), " instances, ", (int64_t)layer_cache->hits, " hits / ", (int64_t)layer_cache->misses, " misses.");
+	if (debug_log) UtilityFunctions::print("TerrainScatter: run time: ", prof_batches, " batches, snapshots ", prof_snapshot_us / 1000, " ms, generating (wall) ", prof_generate_us / 1000, " ms, writing ", prof_apply_us / 1000, " ms over ", prof_apply_frames, " frames.");
+	skipped_same_cells = 0;
+	prof_snapshot_us = prof_generate_us = prof_apply_us = 0;
+	prof_batches = prof_apply_frames = 0;
 	emit_signal("scatter_finished", last_instance_count, last_duration_ms);
 	request_viewport_redraw();
 }
@@ -2710,7 +2887,7 @@ void TerrainScatter::_process(double p_delta) {
 			if (dropped > 0 && debug_log) UtilityFunctions::print("TerrainScatter: settings changed mid-run, ", dropped, " cell(s) of the running batch restarted with the new values.");
 			begin_run_if_idle(pending.empty() && !batch, run_start_usec, run_instances);
 			if (dragging) enter_preview();
-			for (const auto &c : dirty) {
+			for (const auto &c : nearest_first(dirty)) { // S2: nearest to the camera first
 				queue_cell(c.first, c.second);
 				if (dragging) preview_cells.insert(c);
 			}
@@ -2731,6 +2908,7 @@ void TerrainScatter::_process(double p_delta) {
 			if (pool->is_group_task_completed(batch->group_id)) {
 				pool->wait_for_group_task_completion(batch->group_id);
 				batch->jobs_done = true;
+				prof_generate_us += Time::get_singleton()->get_ticks_usec() - batch->started_usec;
 			}
 		}
 		if (batch->jobs_done) {
@@ -2761,9 +2939,12 @@ void TerrainScatter::_process(double p_delta) {
 				if (Time::get_singleton()->get_ticks_usec() - t0 > budget) break;
 			}
 			flush_touched(terrain);
+			prof_apply_us += Time::get_singleton()->get_ticks_usec() - t0;
+			prof_apply_frames++;
 			if (batch->applied >= batch->cells.size()) {
 				batch.reset();
 				if (pending.empty()) finish_run();
+				else if (!sculpt_live_id) start_next_batch(); // S2: no idle frame between batches
 			}
 		}
 		return;
@@ -2782,6 +2963,7 @@ void TerrainScatter::_process(double p_delta) {
 void TerrainScatter::cancel_run() {
 	const bool was_busy = is_busy() || !dirty.empty();
 	wait_for_batch();
+	last_batch_snap.reset(); // S2
 	flush_touched(get_terrain());
 	batch.reset();
 	pending.clear();

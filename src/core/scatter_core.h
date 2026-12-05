@@ -9,6 +9,8 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -415,6 +417,9 @@ struct LayerParams {
 	float edge_lean = 0.f; // radians: lean outward (toward the open side) near the edge, fading over edge_band
 	// N6: 0 random yaw, 1 local +Z points downhill, 2 +Z across the slope (yaw_random spreads around it)
 	int slope_orient = 0;
+	// S2: set when other layers need this layer's instances (rules, mounds, shade): its results per cell are shared
+	// through Scene::cache under this key, which covers everything they depend on (see chain keys). 0 = not shared.
+	uint64_t cache_key = 0;
 
 	bool clumps_on() const { return clump_amount > 0.f && clump_radius > 0.f && clump_spacing > 0.f; }
 	// N1: the densest a clump gets, relative to the average (the smallest clump, at its centre)
@@ -512,6 +517,73 @@ inline void clump_at(const LayerParams &L, float x, float z, float &r_density, f
 	r_density = (1.f - a) + a * c;
 	r_scale = tbest < 1.f ? 1.f + std::max(0.f, L.clump_center_scale) * (1.f - smoothstep(0.f, 1.f, tbest)) : 1.f;
 }
+
+// S2: clump_at over a whole rectangle. Each clump centre's hashes (position, radius, phases, share) are worked out once
+// instead of once per candidate; the sums run in the same order with the same expressions, so results are bit-identical.
+struct ClumpTable {
+	struct Centre {
+		float px, pz, r, p4, p5, p6, w;
+	};
+	int i0 = 0, j0 = 0, ni = 0, nj = 0, reach = 0;
+	std::vector<Centre> c;
+
+	void build(const LayerParams &L, float x0, float z0, float x1, float z1) {
+		const float S = L.clump_spacing, R = L.clump_radius;
+		const float rr = std::min(1.f, std::max(0.f, L.clump_size_random));
+		const float sn = std::min(1.f, std::max(0.f, L.clump_shape_noise)), cr = std::min(1.f, std::max(0.f, L.clump_count_random));
+		const uint64_t seed = L.seed ^ 0xC1A3B5D7ull;
+		reach = (int)std::ceil(R * (1.f + sn) / S) + 1;
+		i0 = (int)std::floor(x0 / S) - reach;
+		j0 = (int)std::floor(z0 / S) - reach;
+		ni = (int)std::floor(x1 / S) + reach - i0 + 1;
+		nj = (int)std::floor(z1 / S) + reach - j0 + 1;
+		c.resize((size_t)ni * nj);
+		for (int j = 0; j < nj; j++)
+			for (int i = 0; i < ni; i++) {
+				const uint64_t h = hash_i(seed, i0 + i, j0 + j);
+				Centre &e = c[(size_t)j * ni + i];
+				e.r = R * (1.f - rr * u01(h, 2));
+				e.px = (float(i0 + i) + u01(h, 0)) * S;
+				e.pz = (float(j0 + j) + u01(h, 1)) * S;
+				e.p4 = 6.2831853f * u01(h, 4);
+				e.p5 = 6.2831853f * u01(h, 5);
+				e.p6 = 6.2831853f * u01(h, 6);
+				const float u = u01(h, 3);
+				e.w = (1.f - cr) + cr * 3.f * u * u;
+			}
+	}
+	// the same as clump_at(L, x, z, ...) for (x, z) inside the rectangle given to build
+	void sample(const LayerParams &L, float x, float z, float &r_density, float &r_scale) const {
+		const float S = L.clump_spacing;
+		const float f = std::min(1.f, std::max(0.f, L.clump_falloff));
+		const float shape = 1.f - (2.f / 3.f) * f;
+		const float sn = std::min(1.f, std::max(0.f, L.clump_shape_noise));
+		const float area = 1.f + 0.19f * sn * sn;
+		const int ci = (int)std::floor(x / S), cj = (int)std::floor(z / S);
+		float cs = 0.f, tbest = 2.f;
+		for (int dj = -reach; dj <= reach; dj++)
+			for (int di = -reach; di <= reach; di++) {
+				const Centre &e = c[(size_t)(cj + dj - j0) * ni + (ci + di - i0)];
+				const float r = e.r;
+				if (r <= 1e-3f) continue;
+				const float dx = x - e.px, dz = z - e.pz;
+				const float d2 = dx * dx + dz * dz;
+				float re = r;
+				if (sn > 0.f && d2 < r * r * (1.f + sn) * (1.f + sn)) {
+					const float a = std::atan2(dz, dx);
+					const float n = 0.5f * std::sin(2.f * a + e.p4) + 0.3f * std::sin(3.f * a + e.p5) + 0.2f * std::sin(5.f * a + e.p6);
+					re = r * std::max(0.05f, 1.f + sn * n);
+				}
+				if (d2 >= re * re) continue;
+				const float t = std::sqrt(d2) / re, q = 1.f - t * t;
+				cs += e.w * ((1.f - f) + f * q * q) * S * S / (3.14159265f * r * r * shape * area);
+				tbest = std::min(tbest, t);
+			}
+		const float a = std::min(1.f, std::max(0.f, L.clump_amount));
+		r_density = (1.f - a) + a * cs;
+		r_scale = tbest < 1.f ? 1.f + std::max(0.f, L.clump_center_scale) * (1.f - smoothstep(0.f, 1.f, tbest)) : 1.f;
+	}
+};
 
 struct Instance {
 	float ox, oy, oz; // output origin (world, after sink)
@@ -676,6 +748,269 @@ inline void paint_add(const LayerParams &L, const Instance &o, float x, float z,
 	}
 }
 
+// ---------------------------------------------------------------- S2: shared layer results
+// A layer's instances in a cell are a pure function of its parameters, the parameters of the layers before it and the
+// scene (terrain, areas, paths). Keyed by a hash of all of that, they can be shared between cells, batches and edits:
+// a change to a later layer finds the earlier layers' results here instead of placing them again. Thread-safe.
+struct LayerCache {
+	using Ptr = std::shared_ptr<const std::vector<Instance>>;
+	struct Key {
+		uint64_t chain;
+		int cx, cz;
+		bool operator==(const Key &o) const { return chain == o.chain && cx == o.cx && cz == o.cz; }
+	};
+	struct KeyHash {
+		size_t operator()(const Key &k) const { return (size_t)hash_i(k.chain, k.cx, k.cz); }
+	};
+	size_t max_instances = 3000000; // about 230 MB; over it, results of settings no longer in use go, then all
+
+	Ptr get(uint64_t p_chain, int cx, int cz) {
+		std::lock_guard<std::mutex> l(mutex);
+		auto it = map.find({ p_chain, cx, cz });
+		if (it == map.end()) return nullptr;
+		hits++;
+		return it->second;
+	}
+	void put(uint64_t p_chain, int cx, int cz, const Ptr &p_value) {
+		std::lock_guard<std::mutex> l(mutex);
+		misses++;
+		if (instances + p_value->size() > max_instances) {
+			trim_locked();
+			if (instances + p_value->size() > max_instances) {
+				map.clear();
+				instances = 0;
+			}
+		}
+		if (map.emplace(Key{ p_chain, cx, cz }, p_value).second) instances += p_value->size();
+	}
+	// Keys still in use (the latest snapshots'); the rest is dropped when the cache runs full.
+	void set_live(int p_slot, const std::set<uint64_t> &p_keys) {
+		std::lock_guard<std::mutex> l(mutex);
+		if (p_slot >= (int)live.size()) live.resize(p_slot + 1);
+		live[p_slot] = p_keys;
+	}
+	void clear() {
+		std::lock_guard<std::mutex> l(mutex);
+		map.clear();
+		instances = 0;
+	}
+	size_t size_instances() {
+		std::lock_guard<std::mutex> l(mutex);
+		return instances;
+	}
+	uint64_t hits = 0, misses = 0;
+
+private:
+	std::mutex mutex;
+	std::unordered_map<Key, Ptr, KeyHash> map;
+	size_t instances = 0;
+	std::vector<std::set<uint64_t>> live;
+	void trim_locked() {
+		for (auto it = map.begin(); it != map.end();) {
+			bool keep = false;
+			for (const auto &s : live) keep = keep || s.count(it->first.chain);
+			if (keep) {
+				++it;
+				continue;
+			}
+			instances -= it->second->size();
+			it = map.erase(it);
+		}
+	}
+};
+
+// S2: content hashes for the cache keys (FNV-style over 8-byte words; collisions would need 2^32 different settings).
+struct Hasher {
+	uint64_t h = 0xCBF29CE484222325ull;
+	void word(uint64_t v) { h = splitmix64(h ^ v); }
+	void bytes(const void *p_data, size_t p_size) {
+		const uint8_t *b = static_cast<const uint8_t *>(p_data);
+		uint64_t acc = h ^ (uint64_t)p_size;
+		size_t i = 0;
+		for (; i + 8 <= p_size; i += 8) {
+			uint64_t v;
+			std::memcpy(&v, b + i, 8);
+			acc = (acc ^ v) * 0x100000001B3ull;
+			acc ^= acc >> 29;
+		}
+		uint64_t tail = 0;
+		if (i < p_size) std::memcpy(&tail, b + i, p_size - i);
+		h = splitmix64(acc ^ tail);
+	}
+	void f(float v) {
+		uint32_t u;
+		std::memcpy(&u, &v, 4);
+		word(u);
+	}
+	void i(int64_t v) { word((uint64_t)v); }
+	template <typename T>
+	void vec(const std::vector<T> &v) {
+		word(v.size());
+		if (!v.empty()) bytes(v.data(), v.size() * sizeof(T));
+	}
+	void str(const std::string &v) { bytes(v.data(), v.size()); }
+};
+
+inline void hash_mask(Hasher &r, const Mask *m) {
+	if (!m) {
+		r.word(0x6D61736B30ull);
+		return;
+	}
+	r.f(m->x0);
+	r.f(m->z0);
+	r.f(m->res);
+	r.i(m->w);
+	r.i(m->h);
+	r.vec(m->v);
+	r.vec(m->dist);
+}
+
+inline void hash_paths(Hasher &r, const PathField *p_paths) {
+	if (!p_paths) {
+		r.word(0x7061746830ull);
+		return;
+	}
+	r.word(p_paths->paths.size());
+	for (const PathDef &d : p_paths->paths) {
+		r.vec(d.s); // PathSample is plain floats
+		r.i(d.carve);
+		r.i(d.river);
+		r.f(d.depth);
+		r.vec(d.bank);
+		r.f(d.bank_slope);
+		r.f(d.slope_reach);
+		r.bytes(d.center_tex, sizeof(d.center_tex));
+		r.i(d.n_center);
+		r.bytes(d.shoulder_tex, sizeof(d.shoulder_tex));
+		r.i(d.n_shoulder);
+		r.f(d.paint_strength);
+		r.f(d.shoulder_strength);
+		r.f(d.center_falloff);
+		r.f(d.edge_noise);
+		r.f(d.noise_scale);
+		r.f(d.blend_noise);
+		r.f(d.mix_scale);
+		r.f(d.clearance);
+		r.f(d.edge_density);
+		r.f(d.edge_scale);
+		r.f(d.wetness);
+		r.f(d.wet_reach);
+		r.word(d.seed);
+	}
+}
+
+// Every region's heights and control words, in key order (the map's order is not stable).
+inline uint64_t hash_terrain(const TerrainView &t) {
+	std::vector<uint64_t> keys;
+	for (const auto &kv : t.regions) keys.push_back(kv.first);
+	std::sort(keys.begin(), keys.end());
+	Hasher r;
+	r.i(t.region_size);
+	r.f(t.vertex_spacing);
+	const size_t n = (size_t)t.region_size * t.region_size;
+	for (uint64_t k : keys) {
+		const RegionView &rv = t.regions.at(k);
+		r.word(k);
+		if (rv.height) r.bytes(rv.height, n * sizeof(float));
+		if (rv.control) r.bytes(rv.control, n * sizeof(uint32_t));
+	}
+	return r.h;
+}
+
+// Everything in a layer's parameters that changes where its instances go (not cache_key itself). Masks by content.
+inline uint64_t hash_layer(const LayerParams &L) {
+	Hasher r;
+	r.str(L.name);
+	r.vec(L.mesh_ids);
+	r.vec(L.mesh_weights);
+	r.word(L.seed);
+	for (float v : { L.density, L.min_spacing, L.footprint, L.scale_min, L.scale_max, L.y_scale_variation, L.yaw_random, L.tilt_max,
+				 L.align_to_normal, L.sink, L.color_variation, L.slope_min, L.slope_max, L.height_min, L.height_max, L.tex_min_weight,
+				 L.noise_freq, L.noise_threshold, L.noise_softness, L.height_curve_from, L.height_curve_to, L.raster_res,
+				 L.path_distance, L.outline_extent, L.clump_amount, L.clump_radius, L.clump_spacing, L.clump_size_random,
+				 L.clump_falloff, L.clump_center_scale, L.clump_shape_noise, L.clump_count_random, L.scale_skew, L.spacing_by_size,
+				 L.canopy, L.light_strength, L.aspect_strength, L.sun_azimuth, L.moisture_strength, L.moisture_range, L.edge_band,
+				 L.edge_strength, L.edge_lean })
+		r.f(v);
+	for (int v : { (int)L.noise_enabled, L.noise_octaves, (int)L.ignore_soft_rules, (int)L.use_raster, (int)L.emit, (int)L.has_own_masks,
+				 (int)L.see_paint, L.path_rule, L.light, L.aspect, L.moisture, L.edge, L.slope_orient })
+		r.i(v);
+	r.vec(L.allowed_tex);
+	r.vec(L.forbidden_tex);
+	r.vec(L.slope_density);
+	r.vec(L.slope_scale);
+	r.vec(L.height_density);
+	r.vec(L.height_scale);
+	r.word(L.avoid.size());
+	for (const AvoidRule &a : L.avoid) {
+		r.i(a.layer);
+		r.f(a.distance);
+		r.i(a.soft);
+		r.f(a.hard_core);
+		r.f(a.falloff);
+		r.f(a.scale_at_edge);
+		r.f(a.density_at_edge);
+		r.vec(a.falloff_lut);
+		r.vec(a.only_mesh_ids);
+	}
+	r.word(L.attract.size());
+	for (const AttractRule &a : L.attract) {
+		r.i(a.layer);
+		r.f(a.max_distance);
+		r.f(a.min_distance);
+		r.i(a.scale_with_target);
+		r.i(a.only_near);
+		r.f(a.strength);
+		r.f(a.softness);
+		r.vec(a.falloff_lut);
+		r.i(a.orient);
+		r.f(a.inherit_scale);
+		r.vec(a.only_mesh_ids);
+	}
+	const TerrainInfluence &ti = L.influence;
+	r.i(ti.enabled);
+	if (ti.enabled) {
+		r.i(ti.type);
+		r.i(ti.shape);
+		for (float v : { ti.height, ti.offset, ti.falloff, ti.height_random, ti.size_random, ti.noise_amount, ti.noise_scale, ti.bumpiness })
+			r.f(v);
+		r.vec(ti.profile);
+		r.i(ti.sit);
+		r.word(ti.seed);
+	}
+	const GroundPaint &gp = L.paint;
+	r.i(gp.enabled);
+	if (gp.enabled) {
+		r.i(gp.count);
+		r.bytes(gp.ids, sizeof(gp.ids));
+		r.bytes(gp.weights, sizeof(gp.weights));
+		r.i(gp.shape);
+		for (float v : { gp.offset, gp.falloff, gp.strength, gp.noise_amount, gp.noise_scale, gp.mix_scale, gp.blend_noise })
+			r.f(v);
+		r.i(gp.clear_under);
+		r.word(gp.seed);
+	}
+	r.word(L.footprints.size());
+	for (const auto &fp : L.footprints) {
+		r.i(fp ? fp->n : -1);
+		if (fp) {
+			r.f(fp->x0);
+			r.f(fp->z0);
+			r.f(fp->cell);
+			r.f(fp->extent);
+			r.vec(fp->d);
+		}
+	}
+	hash_mask(r, L.own_region.get());
+	r.word(L.own_holes.size());
+	for (const auto &m : L.own_holes) hash_mask(r, m.get());
+	r.word(L.holes.size());
+	for (const auto &m : L.holes) hash_mask(r, m.get());
+	r.word(L.protect.size());
+	for (const auto &m : L.protect) hash_mask(r, m.get());
+	return r.h;
+}
+
 struct CellResult {
 	int cx = 0, cz = 0;
 	std::vector<std::vector<Instance>> per_layer; // [layer] -> instances emitted by this cell
@@ -690,6 +1025,8 @@ struct Scene {
 	std::vector<std::shared_ptr<const Mask>> protect;
 	// D3: paths the layers react to (this node's and earlier nodes'), null = none
 	std::shared_ptr<const PathField> paths;
+	// S2: shared results of the layers other layers need (null = none). Layers opt in through LayerParams::cache_key.
+	std::shared_ptr<LayerCache> cache;
 	float cell_size() const { return 32.f * terrain->vertex_spacing; }
 	bool has_influence() const {
 		for (const LayerParams &L : layers)
@@ -820,7 +1157,7 @@ public:
 private:
 	const Scene &scene;
 	TerrainView::Cursor cursor;
-	std::map<std::tuple<int, int, int>, std::vector<Instance>> memo;
+	std::map<std::tuple<int, int, int>, LayerCache::Ptr> memo;
 
 	struct Cand {
 		float x, z;
@@ -841,6 +1178,8 @@ private:
 		float step = 1.f / std::sqrt(std::max(L.density * L.grid_multiplier() * cg, 1e-6f));
 		long long i0 = (long long)std::floor(x0 / step), i1 = (long long)std::floor(x1 / step);
 		long long j0 = (long long)std::floor(z0 / step), j1 = (long long)std::floor(z1 / step);
+		ClumpTable clump_tab; // S2: clump centres once per call, not once per candidate
+		if (clumps) clump_tab.build(L, x0, z0, x1, z1);
 		for (long long j = j0; j <= j1; j++) {
 			for (long long i = i0; i <= i1; i++) {
 				uint64_t h = hash_i(L.seed, i, j);
@@ -850,7 +1189,7 @@ private:
 				float cm = 1.f;
 				if (clumps) {
 					float cd;
-					clump_at(L, x, z, cd, cm);
+					clump_tab.sample(L, x, z, cd, cm);
 					if (u01(h, 16) * cg >= cd) continue;
 				}
 				fn(x, z, h, cm);
@@ -1085,9 +1424,19 @@ private:
 	const std::vector<Instance> &placed(int li, int cx, int cz) {
 		auto key = std::make_tuple(li, cx, cz);
 		auto it = memo.find(key);
-		if (it != memo.end()) return it->second;
+		if (it != memo.end()) return *it->second;
 
 		const LayerParams &L = scene.layers[li];
+		// S2: another cell, batch or an earlier edit may have placed this layer here already
+		LayerCache *shared = L.cache_key && scene.cache ? scene.cache.get() : nullptr;
+		if (shared) {
+			if (LayerCache::Ptr hit = shared->get(L.cache_key, cx, cz)) return *memo.emplace(key, hit).first->second;
+		}
+		auto keep = [&](std::vector<Instance> &&p_out) -> const std::vector<Instance> & {
+			LayerCache::Ptr ptr = std::make_shared<const std::vector<Instance>>(std::move(p_out));
+			if (shared) shared->put(L.cache_key, cx, cz, ptr);
+			return *memo.emplace(key, ptr).first->second;
+		};
 		const float cs = scene.cell_size();
 		const float x0 = cx * cs, z0 = cz * cs, x1 = x0 + cs, z1 = z0 + cs;
 
@@ -1105,7 +1454,7 @@ private:
 					if (mesh_matches(a.only_mesh_ids, a.layer, *o)) attract_obs[r].push_back(o);
 				any = any || !attract_obs[r].empty();
 			}
-			if (all_only_near && !any) return memo.emplace(key, std::vector<Instance>()).first->second;
+			if (all_only_near && !any) return keep(std::vector<Instance>());
 		}
 
 		// F1: mounds and dips of layers placed before this one, so this layer sits on them
@@ -1186,7 +1535,7 @@ private:
 		std::vector<Instance> out;
 		out.reserve(accepted.size());
 		for (const Cand &c : accepted) out.push_back(finalize(L, c));
-		return memo.emplace(key, std::move(out)).first->second;
+		return keep(std::move(out));
 	}
 
 	// Collect obstacle instances of layer `ol` whose influence can reach the rect.
