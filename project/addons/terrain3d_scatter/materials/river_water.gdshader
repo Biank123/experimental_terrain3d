@@ -308,23 +308,24 @@ void fragment() {
 	inscatter *= clamp(1.0 + live.r * 3.0, 0.6, 1.6);
 	bed *= clamp(1.0 + live.r * 1.5, 0.75, 1.3);
 
-	// --- foam. How much there is (cover) comes from the mesh: simulated foam, carried by the flow, or on fixed-level water
-	// the steep stretches and what trails behind them; plus a little where moving water laps at the banks and rocks. What
-	// it looks like: the pattern moves with the current, stretched along it, and is torn away hole by hole as it thins:
-	// solid white where much, lace, then threads.
+	// --- foam. Where it is comes from the water's own motion, per vertex of the mesh:
+	//  - agitated (CUSTOM1.z): where the water is torn up right here (flow above critical, converging flow, strong shear,
+	//    drops). This is fresh whitewater: dense, and it sits on the steep faces of the waves the normal maps draw, so it
+	//    breaks with them instead of lying over the rapid as a blanket;
+	//  - carried (CUSTOM1.x): the solver's foam, made where the water broke and carried by the current, fading. It thins
+	//    into lace and threads downstream and collects between the waves.
+	// Fixed-level water has no simulation: its steep stretches are agitated and what trails behind them is carried.
+	// Everything below moves with exactly the same current and cycle as the waves (flow, t), so the foam rides on them.
 	float shallow = 1.0 - smoothstep(0.0, foam_depth, depth_here);
-	float made = max(sim_data.x, smoothstep(0.05, 0.3, steep) * 0.65); // a sloping surface is a rapid, however slow the simulation
-	made = 1.0 - pow(1.0 - clamp(made, 0.0, 1.0), 2.0);
-	float cover = clamp(made * rapids_mult * rapids_foam / 0.6, 0.0, 1.0);
-	float lap = shallow * clamp(foam_amount * foam_mult, 0.0, 1.0) * mix(0.25, 0.8, smoothstep(0.15, 2.0, speed));
-	// large patches (they drift slowly) so a long rapid isn't one even carpet
-	// and tongues of clear water between them, drawn out along the current
-	float macro = texture(foam_noise, UV2 / (foam_scale * 9.0) + vec2(0.31, 0.77) - fdir * TIME * 0.02).r;
-	float tongue = 0.0;
-	for (int k = 0; k < 4; k++) tongue += texture(foam_noise, (UV2 - fdir * (TIME * 0.35 + float(k) * 1.6)) / (foam_scale * 3.1)).r;
-	float patches = clamp((macro - 0.5) * 1.6 + (tongue * 0.25 - 0.5) * 2.6, -1.0, 1.0);
-	cover = clamp(cover * (0.78 + 0.5 * patches * (1.15 - cover * 0.5)), 0.0, 0.95);
-	lap = clamp(lap * (1.0 + patches * 0.8), 0.0, 1.0);
+	float amount = rapids_mult * rapids_foam / 0.6;
+	float agitated = simulated ? sim_data.z : smoothstep(0.05, 0.3, steep) * 0.65;
+	float carried = simulated ? sim_data.x : max(sim_data.x, agitated * 0.6);
+	agitated = clamp(agitated * amount, 0.0, 1.0);
+	carried = clamp((1.0 - pow(1.0 - clamp(carried, 0.0, 1.0), 2.0)) * amount, 0.0, 1.0);
+	// the waves' faces: how steep the surface the normal maps draw is here (the same samples as the lighting)
+	float crest = smoothstep(0.1, 0.42, length(na.xy + nb.xy * (0.6 + steep * 0.8)));
+	float cover = max(carried * mix(0.7, 1.0, 1.0 - crest), agitated * mix(0.3, 1.0, crest));
+	float lap = shallow * clamp(foam_amount * foam_mult, 0.0, 1.0) * mix(0.25, 0.8, smoothstep(0.15, 2.0, speed)) * mix(0.55, 1.15, crest);
 	cover = max(cover, clamp(live.g, 0.0, 1.0) * 0.8 * min(foam_mult, 1.5));
 	float total = 1.0 - (1.0 - cover) * (1.0 - lap);
 	// steep faces are drawn as falling water instead: mapped from the side (from above there is nothing to make strands
@@ -335,12 +336,9 @@ void fragment() {
 	// how much of a slope it is: 0 flat (bubbles) .. 1 from about 20 degrees (foam drawn out down it)
 	float slope = smoothstep(0.985, 0.94, surf_n.y);
 	if (total > 0.02 && face < 0.99 && slope > 0.01) {
-		// each place starts its cycle at another time, so the crossfade doesn't pulse over the whole river at once
-		// (very gradually: a difference between neighbours shears the pattern into marbling), and short cycles, for the same
-		const float CYCLE = 0.8; // s
-		vec2 ff = fdir * min(speed, max_flow_speed) * CYCLE;
-		float ft = TIME / CYCLE + textureLod(foam_noise, UV2 / 160.0, 4.0).r * 2.0;
-		float p0 = fract(ft), p1 = fract(ft + 0.5);
+		// moved by exactly the current and cycle of the waves (flow, t, as flow_normal): the foam rides on them
+		vec2 ff = flow;
+		float p0 = fract(t), p1 = fract(t + 0.5);
 		float w0 = 1.0 - abs(1.0 - 2.0 * p0);
 		float stretch = foam_streak * clamp(0.5 + speed * 0.5, 0.5, 2.4);
 		vec3 pa = foam_pattern(UV2 - ff * p0, fdir, stretch);
@@ -350,6 +348,7 @@ void fragment() {
 		pat = clamp((pat - 0.5) / max(0.5, sqrt(w0 * w0 + (1.0 - w0) * (1.0 - w0))) + 0.5, 0.0, 1.0);
 		// much foam is clumps and rolls, thin foam is lace
 		float h = mix(pat.x * 0.45 + pat.y * 0.55, pat.x * 0.62 + pat.z * 0.38, smoothstep(0.12, 0.45, total));
+		h += 0.22 * agitated * (crest - 0.5); // fresh whitewater gathers on the waves' faces, lace lies between them
 		float edge = mix(0.2, 0.3, total);
 		float limit = mix(0.84, 0.28, total);
 		foam = smoothstep(limit, limit + edge, h);
@@ -358,12 +357,9 @@ void fragment() {
 		foam_body = foam * (0.35 + 0.65 * h);
 	}
 	if (total > 0.02 && face < 0.99 && slope < 0.99) {
-		// drifts slowly and in short cycles: in an eddy neighbouring places drift different ways, and anything more tears
-		// the bubbles into swirls
-		const float CYCLE = 0.6; // s
-		vec2 ff = fdir * min(speed, 0.7) * CYCLE;
-		float ft = TIME / CYCLE + textureLod(foam_noise, UV2 / 160.0, 4.0).r * 2.0;
-		float p0 = fract(ft), p1 = fract(ft + 0.5);
+		// the same current and cycle as the waves, so the bubbles drift with them (fixed-level water: the slower pattern)
+		vec2 ff = flow;
+		float p0 = fract(t), p1 = fract(t + 0.5);
 		float w0 = 1.0 - abs(1.0 - 2.0 * p0);
 		vec2 pa = foam_bubbles(UV2 - ff * p0);
 		vec2 pb = foam_bubbles(UV2 - ff * p1 + vec2(3.7, 6.1));

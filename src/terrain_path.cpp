@@ -2667,6 +2667,7 @@ struct TerrainPath::SimGrid {
 struct TerrainPath::SimField {
 	std::vector<uint8_t> wet, inset; // inset: 1 water, 2 the ring around it (under the bank), 3 inside an obstacle
 	std::vector<float> surf, fu, fv, foam;
+	std::vector<float> agit; // how agitated the water is right here, 0..1 (shear, converging flow, above critical, drops)
 };
 
 // r_level: the rivers' own level along their lines; worked out from this grid when empty.
@@ -2925,32 +2926,49 @@ void TerrainPath::sim_field(const SimGrid &A, const std::vector<int> &p_samples,
 			return inset[j] ? (p_u ? fu[j] : fv[j]) : (p_u ? fu[i] : fv[i]);
 		};
 		std::vector<float> raw(n, 0.f);
+		std::vector<float> &agit = F.agit;
+		agit.assign(n, 0.f);
 		for (int i : S.cells) {
 			if (!wet[i]) continue;
 			const int x = i % nx, z = i / nx;
 			const float sp = std::sqrt(fu[i] * fu[i] + fv[i] * fv[i]);
+			const float dudx = (vel(i, x + 1, z, true) - vel(i, x - 1, z, true)) / (2.f * S.cell), dvdz = (vel(i, x, z + 1, false) - vel(i, x, z - 1, false)) / (2.f * S.cell);
 			const float curl = (vel(i, x + 1, z, false) - vel(i, x - 1, z, false)) / (2.f * S.cell) - (vel(i, x, z + 1, true) - vel(i, x, z - 1, true)) / (2.f * S.cell);
+			const float div = dudx + dvdz; // < 0: the flow converges (it piles up and breaks: hydraulic jumps, seams)
 			const float fr = sp / std::sqrt(9.81f * std::max(0.02f, S.d[i]));
 			const float moving = std::min(1.f, std::max(0.f, sp - 0.3f));
 			const float deep = std::min(1.f, std::max(0.f, (S.d[i] - 0.03f) / 0.12f)) + std::min(1.f, drop[i]); // a fall's sheet is thin but white
+			// Foam whitens where the water itself is torn up, at this very place: flow above critical (standing waves,
+			// chutes), converging flow (a jump, where two currents meet), strong shear (eddy lines beside fast water) and
+			// drops. Not the overall stretch of a rapid: the shader puts this whitewater on the faces of its waves.
+			const float a = 0.9f * sc::smoothstep(0.85f, 1.6f, fr) + 0.8f * sc::smoothstep(0.15f, 1.2f, -div) * moving + 0.45f * sc::smoothstep(0.6f, 3.f, std::fabs(curl)) * moving + 0.8f * std::min(1.f, drop[i]);
+			agit[i] = std::min(1.f, deep) * std::min(1.f, a);
 			if (!S.foam.empty()) { // carried by the flow: whitewater where it broke and downstream of it
 				raw[i] = std::min(1.f, deep) * std::min(1.f, 1.2f * S.foam[i]);
 				continue;
 			}
 			raw[i] = std::min(1.f, deep) * std::min(1.f, std::max(0.f, (fr - 0.8f) / 0.5f) + std::min(0.35f, std::fabs(curl) * 0.15f) * moving);
 		}
+		// as it is per vertex (no 3x3 blur: the mesh interpolates between vertices anyway, and the blur spread every patch of
+		// whitewater a cell wider than where the water broke); the ring under the banks takes its wet neighbours' mean
 		for (int i = 0; i < n; i++) {
 			if (!inset[i]) continue;
+			if (wet[i]) {
+				foam_c[i] = raw[i];
+				continue;
+			}
 			const int x = i % nx, z = i / nx;
-			float s = 0.f;
+			float s = 0.f, sa = 0.f;
 			int c = 0;
 			for (int dz = -1; dz <= 1; dz++)
 				for (int dx = -1; dx <= 1; dx++) {
 					if (!in(x + dx, z + dz) || !wet[S.idx(x + dx, z + dz)]) continue;
 					s += raw[S.idx(x + dx, z + dz)];
+					sa += agit[S.idx(x + dx, z + dz)];
 					c++;
 				}
 			foam_c[i] = c > 0 ? s / (float)c : 0.f;
+			agit[i] = c > 0 ? sa / (float)c : 0.f;
 		}
 	}
 	{ // where falling water lands it churns the pool: whitewater spreads about 5 m over the flat water from the foot of a fall
@@ -3034,11 +3052,12 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 				const float steep = std::min(1.f, std::sqrt(gx * gx + gz * gz));
 				const float sp = std::sqrt(fu[i] * fu[i] + fv[i] * fv[i]);
 				const float foam = foam_c[i];
+				const float agitated = i < (int)F.agit.size() ? F.agit[i] : 0.f;
 				st->set_uv(Vector2(wx, wz) / uvs);
 				st->set_uv2(Vector2(wx, wz)); // metres, world X / Z: the flow below is in the same frame
 				st->set_color(Color(1.f, 1.f, 1.f, 1.f)); // the simulation already slows the banks
 				st->set_custom(0, sp > 1e-4f ? Color(fu[i] / sp, fv[i] / sp, -(sp + 0.001f), steep) : Color(1.f, 0.f, -0.001f, steep));
-				st->set_custom(1, Color(foam, wet[i] ? S.d[i] : 0.f, 0.f, 0.f));
+				st->set_custom(1, Color(foam, wet[i] ? S.d[i] : 0.f, agitated, 0.f)); // z: agitation (the shader's whitewater)
 				// the normal from the shared surface's slope, so two rivers meeting get the same normals at the join (no seam)
 				st->set_normal(Vector3(-gx, 1.f, -gz).normalized());
 				st->add_vertex(Vector3(wx, surf[i], wz));
@@ -3115,6 +3134,7 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 				mix(F.fu, M.fu);
 				mix(F.fv, M.fv);
 				mix(F.foam, M.foam);
+				mix(F.agit, M.agit);
 				if (border) {
 					const bool deep = std::isfinite(blend(x, z, [](int) { return 0.f; }, [&](int q) { return M.inset[q] == 1; }));
 					F.inset[i] = deep ? 1 : 2;
