@@ -5,7 +5,7 @@
 	</brief_description>
 	<description>
 		Generates instances per 32 m cell on worker threads, straight from the terrain's height and control maps (no raycasts), and writes them into Terrain3D's own instancer storage. Results are culled, LOD'd and saved with the terrain.
-		Scatter only happens inside [TerrainArea] nodes: children of this node, or volumes elsewhere in the scene when this is the first [TerrainScatter] in the scene. A warning icon in the scene tree explains what is missing. Mesh IDs used by a layer are owned by the scatter: their cells are rewritten on every scatter, so do not hand-paint them.
+		Scatter only happens inside [TerrainArea] nodes: children of this node, or volumes elsewhere in the scene when this is the first [TerrainScatter] in the scene. What is scattered is set on each area ([member TerrainArea.profile]); this node manages them: status, Scatter all, terrain changes, the stack and performance settings, and lists its areas at the top of its inspector. A warning icon in the scene tree explains what is missing. Mesh IDs used by a layer are owned by the scatter: their cells are rewritten on every scatter, so do not hand-paint them.
 	</description>
 	<tutorials>
 	</tutorials>
@@ -13,7 +13,7 @@
 		<method name="scatter_all">
 			<return type="void" />
 			<description>
-			Queues every cell under every positive volume (or the whole terrain if [member whole_terrain_without_volumes] applies) and clears the footprints of volumes that are now invalid or disabled. In the editor it also clears leftovers of volumes that were removed earlier (found through the scatter record, even from a previous editor session), and it asks first if it would overwrite instances the scatter did not write (hand-painted); nothing is scattered until you confirm. The whole run is one undo step (Ctrl+Z), within [member undo_memory_mb]. In a running game there is no question and no undo.
+			Queues every cell under every positive volume and clears the footprints of volumes that are now invalid or disabled. In the editor it also clears leftovers of volumes that were removed earlier (found through the scatter record, even from a previous editor session), and it asks first if it would overwrite instances the scatter did not write (hand-painted); nothing is scattered until you confirm. The whole run is one undo step (Ctrl+Z), within [member undo_memory_mb]. In a running game there is no question and no undo.
 			</description>
 		</method>
 		<method name="scatter_all_overwriting">
@@ -97,6 +97,12 @@
 			Number of cells of the current run that have been written to the terrain so far. 0 when idle.
 			</description>
 		</method>
+		<method name="make_starter_profile" qualifiers="const">
+			<return type="ScatterProfile" />
+			<description>
+			A new Starter profile (Trees, Rocks, Grass layers; meshes guessed from the names in the terrain's Terrain3D assets). New Scatter areas added in the editor get one automatically.
+			</description>
+		</method>
 		<method name="get_stream_stats" qualifiers="const">
 			<return type="Dictionary" />
 			<description>
@@ -113,7 +119,7 @@
 			<return type="void" />
 			<param index="0" name="force" type="bool" />
 			<description>
-			Editor only. Fills in what a new node is missing as one undoable action: [member terrain_path] (first Terrain3D in the scene), a starter [member profile] (one layer using the first mesh asset the terrain has) and, if there is no volume and [member whole_terrain_without_volumes] is off, a 10 m circle [TerrainArea] on the terrain. With [param force] it also overwrites [member terrain_path] and [member profile] and resets this node's settings to their defaults; existing volumes are never touched. Does nothing in a running game.
+			Editor only. Fills in what a new node is missing as one undoable action: [member terrain_path] (first Terrain3D in the scene) and, if there is no area, a 10 m circle Scatter [TerrainArea] on the terrain with a new Starter profile. With [param force] it also overwrites [member terrain_path] and resets this node's settings to their defaults; existing areas and their profiles are never touched. Does nothing in a running game.
 			</description>
 		</method>
 		<method name="get_last_duration_ms">
@@ -146,8 +152,8 @@
 		<member name="terrain_path" type="NodePath" setter="set_terrain_path" getter="get_terrain_path" default="NodePath(&quot;&quot;)">
 			The Terrain3D node to scatter on. A node you just added finds the first Terrain3D in the scene by itself; set it by hand if there are several.
 		</member>
-		<member name="profile" type="ScatterProfile" setter="set_profile" getter="get_profile" default="null">
-			The default set of layers (grass, rocks, trees...). Volumes without their own [member TerrainArea.profile] use this one. Editing it re-scatters automatically when [member auto_update] is on.
+		<member name="profile" type="ScatterProfile" setter="set_profile" getter="get_profile" default="null" deprecated="Profiles live on the areas ([member TerrainArea.profile]).">
+			Read from older scenes and scripts only; not shown and never saved. As soon as the node is in the tree, a profile set here is given to every Scatter area without one (the same resource, shared) and this goes back to empty, so placement does not change.
 		</member>
 		<member name="auto_update" type="bool" setter="set_auto_update" getter="get_auto_update" default="true">
 			Re-scatter automatically when you change settings, move or reshape a volume, or sculpt or paint the terrain.
@@ -155,8 +161,8 @@
 		<member name="scatter_on_ready" type="bool" setter="set_scatter_on_ready" getter="get_scatter_on_ready" default="false">
 			Generate the scatter when the game starts instead of using the saved result. Slower to start; only for procedural worlds. Has no effect in the editor.
 		</member>
-		<member name="whole_terrain_without_volumes" type="bool" setter="set_whole_terrain_without_volumes" getter="get_whole_terrain_without_volumes" default="false">
-			If there is no positive [TerrainArea], scatter over the entire terrain (minus any negative volumes). Off by default so that nothing is scattered everywhere by accident.
+		<member name="whole_terrain_without_volumes" type="bool" setter="set_whole_terrain_without_volumes" getter="get_whole_terrain_without_volumes" default="false" deprecated="Use a Scatter [TerrainArea] over the terrain.">
+			Read from older scenes and scripts only; not shown and never saved. When it was on, the old [member profile] was scattered over the whole terrain if no Scatter area existed; on load that becomes a Scatter area named WholeTerrain over every terrain region (no edge falloff) holding that profile, which scatters the same.
 		</member>
 		<member name="pause_updates" type="bool" setter="set_pause_updates" getter="get_pause_updates" default="false">
 			Hold all automatic re-scattering. Edits are remembered; when you turn this off, everything that changed is re-scattered once at full density. Work already queued finishes, and [code]scatter_all_now[/code] still works while paused. The node shows a warning icon while this is on so it is not forgotten.

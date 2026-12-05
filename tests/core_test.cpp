@@ -2730,6 +2730,60 @@ int main() {
 		CHECK(pick_lod_levels({ 300 }, { {} }, 4).empty(), "auto LOD: no levels when nothing can be simplified");
 	}
 
+	{
+		// Phase 4 A3: ground paint shaped like the crown (the whole mesh from above), overlapping crowns adding up
+		std::vector<float> tris;
+		auto box = [&](float x0, float y0, float z0, float x1, float y1, float z1) {
+			const float v[8][3] = { { x0, y0, z0 }, { x1, y0, z0 }, { x1, y0, z1 }, { x0, y0, z1 }, { x0, y1, z0 }, { x1, y1, z0 }, { x1, y1, z1 }, { x0, y1, z1 } };
+			const int f[12][3] = { { 0, 1, 2 }, { 0, 2, 3 }, { 4, 6, 5 }, { 4, 7, 6 }, { 0, 4, 5 }, { 0, 5, 1 }, { 1, 5, 6 }, { 1, 6, 2 }, { 2, 6, 7 }, { 2, 7, 3 }, { 3, 7, 4 }, { 3, 4, 0 } };
+			for (auto &tri : f)
+				for (int k : tri)
+					for (int c = 0; c < 3; c++) tris.push_back(v[k][c]);
+		};
+		box(-0.3f, 0.f, -0.3f, 0.3f, 3.f, 0.3f); // trunk
+		box(-3.f, 3.f, -3.f, 3.f, 8.f, 3.f); // crown, 6 x 6 m
+		auto tree = [](float x, float z, float s) {
+			Instance o{};
+			o.ox = o.gx = x;
+			o.oz = o.gz = z;
+			o.b[0] = o.b[4] = o.b[8] = s;
+			o.r = 0.3f * s;
+			return o;
+		};
+		LayerParams L;
+		L.footprint = 0.3f;
+		L.paint.enabled = true;
+		L.paint.count = 1;
+		L.paint.ids[0] = 5;
+		L.paint.offset = 0.f;
+		L.paint.falloff = 0.f;
+		L.paint.noise_amount = 0.f;
+		L.footprints.push_back(build_footprint(tris, 0.3f));
+		L.outline_extent = L.footprints[0]->extent;
+		L.crowns.push_back(build_footprint(tris, 1.0e6f));
+		L.crown_extent = L.crowns[0]->extent;
+		auto w_at = [&](const std::vector<Instance> &os, float x, float z) {
+			PaintAcc a;
+			for (const Instance &o : os) paint_add(L, o, x, z, a);
+			return a.w;
+		};
+		const std::vector<Instance> one{ tree(0, 0, 1) }, big{ tree(0, 0, 2) }, two{ tree(-2.5f, 0, 1), tree(2.5f, 0, 1) };
+		L.paint.shape = 1;
+		const bool trunk = w_at(one, 2.f, 0.f) == 0.f && w_at(one, 0.1f, 0.f) == 1.f;
+		L.paint.shape = 2;
+		CHECK(trunk && w_at(one, 2.f, 0.f) == 1.f && w_at(one, 2.7f, 2.7f) == 1.f && w_at(one, 3.5f, 0.f) == 0.f && L.paint_reach() >= 3.f,
+				"ground paint Crown: under the whole crown (object outline: only at the trunk)");
+		CHECK(w_at(big, 5.f, 0.f) == 1.f && w_at(big, 6.5f, 0.f) == 0.f, "ground paint Crown: scales with the instance");
+		L.paint.offset = -1.5f;
+		L.paint.falloff = 2.f;
+		L.paint.strength = 0.8f;
+		const float strongest = w_at(two, 0.f, 0.f);
+		L.paint.add_up = true;
+		const float added = w_at(two, 0.f, 0.f);
+		printf("      between two overlapping crowns: strongest %.2f, add up %.2f (strength 0.8)\n", strongest, added);
+		CHECK(added > strongest && added <= 0.8f + 1e-6f, "ground paint Add up: overlapping crowns fuller, never above strength");
+	}
+
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
 	return fails;
 }

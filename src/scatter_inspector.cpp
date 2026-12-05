@@ -579,7 +579,7 @@ void ScatterLayerPicker::refresh() {
 		}
 		if (names.is_empty()) {
 			Label *l = memnew(Label);
-			l->set_text("No layers found. Add layers to the TerrainScatter's profile.");
+			l->set_text("No layers found. Add layers to this area's profile.");
 			l->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 			l->set_custom_minimum_size(Vector2(50, 0));
 			box->add_child(l);

@@ -52,7 +52,10 @@ void TerrainArea::_ready() {
 	set_notify_transform(true);
 	if (get_curve().is_null()) {
 		// just added by the user: the editor sets the owner after this, and a saved, copied or undone node has a curve
-		if (Engine::get_singleton()->is_editor_hint() && get_owner() == nullptr) callable_mp(this, &TerrainArea::place_at_camera).call_deferred();
+		if (Engine::get_singleton()->is_editor_hint() && get_owner() == nullptr) {
+			callable_mp(this, &TerrainArea::place_at_camera).call_deferred();
+			callable_mp(this, &TerrainArea::give_starter_profile).call_deferred(); // Phase 4 A1
+		}
 		reset_to_circle(shape_radius); // new node: smooth closed circle (a path: a straight line) you can drag
 	} else if (get_curve()->is_closed() == path_node) {
 		get_curve()->set_closed(!path_node);
@@ -60,6 +63,30 @@ void TerrainArea::_ready() {
 	// terrain data may not be ready during the first _ready; drape once it is (also lifts volumes from older builds)
 	if (Engine::get_singleton()->is_editor_hint()) call_deferred("drape_on_terrain");
 	refresh_warnings();
+}
+
+// Phase 4 A1: a Scatter area the user just added gets its own new Starter profile (one undo step). Only new areas:
+// switching an existing area to Scatter mode leaves the slot empty (its warning says so), so undo / redo of modes never
+// creates profiles.
+void TerrainArea::give_starter_profile() {
+	if (!is_inside_tree() || path_node || !is_scatter() || profile.is_valid()) return;
+	Node *root = get_tree() ? get_tree()->get_edited_scene_root() : nullptr;
+	if (!root || get_owner() != root) return; // not added to the edited scene (a script, a preview)
+	TerrainScatter *ts = get_scatter();
+	Ref<ScatterProfile> sp = ts ? ts->make_starter_profile(ts->get_terrain_object()) : Ref<ScatterProfile>();
+	if (sp.is_null()) return;
+	TerrainScatter::warn_starter_meshes(sp);
+	ScatterEditorPlugin *plugin = ScatterEditorPlugin::get_singleton();
+	EditorUndoRedoManager *ur = plugin ? plugin->get_undo_redo_manager() : nullptr;
+	if (ur) {
+		ur->create_action("Starter profile for the new area", UndoRedo::MERGE_DISABLE, this);
+		ur->add_do_property(this, "profile", sp);
+		ur->add_undo_property(this, "profile", Ref<ScatterProfile>());
+		ur->commit_action();
+	} else {
+		set_profile(sp);
+	}
+	UtilityFunctions::print("TerrainArea '", get_name(), "': new Scatter area, so it got its own Starter profile (Ctrl+Z removes it).");
 }
 
 void TerrainArea::place_at_camera() {
@@ -144,6 +171,9 @@ PackedStringArray TerrainArea::_get_configuration_warnings() const {
 	Ref<Curve3D> c = get_curve();
 	if (c.is_null() || c->get_point_count() < min_points()) {
 		w.push_back(path_node ? "The path needs at least 2 points. It does nothing until it has them." : "The curve needs at least 3 points. Nothing is scattered by this volume until it has them.");
+	}
+	if (is_scatter() && !path_node && profile.is_null()) { // Phase 4 A1: no fallback to the TerrainScatter any more
+		w.push_back("No profile assigned, so this Scatter area scatters nothing. Assign a ScatterProfile (New ScatterProfile, or load a saved one) in the profile slot.");
 	}
 	if (is_patch() && profile.is_null()) {
 		w.push_back("No profile assigned, so this patch only removes the layers under it. Assign the ScatterProfile to scatter in their place.");
@@ -313,10 +343,7 @@ void TerrainArea::set_curve_data(const Array &p_data) {
 
 double TerrainArea::estimate_instance_count() const {
 	if (!enabled || !(is_scatter() || is_patch())) return 0.0;
-	Ref<ScatterProfile> p = profile;
-	if (p.is_null() && is_scatter()) { // a patch without a profile scatters nothing
-		if (TerrainScatter *ts = get_scatter()) p = ts->get_profile();
-	}
+	Ref<ScatterProfile> p = profile; // Phase 4 A1: an area without a profile scatters nothing
 	if (p.is_null()) return 0.0;
 	double density = 0.0;
 	Array ls = p->get_layers();
@@ -374,6 +401,7 @@ void TerrainArea::set_mode(int v) {
 	update_gizmos();
 	notify_property_list_changed();
 	notify_changed();
+	refresh_warnings(); // Phase 4 A1: "no profile" depends on the mode
 }
 
 void TerrainArea::set_affect_all_layers(bool v) {

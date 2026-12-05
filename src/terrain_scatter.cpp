@@ -186,6 +186,7 @@ void TerrainScatter::connect_terrain() {
 
 void TerrainScatter::_ready() {
 	add_to_group(sc_groups::nodes); // volumes elsewhere in the scene find us through this group
+	migrate_legacy_profile(); // Phase 4 A1: before anything reads the profiles
 	ensure_uid(); // D7
 	set_process(true);
 	connect_terrain();
@@ -207,6 +208,92 @@ void TerrainScatter::_ready() {
 	}
 }
 
+// ------------------------------------------------------------------ Phase 4 A1: profiles live on the areas
+// Scenes saved before Phase 4 may give this node a profile (used by Scatter areas without their own) and
+// whole_terrain_without_volumes (that profile over the whole terrain when no Scatter area exists). Both are read on load
+// and moved: every Scatter area without a profile gets this node's profile (the same resource, shared), and the
+// whole-terrain setting becomes a Scatter area over every terrain region without edge falloff. Placement stays the same,
+// so nothing is re-scattered or cleared. Then both are cleared; they are never saved again (usage NONE). In the editor
+// the scene is marked as changed: saving keeps the new layout, closing without saving leaves the file as it was.
+void TerrainScatter::migrate_legacy_profile() {
+	if (!is_inside_tree()) return;
+	const Ref<ScatterProfile> legacy = profile;
+	const bool whole = whole_terrain_without_volumes;
+	if (legacy.is_null() && !whole) return;
+	profile.unref();
+	whole_terrain_without_volumes = false;
+	PackedStringArray done;
+	int moved = 0;
+	bool any_scatter = false;
+	int total = 0, holes_or_patches = 0;
+	for (TerrainArea *v : find_volumes()) {
+		if (v->is_sculpt()) continue;
+		total++;
+		if (v->is_hole() || v->is_patch()) holes_or_patches++;
+		if (!v->is_scatter()) continue;
+		if (v->get_enabled()) any_scatter = true;
+		if (v->get_profile().is_null() && legacy.is_valid()) {
+			v->set_profile(legacy);
+			moved++;
+		}
+	}
+	if (moved > 0) done.push_back(String::num_int64(moved) + " Scatter area(s) now hold the profile that was on this node");
+	// same condition as the old whole-terrain scene: no enabled Scatter area, and either no area at all or a hole / patch
+	Object *terrain = get_terrain();
+	Object *data = get_data(terrain);
+	if (whole && legacy.is_valid() && !any_scatter && (total == 0 || holes_or_patches > 0) && data) {
+		const Array locs = data->call("get_region_locations");
+		const float side = (float)(int64_t)terrain->call("get_region_size") * (float)(double)terrain->call("get_vertex_spacing");
+		if (!locs.is_empty()) {
+			Vector2i lo = locs[0], hi = locs[0];
+			for (int i = 1; i < locs.size(); i++) {
+				const Vector2i l = locs[i];
+				lo = Vector2i(MIN(lo.x, l.x), MIN(lo.y, l.y));
+				hi = Vector2i(MAX(hi.x, l.x), MAX(hi.y, l.y));
+			}
+			const float x0 = lo.x * side, z0 = lo.y * side, x1 = (hi.x + 1) * side, z1 = (hi.y + 1) * side;
+			TerrainArea *a = memnew(TerrainArea);
+			a->set_name("WholeTerrain");
+			Ref<Curve3D> c;
+			c.instantiate();
+			const Transform3D inv = get_global_transform().affine_inverse(); // the area is our child: points in our space
+			c->add_point(inv.xform(Vector3(x0, 0.f, z0)));
+			c->add_point(inv.xform(Vector3(x1, 0.f, z0)));
+			c->add_point(inv.xform(Vector3(x1, 0.f, z1)));
+			c->add_point(inv.xform(Vector3(x0, 0.f, z1)));
+			c->set_closed(true);
+			a->set_curve(c);
+			a->set_edge_falloff(0.f); // the whole terrain had no edge
+			a->set_profile(legacy);
+			add_child(a, true);
+			if (Engine::get_singleton()->is_editor_hint() && get_tree() && get_tree()->get_edited_scene_root()) a->set_owner(get_tree()->get_edited_scene_root());
+			else if (get_owner()) a->set_owner(get_owner());
+			done.push_back("whole_terrain_without_volumes is now the Scatter area 'WholeTerrain' over the whole terrain");
+		}
+	}
+	if (done.is_empty()) return;
+	UtilityFunctions::print("TerrainScatter '", get_name(), "': moved to the areas (profiles now live on TerrainAreas): ", String("; ").join(done), ".");
+	if (Engine::get_singleton()->is_editor_hint()) {
+		if (EditorInterface *ei = EditorInterface::get_singleton()) ei->call_deferred("mark_scene_as_unsaved");
+	}
+}
+
+void TerrainScatter::set_profile(const Ref<ScatterProfile> &p) {
+	profile = p; // Phase 4 A1: legacy, moved onto the areas as soon as the node is in the tree
+	if (is_inside_tree()) {
+		migrate_legacy_profile();
+		on_settings_changed();
+	}
+}
+
+void TerrainScatter::set_whole_terrain_without_volumes(bool v) {
+	whole_terrain_without_volumes = v;
+	if (is_inside_tree() && v) {
+		migrate_legacy_profile();
+		on_settings_changed();
+	}
+}
+
 // ------------------------------------------------------------------ B1: auto-setup
 Node *TerrainScatter::find_terrain_node() const {
 	if (!is_inside_tree() || !get_tree()) return nullptr;
@@ -222,6 +309,23 @@ Node *TerrainScatter::find_terrain_node() const {
 // B1: Trees (min spacing 4 m), Rocks (sparse, sunk 0.2 m, aligned to the ground) and Grass (dense, exclusion raster), in
 // that placement order, smaller layers avoiding bigger ones. Meshes are guessed from the terrain's mesh names; a layer no
 // name matches takes the next unused mesh, so something shows right away whatever the meshes are called.
+// B1: tells which Starter layers found no mesh in the Terrain3D asset dock
+void TerrainScatter::warn_starter_meshes(const Ref<ScatterProfile> &p_profile) {
+	if (p_profile.is_null()) return;
+	Array ls = p_profile->get_layers();
+	PackedStringArray empty;
+	for (int i = 0; i < ls.size(); i++) {
+		Ref<ScatterLayer> l = ls[i];
+		if (l.is_valid() && l->get_mesh_ids().is_empty()) empty.push_back(l->get_layer_name());
+	}
+	if (!empty.is_empty()) {
+		UtilityFunctions::push_warning("TerrainScatter: no mesh for the starter layer(s) ", String(", ").join(empty),
+				". Add meshes in the Terrain3D asset dock, then pick them in each layer's mesh_ids (the toolbar warnings list them).");
+	}
+}
+
+Ref<ScatterProfile> TerrainScatter::make_starter_profile_bound() const { return make_starter_profile(get_terrain()); }
+
 Ref<ScatterProfile> TerrainScatter::make_starter_profile(Object *p_terrain) const {
 	Object *assets = nullptr;
 	if (p_terrain) {
@@ -321,7 +425,6 @@ void TerrainScatter::apply_setup(bool p_force) {
 	if (p_force) {
 		set_prop("auto_update", true, auto_update);
 		set_prop("scatter_on_ready", false, scatter_on_ready);
-		set_prop("whole_terrain_without_volumes", false, whole_terrain_without_volumes);
 		set_prop("pause_updates", false, paused);
 		set_prop("preview_while_dragging", true, preview_while_dragging);
 		set_prop("preview_density", 0.25f, preview_density);
@@ -336,28 +439,13 @@ void TerrainScatter::apply_setup(bool p_force) {
 		summary.push_back("settings reset");
 	}
 
-	// 3. Starter profile
-	if (p_force || profile.is_null()) {
-		Ref<ScatterProfile> sp = make_starter_profile(terrain);
-		Array ls = sp->get_layers();
-		PackedStringArray empty;
-		for (int i = 0; i < ls.size(); i++) {
-			Ref<ScatterLayer> l = ls[i];
-			if (l.is_valid() && l->get_mesh_ids().is_empty()) empty.push_back(l->get_layer_name());
-		}
-		if (!empty.is_empty()) {
-			UtilityFunctions::push_warning("TerrainScatter: no mesh for the starter layer(s) ", String(", ").join(empty),
-					". Add meshes in the Terrain3D asset dock, then pick them in each layer's mesh_ids (the toolbar warnings list them).");
-		}
-		set_prop("profile", sp, profile);
-		summary.push_back("starter profile");
-	}
-
-	// 4. A 10 m circle volume, only if there is none and the whole terrain is not meant to be scattered
-	if (find_volumes().empty() && !whole_terrain_without_volumes) {
+	// 3. A 10 m circle Scatter area with a Starter profile (Phase 4 A1: profiles live on the areas), only if there is none
+	if (find_volumes().empty()) {
 		TerrainArea *vol = memnew(TerrainArea);
 		vol->set_name("TerrainArea");
 		vol->set_shape_radius(10.f);
+		vol->set_profile(make_starter_profile(terrain));
+		warn_starter_meshes(vol->get_profile());
 		// where the editor camera looks at the terrain; else this node's origin when that is over the terrain; else the
 		// middle of the first terrain region
 		if (terrain) {
@@ -389,7 +477,7 @@ void TerrainScatter::apply_setup(bool p_force) {
 			add_child(vol, true);
 			vol->set_owner(root);
 		}
-		summary.push_back("10 m circle volume");
+		summary.push_back("10 m circle area with a starter profile");
 		new_volume = vol;
 	}
 
@@ -742,22 +830,21 @@ PackedStringArray TerrainScatter::_get_configuration_warnings() const {
 	std::vector<TerrainArea *> vols = find_volumes();
 	int positive = 0;
 	int sculpts = 0; // E1
-	bool volume_with_profile = false;
+	int without_profile = 0; // Phase 4 A1
 	for (TerrainArea *v : vols) {
 		if (v->is_sculpt()) sculpts++;
 		if (v->get_enabled() && v->is_scatter()) {
 			positive++;
-			if (v->get_profile().is_valid()) volume_with_profile = true;
+			if (v->get_profile().is_null()) without_profile++;
 		}
 		if (v->get_enabled() && v->is_patch()) positive++; // its own layer: needs no profile here
-
 	}
-	if (vols.empty() && !whole_terrain_without_volumes && find_paths().empty()) {
-		w.push_back("No TerrainArea found, so nothing is scattered. Add one as a child of this node (or enable whole_terrain_without_volumes).");
-	} else if (positive == 0 && !vols.empty() && sculpts == 0 && !whole_terrain_without_volumes) {
-		w.push_back("Only hole, protect-terrain or disabled volumes found, so there is nowhere to scatter. Add or enable a Scatter volume.");
+	if (vols.empty() && find_paths().empty()) {
+		w.push_back("No TerrainArea found, so nothing is scattered. Add one as a child of this node.");
+	} else if (positive == 0 && !vols.empty() && sculpts == 0) {
+		w.push_back("Only hole, protect-terrain or disabled areas found, so there is nowhere to scatter. Add or enable a Scatter area.");
 	}
-	if (profile.is_null() && !volume_with_profile && (positive > 0 || sculpts == 0)) w.push_back("No ScatterProfile assigned. Assign one here, or on each volume.");
+	if (without_profile > 0) w.push_back(String::num_int64(without_profile) + " Scatter area(s) have no ScatterProfile, so they scatter nothing. Assign one in each area's profile slot.");
 	const PackedStringArray isolated = get_isolated_layer_names();
 	if (!isolated.is_empty()) {
 		w.push_back(String("Isolate is on (") + String(", ").join(isolated) + "): only isolated layers are scattered, the other layers' instances are cleared until you turn Isolate off. Turn it off before saving the terrain.");
@@ -953,15 +1040,7 @@ void TerrainScatter::mark_dirty_all(const char *p_reason) {
 	for (const auto &kv : terrain_delta().cells) dirty.insert(kv.first); // F1: a change outside today's volumes is taken back
 	for (const auto &kv : terrain_paint().cells) dirty.insert(kv.first); // D2: the same for paint
 	for (const auto &kv : terrain_color().cells) dirty.insert(kv.first); // E1
-	if (whole_terrain_without_volumes && !has_positive) {
-		const int rc = (int)(int64_t)terrain->call("get_region_size") / T3D_CELL;
-		Array locs = data->call("get_region_locations");
-		for (int i = 0; i < locs.size(); i++) {
-			Vector2i loc = locs[i];
-			for (int cz = 0; cz < rc; cz++)
-				for (int cx = 0; cx < rc; cx++) dirty.insert({ loc.x * rc + cx, loc.y * rc + cz });
-		}
-	}
+	(void)has_positive;
 
 	if (before == 0) dirty_timer = SETTINGS_THROTTLE_SEC;
 	else dirty_timer = std::min(dirty_timer, SETTINGS_THROTTLE_SEC); // throttle, not debounce: a dragged slider keeps updating
@@ -1255,6 +1334,7 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 			p.paint.mix_scale = gp->get_mix_scale();
 			p.paint.blend_noise = gp->get_blend_noise();
 			p.paint.clear_under = gp->get_clear_other_paint();
+			p.paint.add_up = gp->get_overlap() == 1; // Phase 4 A3
 			p.paint.seed = p.seed ^ 0x9A17Dull;
 		}
 		p.see_paint = L.see_ground_paint && terrain_changes_active();
@@ -1268,6 +1348,15 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 				std::shared_ptr<const sc::Footprint> fp = mesh_footprint(ma, slice);
 				p.footprints.push_back(fp);
 				if (fp) p.outline_extent = std::max(p.outline_extent, fp->extent);
+			}
+		}
+		// Phase 4 A3: ground paint shaped like the crown: the whole mesh seen from above (cached per mesh)
+		if (assets && p.paint.enabled && p.paint.shape == 2) {
+			for (int id : p.mesh_ids) {
+				Ref<Resource> ma = assets->call("get_mesh_asset", id);
+				std::shared_ptr<const sc::Footprint> fp = mesh_footprint(ma, 1.0e6f);
+				p.crowns.push_back(fp);
+				if (fp) p.crown_extent = std::max(p.crown_extent, fp->extent);
 			}
 		}
 		if (p.influence.enabled || p.paint.enabled) {
@@ -1777,13 +1866,11 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		}
 	};
 
-	if (pos.empty()) {
-		// No positive volume. Only scatter the whole terrain if explicitly asked to (then minus any holes).
-		// Never do it silently: a lone negative volume used to scatter everywhere except its shape.
-		if (whole_terrain_without_volumes && (total_volumes == 0 || !neg.empty() || !patches.empty())) add_scene(profile, nullptr);
-	} else {
+	(void)total_volumes;
+	{ // Phase 4 A1: every Scatter area brings its own profile; one without scatters nothing (its warning says so)
 		for (TerrainArea *v : pos) {
-			Ref<ScatterProfile> prof = v->get_profile().is_valid() ? v->get_profile() : profile;
+			Ref<ScatterProfile> prof = v->get_profile();
+			if (prof.is_null()) continue;
 			auto m = mask_from_volume(v, v->get_edge_falloff(), true); // N5: keeps the distance to the outline
 			if (!m) {
 				if (!quiet_build) UtilityFunctions::push_warning("TerrainScatter: volume '", v->get_name(), "' needs at least 3 curve points.");
@@ -2123,9 +2210,9 @@ void TerrainScatter::scatter_all_impl(bool p_confirmed) {
 					", ", v->get_polygon_xz().size(), " outline points, x ", b.position.x, "..", b.position.x + b.size.x, " z ", b.position.z, "..", b.position.z + b.size.z);
 			if (v->get_enabled() && (v->is_scatter() || v->is_sculpt() || v->is_patch())) positive++;
 		}
-		if (vols.empty() && !whole_terrain_without_volumes)
-			UtilityFunctions::push_warning("TerrainScatter: no TerrainArea found. Add one as a CHILD of this node (or enable whole_terrain_without_volumes). Nothing scattered.");
-		else if (positive == 0 && !vols.empty() && !whole_terrain_without_volumes)
+		if (vols.empty())
+			UtilityFunctions::push_warning("TerrainScatter: no TerrainArea found. Add one as a CHILD of this node. Nothing scattered.");
+		else if (positive == 0 && !vols.empty())
 			UtilityFunctions::push_warning("TerrainScatter: only hole, protect-terrain or disabled volumes found, so there is nowhere to scatter. Add or enable a Scatter volume.");
 	}
 	std::shared_ptr<Snapshot> snap = build_snapshot(false);
@@ -3300,11 +3387,6 @@ void TerrainScatter::reconcile_ground() {
 		const AABB b = v->get_bounds();
 		if (b.size != Vector3()) areas.push_back(b.grow(ground_reach + cs));
 	}
-	if (whole_terrain_without_volumes) {
-		bool any_scatter = false;
-		for (TerrainArea *v : find_volumes()) any_scatter = any_scatter || (v->get_enabled() && v->is_scatter());
-		everywhere = !any_scatter;
-	}
 	if (everywhere) return;
 	auto covered = [&](const std::pair<int, int> &c) {
 		const float x0 = c.first * cs, z0 = c.second * cs, x1 = x0 + cs, z1 = z0 + cs;
@@ -3892,6 +3974,7 @@ void TerrainScatter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_terrain_path", "path"), &TerrainScatter::set_terrain_path);
 	ClassDB::bind_method(D_METHOD("get_terrain_path"), &TerrainScatter::get_terrain_path);
 	ClassDB::bind_method(D_METHOD("set_profile", "profile"), &TerrainScatter::set_profile);
+	ClassDB::bind_method(D_METHOD("make_starter_profile"), &TerrainScatter::make_starter_profile_bound);
 	ClassDB::bind_method(D_METHOD("get_profile"), &TerrainScatter::get_profile);
 	ClassDB::bind_method(D_METHOD("set_auto_update", "enabled"), &TerrainScatter::set_auto_update);
 	ClassDB::bind_method(D_METHOD("get_auto_update"), &TerrainScatter::get_auto_update);
@@ -3969,10 +4052,11 @@ void TerrainScatter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_stream_stats"), &TerrainScatter::get_stream_stats); // S1
 
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "terrain_path", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Terrain3D"), "set_terrain_path", "get_terrain_path");
-	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "profile", PROPERTY_HINT_RESOURCE_TYPE, "ScatterProfile"), "set_profile", "get_profile");
+	// Phase 4 A1: read from scenes saved before profiles moved to the areas (and from scripts), moved there at once
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "profile", PROPERTY_HINT_RESOURCE_TYPE, "ScatterProfile", PROPERTY_USAGE_NONE), "set_profile", "get_profile");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "auto_update"), "set_auto_update", "get_auto_update");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "scatter_on_ready"), "set_scatter_on_ready", "get_scatter_on_ready");
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "whole_terrain_without_volumes"), "set_whole_terrain_without_volumes", "get_whole_terrain_without_volumes");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "whole_terrain_without_volumes", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_whole_terrain_without_volumes", "get_whole_terrain_without_volumes");
 	ADD_GROUP("Live updates", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "pause_updates"), "set_pause_updates", "get_pause_updates");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "preview_while_dragging"), "set_preview_while_dragging", "get_preview_while_dragging");

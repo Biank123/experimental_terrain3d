@@ -21,7 +21,10 @@
 			How much of the area each texture covers, in the same order: [code][0.5, 0.3, 0.2][/code]. Empty = equal; missing entries count as 1.
 		</member>
 		<member name="shape" type="int" setter="set_shape" getter="get_shape" default="1">
-			[b]Object outline[/b] (1): follows the object's shape at ground level, like [member ScatterTerrainInfluence.shape]. [b]Circle[/b] (0): the layer's footprint circle.
+			[b]Object outline[/b] (1): follows the object's shape at ground level, like [member ScatterTerrainInfluence.shape]. [b]Circle[/b] (0): the layer's footprint circle. [b]Crown[/b] (2): the whole object seen from above (a tree's crown, not just its trunk), turned and scaled with each instance: for leaf litter or needles under trees. A negative [member offset] keeps full strength only inside the crown, so the litter thins out toward the crown's edge.
+		</member>
+		<member name="overlap" type="int" setter="set_overlap" getter="get_overlap" default="0">
+			Where instances of this layer overlap. [b]Strongest[/b] (0): the strongest one wins, so overlaps look like single instances. [b]Add up[/b] (1): their paint adds up (never above [member strength]), so close trees make a full forest floor between them.
 		</member>
 		<member name="offset" type="float" setter="set_offset" getter="get_offset" default="0.5">
 			Metres beyond the shape painted at full strength. Scales with the instance.

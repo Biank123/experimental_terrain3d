@@ -65,7 +65,7 @@ func make_profile() -> ScatterProfile:
 func add_forest_volume(scatter: Node, forest_profile: ScatterProfile) -> TerrainArea:
 	var vol := TerrainArea.new()
 	vol.name = "Forest"
-	vol.profile = forest_profile      # or leave null to use the TerrainScatter's profile
+	vol.profile = forest_profile      # every Scatter area has its own (several can share one)
 	vol.edge_falloff = 8.0
 	scatter.add_child(vol)
 	vol.owner = scatter.owner

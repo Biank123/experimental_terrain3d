@@ -137,7 +137,10 @@ void ScatterGroundPaint::_bind_methods() {
 	SC_BIND(ScatterGroundPaint, texture_weights, Variant::PACKED_FLOAT32_ARRAY)
 	ClassDB::bind_method(D_METHOD("set_shape", "value"), &ScatterGroundPaint::set_shape);
 	ClassDB::bind_method(D_METHOD("get_shape"), &ScatterGroundPaint::get_shape);
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "shape", PROPERTY_HINT_ENUM, "Circle,Object outline"), "set_shape", "get_shape");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "shape", PROPERTY_HINT_ENUM, "Circle,Object outline,Crown"), "set_shape", "get_shape");
+	ClassDB::bind_method(D_METHOD("set_overlap", "value"), &ScatterGroundPaint::set_overlap);
+	ClassDB::bind_method(D_METHOD("get_overlap"), &ScatterGroundPaint::get_overlap);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "overlap", PROPERTY_HINT_ENUM, "Strongest,Add up"), "set_overlap", "get_overlap");
 	SC_BIND_RANGE(ScatterGroundPaint, offset, Variant::FLOAT, "-10,50,0.01,or_less,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterGroundPaint, falloff, Variant::FLOAT, "0,50,0.01,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterGroundPaint, strength, Variant::FLOAT, "0,1,0.01")

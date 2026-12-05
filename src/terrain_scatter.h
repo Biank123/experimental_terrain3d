@@ -365,9 +365,9 @@ private:
 	// D3: path fields for the layers, and this node's path carve / paint carved into the snapshot's heights
 	void build_paths(Snapshot &r_snap, const std::vector<TerrainPath *> &p_own, std::map<std::pair<int, int>, float *> &r_heights);
 	void queue_rect(float x0, float z0, float x1, float z1);
-	std::vector<TerrainArea *> find_volumes() const; // areas only (no paths)
 	std::vector<TerrainArea *> find_shapes() const; // volumes and paths (D3): everything whose changes are tracked
 public:
+	std::vector<TerrainArea *> find_volumes() const; // areas only (no paths)
 	std::vector<TerrainPath *> find_paths() const; // D3, in scene-tree order
 private:
 	void connect_volumes();
@@ -389,7 +389,6 @@ private:
 	void flush_touched(Object *p_terrain);
 	void wait_for_batch();
 	Node *find_terrain_node() const;
-	Ref<ScatterProfile> make_starter_profile(Object *p_terrain) const;
 	void select_in_editor(uint64_t p_node_id); // B1
 	void reset_progress() { run_total_cells = 0; run_done_cells = 0; }
 	// A1.5: marks the running batch's unwritten cells that are in p_cells as stale. Returns how many were marked.
@@ -508,13 +507,20 @@ public:
 
 	void set_terrain_path(const NodePath &p) { terrain_path = p; record_loaded = false; connect_terrain(); refresh_warnings(); }
 	NodePath get_terrain_path() const { return terrain_path; }
-	void set_profile(const Ref<ScatterProfile> &p) { profile = p; on_settings_changed(); refresh_warnings(); }
+	// Phase 4 A1: legacy. Profiles live on the TerrainAreas; a profile set here (old scene, script) is moved onto the
+	// Scatter areas without one as soon as the node is in the tree, then this is empty again.
+	void set_profile(const Ref<ScatterProfile> &p);
 	Ref<ScatterProfile> get_profile() const { return profile; }
+	void migrate_legacy_profile();
+	// A new Starter profile (Starter layers with meshes guessed from the Terrain3D assets), for a new Scatter area.
+	Ref<ScatterProfile> make_starter_profile(Object *p_terrain) const;
+	Ref<ScatterProfile> make_starter_profile_bound() const;
+	static void warn_starter_meshes(const Ref<ScatterProfile> &p_profile);
 	void set_auto_update(bool v) { auto_update = v; }
 	bool get_auto_update() const { return auto_update; }
 	void set_scatter_on_ready(bool v) { scatter_on_ready = v; }
 	bool get_scatter_on_ready() const { return scatter_on_ready; }
-	void set_whole_terrain_without_volumes(bool v) { if (v == whole_terrain_without_volumes) return; whole_terrain_without_volumes = v; on_settings_changed(); }
+	void set_whole_terrain_without_volumes(bool v); // Phase 4 A1: legacy, becomes a Scatter area over the terrain
 	bool get_whole_terrain_without_volumes() const { return whole_terrain_without_volumes; }
 	void set_debounce_seconds(float v) { debounce_seconds = v; }
 	float get_debounce_seconds() const { return debounce_seconds; }

@@ -61,7 +61,7 @@ private:
 	bool affect_all_layers = true;
 	PackedStringArray affected_layers;
 	float edge_falloff = 3.f;
-	Ref<ScatterProfile> profile; // Scatter: null = use the parent TerrainScatter's profile. Patch: what replaces (null = nothing)
+	Ref<ScatterProfile> profile; // Scatter: what it scatters (Phase 4 A1: null = nothing). Patch: what replaces (null = nothing)
 	NodePath scatter_node; // D7: the TerrainScatter this volume belongs to (empty = nearest TerrainScatter ancestor)
 	AABB baked_bounds; // last scattered footprint, so moving/shrinking the volume clears what it left behind
 	float shape_radius = 10.f; // used by reset_to_circle / the reset button
@@ -87,6 +87,7 @@ private:
 
 	void on_curve_changed();
 	void place_at_camera();
+	void give_starter_profile(); // Phase 4 A1
 
 protected:
 	void notify_changed();
@@ -176,7 +177,7 @@ public:
 	Array outline_from_strokes() const;
 	void set_edge_falloff(float v) { edge_falloff = v < 0.f ? 0.f : v; notify_changed(); }
 	float get_edge_falloff() const { return edge_falloff; }
-	void set_profile(const Ref<ScatterProfile> &p) { profile = p; notify_changed(); }
+	void set_profile(const Ref<ScatterProfile> &p) { profile = p; notify_changed(); refresh_warnings(); }
 	void set_scatter_node(const NodePath &p) { scatter_node = p; notify_changed(); update_configuration_warnings(); }
 	NodePath get_scatter_node() const { return scatter_node; }
 	Ref<ScatterProfile> get_profile() const { return profile; }

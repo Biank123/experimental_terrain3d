@@ -321,6 +321,7 @@ struct GroundPaint {
 	float mix_scale = 3.f; // m: size of the patches of each texture
 	float blend_noise = 0.f; // 0..1: the strength varies by up to this much, so the ground shows through in places
 	bool clear_under = false; // D6 clear_ground_layers: other layers' paint is removed under this instance
+	bool add_up = false; // Phase 4 A3: overlapping instances of the layer add their paint (capped at strength)
 	uint64_t seed = 0;
 };
 
@@ -386,6 +387,9 @@ struct LayerParams {
 	float path_distance = 3.f; // D3 "near": metres from the path's edge
 	std::vector<std::shared_ptr<const Footprint>> footprints; // F1: ground outline per mesh slot (null = circle)
 	float outline_extent = 0.f; // mesh units: furthest outline point of any footprint (0 = no outline)
+	// Phase 4 A3: the whole mesh seen from above per mesh slot (ground paint shape Crown; null = circle), and its reach
+	std::vector<std::shared_ptr<const Footprint>> crowns;
+	float crown_extent = 0.f;
 
 	// N1 clumps: part of the plants grow in groups around clump centres (a jittered grid clump_spacing apart). The
 	// average density stays `density`; it is moved from between the clumps into them. 0 amount = off.
@@ -453,7 +457,7 @@ struct LayerParams {
 		return shape_reach(paint.shape, paint.offset, paint.falloff, paint.noise_amount);
 	}
 	float shape_reach(int p_shape, float p_offset, float p_falloff, float p_noise) const {
-		const float sh = p_shape == 1 && outline_extent > 0.f ? outline_extent : footprint;
+		const float sh = p_shape == 1 && outline_extent > 0.f ? outline_extent : p_shape == 2 && crown_extent > 0.f ? crown_extent : footprint;
 		return (sh + std::max(0.f, p_offset) + std::max(0.f, p_falloff)) * scale_peak() + std::max(0.f, p_noise);
 	}
 	bool changes_ground() const { return emit && (influence.enabled || paint.enabled); }
@@ -664,6 +668,7 @@ inline bool shape_distance(const LayerParams &L, const Instance &o, int p_shape,
 	if (d2 >= reach * reach) return false; // cheap circle test first
 	const Footprint *fp = nullptr;
 	if (p_shape == 1 && o.mesh_slot >= 0 && o.mesh_slot < (int)L.footprints.size()) fp = L.footprints[o.mesh_slot].get();
+	if (p_shape == 2 && o.mesh_slot >= 0 && o.mesh_slot < (int)L.crowns.size()) fp = L.crowns[o.mesh_slot].get(); // A3
 	if (fp) {
 		// into the mesh's own XZ plane: inverse of the basis' XZ part (yaw, scale, a little tilt)
 		const float a = o.b[0], b = o.b[6], c = o.b[2], e = o.b[8];
@@ -796,7 +801,12 @@ inline void paint_add(const LayerParams &L, const Instance &o, float x, float z,
 	const float R = p.offset * s, F = std::max(0.f, p.falloff) * s;
 	if (d >= R + F) return;
 	const float v = F > 0.f ? 1.f - smoothstep(R, R + F, d) : (d < R ? 1.f : 0.f);
-	const float w = v * std::min(1.f, std::max(0.f, p.strength)) * p_keep;
+	const float cap = std::min(1.f, std::max(0.f, p.strength));
+	const float w = v * cap * p_keep;
+	if (p.add_up && r.src == &L) { // A3: crowns of one layer that overlap add up, like a forest floor
+		r.w = std::min(cap * p_keep, r.w + w);
+		return;
+	}
 	if (w > r.w) {
 		r.w = w;
 		r.src = &L;
@@ -1048,6 +1058,7 @@ inline uint64_t hash_layer(const LayerParams &L) {
 		for (float v : { gp.offset, gp.falloff, gp.strength, gp.noise_amount, gp.noise_scale, gp.mix_scale, gp.blend_noise })
 			r.f(v);
 		r.i(gp.clear_under);
+		r.i(gp.add_up);
 		r.word(gp.seed);
 	}
 	r.word(L.footprints.size());
@@ -1061,6 +1072,18 @@ inline uint64_t hash_layer(const LayerParams &L) {
 			r.vec(fp->d);
 		}
 	}
+	r.word(L.crowns.size()); // A3
+	for (const auto &fp : L.crowns) {
+		r.i(fp ? fp->n : -1);
+		if (fp) {
+			r.f(fp->x0);
+			r.f(fp->z0);
+			r.f(fp->cell);
+			r.f(fp->extent);
+			r.vec(fp->d);
+		}
+	}
+	r.f(L.crown_extent);
 	hash_mask(r, L.own_region.get());
 	r.word(L.own_holes.size());
 	for (const auto &m : L.own_holes) hash_mask(r, m.get());

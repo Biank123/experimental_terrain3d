@@ -176,7 +176,8 @@ public:
 	SC_PROP(bool, enabled, true)
 	SC_PROP(PackedInt32Array, textures, PackedInt32Array()) // Terrain3D texture ids, up to 4
 	SC_PROP(PackedFloat32Array, texture_weights, PackedFloat32Array()) // one per texture, empty = equal
-	SC_PROP(int, shape, 1) // 0 Circle, 1 Object outline
+	SC_PROP(int, shape, 1) // 0 Circle, 1 Object outline, 2 Crown (Phase 4 A3: the whole mesh seen from above)
+	SC_PROP(int, overlap, 0) // Phase 4 A3: 0 Strongest (the strongest instance wins), 1 Add up (overlapping ones add, capped)
 	SC_PROP(float, offset, 0.5f)
 	SC_PROP(float, falloff, 1.5f)
 	SC_PROP(float, strength, 1.f)
