@@ -466,6 +466,7 @@ private:
 	std::shared_ptr<Snapshot> last_batch_snap; // S2: reused by the next batch while nothing new was queued
 	uint64_t queue_serial = 0, last_snap_serial = 0;
 	bool last_snap_preview = false;
+	int dyn_batch_cells = 0; // S2: current batch size (batch_cells .. 1024)
 	uint64_t prof_snapshot_us = 0, prof_generate_us = 0, prof_apply_us = 0; // S2: where a run's time goes (debug_log)
 	int64_t prof_batches = 0, prof_apply_frames = 0;
 	bool has_stream_layers() const;

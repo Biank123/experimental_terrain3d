@@ -1369,12 +1369,28 @@ static std::set<std::string> names_set(const PackedStringArray &p_names, const S
 	return out;
 }
 
+// S2: the same outline, falloff and options give the same mask, so one built for an earlier snapshot is reused while any
+// snapshot still holds it (rasterising a large area with its distance field took about 70 ms). Main thread only.
 std::shared_ptr<const sc::Mask> mask_from_volume(const TerrainArea *v, float p_falloff, bool p_distance = false) {
+	static std::unordered_map<uint64_t, std::weak_ptr<const sc::Mask>> built;
 	PackedVector2Array poly = v->get_polygon_xz();
 	std::vector<std::pair<float, float>> pts;
 	pts.reserve(poly.size());
 	for (int i = 0; i < poly.size(); i++) pts.push_back({ poly[i].x, poly[i].y });
-	return sc::build_mask(pts, p_falloff, 0.5f, p_distance);
+	sc::Hasher h;
+	h.vec(pts);
+	h.f(p_falloff);
+	h.i(p_distance ? 1 : 0);
+	auto it = built.find(h.h);
+	if (it != built.end()) {
+		if (std::shared_ptr<const sc::Mask> m = it->second.lock()) return m;
+	}
+	std::shared_ptr<const sc::Mask> m = sc::build_mask(pts, p_falloff, 0.5f, p_distance);
+	if (built.size() > 256) { // forget masks nothing holds any more
+		for (auto e = built.begin(); e != built.end();) e = e->second.expired() ? built.erase(e) : std::next(e);
+	}
+	built[h.h] = m;
+	return m;
 }
 
 // D3: a path's centre line as the core needs it. With p_terrain the target heights are worked out on it (the terrain
@@ -2660,7 +2676,9 @@ void TerrainScatter::start_next_batch() {
 	}
 	auto b = std::make_unique<Batch>();
 	b->snap = snap;
-	while (!pending.empty() && (int)b->cells.size() < batch_cells) {
+	// S2: batches grow while they finish within a frame (fewer frames per run) and shrink when they get slow
+	const int want_cells = std::max(batch_cells, dyn_batch_cells);
+	while (!pending.empty() && (int)b->cells.size() < want_cells) {
 		Vector2i c = pending.front();
 		pending.pop_front();
 		pending_set.erase({ c.x, c.y });
@@ -2838,6 +2856,7 @@ void TerrainScatter::finish_run() {
 	stream_dirty = true; // S1: the terrain or the settings changed
 	if (dirty.empty() && pending.empty()) extra_clear_ids.clear();
 	last_batch_snap.reset(); // S2: the next run starts from a fresh snapshot
+	dyn_batch_cells = batch_cells; // and with normal batches
 	reset_progress();
 	last_skipped_foreign_cells = skipped_foreign_cells;
 	last_restarted_cells = restarted_cells;
@@ -2908,7 +2927,10 @@ void TerrainScatter::_process(double p_delta) {
 			if (pool->is_group_task_completed(batch->group_id)) {
 				pool->wait_for_group_task_completion(batch->group_id);
 				batch->jobs_done = true;
-				prof_generate_us += Time::get_singleton()->get_ticks_usec() - batch->started_usec;
+				const uint64_t took = Time::get_singleton()->get_ticks_usec() - batch->started_usec;
+				prof_generate_us += took;
+				if (took < 25000 && (int)batch->cells.size() >= std::max(batch_cells, dyn_batch_cells)) dyn_batch_cells = std::min(1024, std::max(batch_cells, dyn_batch_cells) * 2);
+				else if (took > 100000) dyn_batch_cells = std::max(batch_cells, dyn_batch_cells / 2);
 			}
 		}
 		if (batch->jobs_done) {

@@ -171,6 +171,7 @@ struct Mask {
 	std::vector<uint8_t> v;
 	// N5: metres from the outline inside the shape, in decimetres (only when built with p_distance; empty otherwise)
 	std::vector<uint16_t> dist;
+	mutable uint64_t content_hash = 0; // S2: hash_mask's result, kept (a mask never changes once built); 0 = not yet
 	bool intersects(float ax0, float az0, float ax1, float az1) const {
 		return !(ax1 <= x0 || ax0 >= x0 + w * res || az1 <= z0 || az0 >= z0 + h * res);
 	}
@@ -526,6 +527,21 @@ struct ClumpTable {
 	};
 	int i0 = 0, j0 = 0, ni = 0, nj = 0, reach = 0;
 	std::vector<Centre> c;
+	// per TILE x TILE m tile of the rectangle: the centres whose widest outline (r x (1 + shape noise)) reaches it, in
+	// the order the full loop visits them (rows, then columns). The others can only be skipped there, so leaving them
+	// out changes nothing. Packed: tile t's centres are list[start[t] .. start[t + 1]).
+	static constexpr float TILE = 2.f;
+	float tx0 = 0.f, tz0 = 0.f;
+	int tw = 0, th = 0;
+	std::vector<int> start, list;
+	// per tile: the most sample() can return there (every listed clump at full strength). A candidate whose draw fails
+	// against it fails against the real value too, so it is rejected without evaluating the field.
+	std::vector<float> ceiling;
+	float upper(float x, float z) const {
+		const int tx = std::min(tw - 1, std::max(0, (int)std::floor((x - tx0) / TILE)));
+		const int ty = std::min(th - 1, std::max(0, (int)std::floor((z - tz0) / TILE)));
+		return ceiling[(size_t)ty * tw + tx];
+	}
 
 	void build(const LayerParams &L, float x0, float z0, float x1, float z1) {
 		const float S = L.clump_spacing, R = L.clump_radius;
@@ -551,6 +567,40 @@ struct ClumpTable {
 				const float u = u01(h, 3);
 				e.w = (1.f - cr) + cr * 3.f * u * u;
 			}
+		tx0 = x0;
+		tz0 = z0;
+		tw = std::max(1, (int)std::ceil((x1 - x0) / TILE));
+		th = std::max(1, (int)std::ceil((z1 - z0) / TILE));
+		start.assign((size_t)tw * th + 1, 0);
+		list.clear();
+		std::vector<int> near_;
+		for (int ty = 0; ty < th; ty++)
+			for (int tx = 0; tx < tw; tx++) {
+				start[(size_t)ty * tw + tx] = (int)list.size();
+				const float ax = tx0 + tx * TILE, az = tz0 + ty * TILE, bx = ax + TILE, bz = az + TILE;
+				for (int k = 0; k < (int)c.size(); k++) { // c is in row order already
+					const Centre &e = c[k];
+					if (e.r <= 1e-3f) continue;
+					const float bound = e.r * (1.f + sn) * 1.001f + 1e-3f; // the outline never reaches further (|n| <= 1)
+					const float dx = std::max({ ax - e.px, 0.f, e.px - bx }), dz = std::max({ az - e.pz, 0.f, e.pz - bz });
+					if (dx * dx + dz * dz < bound * bound) list.push_back(k);
+				}
+			}
+		start[(size_t)tw * th] = (int)list.size();
+		// each term of sample()'s sum is at most its value at the clump's middle (q = 1); float rounding keeps that order
+		const float f = std::min(1.f, std::max(0.f, L.clump_falloff));
+		const float shape = 1.f - (2.f / 3.f) * f;
+		const float area = 1.f + 0.19f * sn * sn;
+		const float a = std::min(1.f, std::max(0.f, L.clump_amount));
+		ceiling.resize((size_t)tw * th);
+		for (size_t t = 0; t < ceiling.size(); t++) {
+			float cs = 0.f;
+			for (int q = start[t]; q < start[t + 1]; q++) {
+				const Centre &e = c[list[q]];
+				cs += e.w * ((1.f - f) + f) * S * S / (3.14159265f * e.r * e.r * shape * area);
+			}
+			ceiling[t] = ((1.f - a) + a * cs) * 1.0001f + 1e-6f; // a hair above, never below
+		}
 	}
 	// the same as clump_at(L, x, z, ...) for (x, z) inside the rectangle given to build
 	void sample(const LayerParams &L, float x, float z, float &r_density, float &r_scale) const {
@@ -561,9 +611,14 @@ struct ClumpTable {
 		const float area = 1.f + 0.19f * sn * sn;
 		const int ci = (int)std::floor(x / S), cj = (int)std::floor(z / S);
 		float cs = 0.f, tbest = 2.f;
-		for (int dj = -reach; dj <= reach; dj++)
-			for (int di = -reach; di <= reach; di++) {
-				const Centre &e = c[(size_t)(cj + dj - j0) * ni + (ci + di - i0)];
+		const int tx = std::min(tw - 1, std::max(0, (int)std::floor((x - tx0) / TILE)));
+		const int ty = std::min(th - 1, std::max(0, (int)std::floor((z - tz0) / TILE)));
+		const size_t tile = (size_t)ty * tw + tx;
+		for (int qi = start[tile]; qi < start[tile + 1]; qi++) {
+			const int k = list[qi];
+			const int di = (i0 + k % ni) - ci, dj = (j0 + k / ni) - cj;
+			if (di < -reach || di > reach || dj < -reach || dj > reach) continue; // outside the window clump_at looks at
+			const Centre &e = c[k];
 				const float r = e.r;
 				if (r <= 1e-3f) continue;
 				const float dx = x - e.px, dz = z - e.pz;
@@ -856,13 +911,18 @@ inline void hash_mask(Hasher &r, const Mask *m) {
 		r.word(0x6D61736B30ull);
 		return;
 	}
-	r.f(m->x0);
-	r.f(m->z0);
-	r.f(m->res);
-	r.i(m->w);
-	r.i(m->h);
-	r.vec(m->v);
-	r.vec(m->dist);
+	if (!m->content_hash) { // masks are shared between snapshots: hash the texels once
+		Hasher c;
+		c.f(m->x0);
+		c.f(m->z0);
+		c.f(m->res);
+		c.i(m->w);
+		c.i(m->h);
+		c.vec(m->v);
+		c.vec(m->dist);
+		m->content_hash = c.h | 1;
+	}
+	r.word(m->content_hash);
 }
 
 inline void hash_paths(Hasher &r, const PathField *p_paths) {
@@ -1189,6 +1249,7 @@ private:
 				float cm = 1.f;
 				if (clumps) {
 					float cd;
+					if (u01(h, 16) * cg >= clump_tab.upper(x, z)) continue; // S2: fails below the ceiling too
 					clump_tab.sample(L, x, z, cd, cm);
 					if (u01(h, 16) * cg >= cd) continue;
 				}
