@@ -349,6 +349,7 @@ void ScatterLayer::_bind_methods() {
 	SC_BIND(ScatterLayer, use_exclusion_raster, Variant::BOOL)
 	SC_BIND_RANGE(ScatterLayer, raster_resolution, Variant::FLOAT, "0.05,4,0.01,or_greater,suffix:m/px")
 	SC_BIND_RANGE(ScatterLayer, spacing_by_size, Variant::FLOAT, "0,1,0.01")
+	SC_BIND(ScatterLayer, stream_near_camera, Variant::BOOL)
 
 	ADD_GROUP("Transform", "");
 	SC_BIND_RANGE(ScatterLayer, scale_min, Variant::FLOAT, "0.01,50,0.01,or_greater")

@@ -97,6 +97,12 @@
 			Number of cells of the current run that have been written to the terrain so far. 0 when idle.
 			</description>
 		</method>
+		<method name="get_stream_stats" qualifiers="const">
+			<return type="Dictionary" />
+			<description>
+			What the layers with [member ScatterLayer.stream_near_camera] draw right now: [code]cells[/code] (cells holding instances), [code]instances[/code], [code]radius[/code] (m around the camera, from the meshes' last LOD range) and [code]busy[/code] (cells are still being generated or the settings are being read again).
+			</description>
+		</method>
 		<method name="cancel_run">
 			<return type="void" />
 			<description>

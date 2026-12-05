@@ -241,6 +241,10 @@ public:
 	SC_PROP(float, raster_resolution, 0.5f)
 	// N2: 0..1, small instances may stand closer than min_spacing (the larger of two decides). 0 = off.
 	SC_PROP(float, spacing_by_size, 0.f)
+	// S1: generate this layer only in the 32 m cells around the camera (out to its mesh's last LOD range) and draw it
+	// directly, instead of storing it in Terrain3D. For dense layers like grass: memory stays the same at any area size.
+	// Placement is the same (same rules, same positions). Not stored = no collision, no terrain changes, no ground paint.
+	SC_PROP(bool, stream_near_camera, false)
 
 	// Transform
 	SC_PROP(float, scale_min, 0.8f)

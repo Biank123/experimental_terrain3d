@@ -70,6 +70,11 @@
 		<member name="raster_resolution" type="float" setter="set_raster_resolution" getter="get_raster_resolution" default="0.5">
 			Metres per pixel of that lookup image. Smaller is more exact but slower. 0.25 to 0.5 is typical.
 		</member>
+		<member name="stream_near_camera" type="bool" setter="set_stream_near_camera" getter="get_stream_near_camera" default="false">
+			Generate this layer only around the camera instead of storing it in Terrain3D. Use it for dense layers like grass over large areas: Terrain3D keeps every stored instance in video memory, even far away, so millions of grass blades can fill the graphics card. A streamed layer is generated in 32 m cells around the camera, out to its mesh's last LOD range (plus fade margin) in the Terrain3D asset dock, and dropped again behind you. Memory then stays the same at any area size.
+			Placement is unchanged: the same areas, rules, paths, clumps and positions. The Terrain3D mesh asset still sets the LOD ranges, fade margin, shadows, materials and visibility layers. Works in the editor (around the editor camera) and in the game.
+			Because nothing is stored: streamed instances have no collision ([TerrainCollider] ignores them), don't change the terrain ([member terrain_influence], [member ground_paint]) and aren't counted in the scatter's instance totals. Other layers can still avoid them. Turning this on clears the layer's stored instances from Terrain3D.
+		</member>
 		<member name="scale_min" type="float" setter="set_scale_min" getter="get_scale_min" default="0.8">
 			Each instance gets a random uniform scale between [member scale_min] and [member scale_max].
 		</member>

@@ -403,9 +403,12 @@ void TerrainScatter::apply_setup(bool p_force) {
 
 TerrainScatter::~TerrainScatter() {
 	wait_for_batch();
+	stream_clear(); // S1
 	Callable cb = callable_mp(this, &TerrainScatter::on_settings_changed);
+	Callable scb = callable_mp(this, &TerrainScatter::on_stream_layer_changed);
 	for (Ref<Resource> &r : watched) {
 		if (r.is_valid() && r->is_connected("changed", cb)) r->disconnect("changed", cb);
+		if (r.is_valid() && r->is_connected("changed", scb)) r->disconnect("changed", scb);
 	}
 }
 
@@ -818,17 +821,47 @@ void TerrainScatter::connect_volumes() {
 // own profile. Without this a parameter edit was only picked up when a terrain edit or volume move happened to fire.
 void TerrainScatter::resync_watchers() {
 	Callable cb = callable_mp(this, &TerrainScatter::on_settings_changed);
+	Callable scb = callable_mp(this, &TerrainScatter::on_stream_layer_changed); // S1
 	for (Ref<Resource> &r : watched) {
 		if (r.is_valid() && r->is_connected("changed", cb)) r->disconnect("changed", cb);
+		if (r.is_valid() && r->is_connected("changed", scb)) r->disconnect("changed", scb);
 	}
 	watched.clear();
 	watched_ids.clear();
+	stream_only_layers.clear();
+
+	// S1: names that rules of this node's layers point at; a streamed layer nobody points at only changes the stream
+	std::set<String> targets;
+	auto collect_targets = [&](const Ref<ScatterProfile> &p) {
+		if (p.is_null()) return;
+		Array ls = p->get_layers();
+		for (int i = 0; i < ls.size(); i++) {
+			Ref<ScatterLayer> l = ls[i];
+			if (l.is_null()) continue;
+			for (const Ref<ScatterRule> &r : l->get_rules()) {
+				const String n = r->get_layer_name();
+				targets.insert(n.get_slice("/", n.get_slice_count("/") - 1)); // "<node>/<layer>" -> layer
+			}
+		}
+	};
+	collect_targets(profile);
+	for (TerrainArea *v : find_volumes()) collect_targets(v->get_profile());
+	for (TerrainScatter *ts : nodes_on_terrain(get_terrain(), this)) { // D7: later nodes may point at this node's layers
+		collect_targets(ts->get_profile());
+		for (TerrainArea *v : ts->find_volumes()) collect_targets(v->get_profile());
+	}
 
 	auto add = [&](Resource *r) {
 		if (!r) return;
 		if (!watched_ids.insert(r->get_instance_id()).second) return; // already watched (shared resource)
 		watched.push_back(Ref<Resource>(r));
-		r->connect("changed", cb);
+		ScatterLayer *l = Object::cast_to<ScatterLayer>(r);
+		if (l && l->get_stream_near_camera() && !targets.count(l->get_layer_name())) {
+			stream_only_layers[r->get_instance_id()] = l->get_mesh_ids();
+			r->connect("changed", scb);
+		} else {
+			r->connect("changed", cb);
+		}
 	};
 	auto add_profile = [&](const Ref<ScatterProfile> &p) {
 		if (p.is_null()) return;
@@ -867,8 +900,22 @@ void TerrainScatter::track_owned_ids() {
 	owned_ids_known = true;
 }
 
+// S1: a streamed layer that no rule points at changed. Only the stream is redone, unless the change concerns the normal
+// scatter too: streaming switched off (its instances are stored again) or other meshes (the old ones' stored cells).
+void TerrainScatter::on_stream_layer_changed() {
+	for (const auto &kv : stream_only_layers) {
+		ScatterLayer *l = Object::cast_to<ScatterLayer>(ObjectDB::get_instance(kv.first));
+		if (l && (!l->get_stream_near_camera() || l->get_mesh_ids() != kv.second)) {
+			on_settings_changed();
+			return;
+		}
+	}
+	stream_kick = 0.f;
+}
+
 void TerrainScatter::on_settings_changed() {
 	if (!is_inside_tree()) return; // property loading before the node enters the tree
+	stream_kick = 0.f; // S1: show the change in the stream without waiting for the whole re-scatter
 	if (auto_update) track_owned_ids(); // with auto_update off nothing re-scatters, so nothing could be cleared yet
 	resync_watchers();
 	if (!auto_update) return;
@@ -1032,6 +1079,7 @@ void TerrainScatter::on_volume_changed(Object *p_volume) {
 	TerrainArea *v = Object::cast_to<TerrainArea>(p_volume);
 	Object *terrain = get_terrain();
 	if (!v || !terrain || !auto_update) return;
+	stream_kick = 0.f; // S1
 	{
 		// a volume got a profile we are not listening to yet: start listening and re-scatter everything it covers
 		Ref<ScatterProfile> vp = v->get_profile();
@@ -1210,7 +1258,7 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		p.edge_lean = Math::deg_to_rad(std::max(0.f, L.edge_lean_degrees));
 		// F1: mound / dip around each instance (editor only, and only while terrain_changes is on)
 		Ref<ScatterTerrainInfluence> ti = L.terrain_influence;
-		if (terrain_changes_active() && ti.is_valid() && ti->get_enabled() && ti->get_height() > 0.f) {
+		if (terrain_changes_active() && !stream_build && ti.is_valid() && ti->get_enabled() && ti->get_height() > 0.f) {
 			p.influence.enabled = true;
 			p.influence.type = ti->get_type();
 			p.influence.shape = ti->get_shape();
@@ -1228,7 +1276,7 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		}
 		// D2: ground paint
 		Ref<ScatterGroundPaint> gp = L.ground_paint;
-		if (terrain_changes_active() && gp.is_valid() && gp->get_enabled() && !gp->get_textures().is_empty() && gp->get_strength() > 0.f) {
+		if (terrain_changes_active() && !stream_build && gp.is_valid() && gp->get_enabled() && !gp->get_textures().is_empty() && gp->get_strength() > 0.f) {
 			const PackedInt32Array tx = gp->get_textures();
 			const PackedFloat32Array tw = gp->get_texture_weights();
 			p.paint.enabled = true;
@@ -1344,6 +1392,9 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		for (const Snapshot::LayerMask &m : snap.layer_protect)
 			if (m.names.count(p.name)) p.protect.push_back(m.mask);
 		snap.dirty_margin = std::max(snap.dirty_margin, 2.f * (p.max_radius() + maxavoid + p.min_spacing) + snap.vertex_spacing);
+		// S1: a stream_near_camera layer is drawn by the streamer only. The normal scatter still places it where other
+		// layers avoid it, but never writes it (its stored cells get cleared); the stream snapshot writes only it.
+		p.emit = stream_build ? L.stream_near_camera : !L.stream_near_camera;
 		vs.scene.layers.push_back(std::move(p));
 	}
 	return !kept.empty();
@@ -1440,7 +1491,7 @@ static void path_wetness(const TerrainPath *p_path, const std::vector<float> &p_
 	r_def.wet_reach = wet_reach;
 }
 
-static bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_terrain, sc::PathDef &r_def, const sc::PathDef *p_parent = nullptr) {
+bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_terrain, sc::PathDef &r_def, const sc::PathDef *p_parent = nullptr) {
 	const PackedVector3Array cl = p_path->get_centerline(1.f);
 	if (cl.size() < 2) return false;
 	r_def = sc::PathDef();
@@ -1687,7 +1738,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		return nullptr;
 	}
 	auto snap = std::make_shared<Snapshot>();
-	snap->density_scale = use_preview ? preview_density : 1.f;
+	snap->density_scale = use_preview && !stream_build ? preview_density : 1.f;
 	snap->region_size = (int)(int64_t)terrain->call("get_region_size");
 	snap->vertex_spacing = (float)(double)terrain->call("get_vertex_spacing");
 	snap->terrain.region_size = snap->region_size;
@@ -1738,6 +1789,11 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 			if (p_patch < pc.second) vs->scene.holes.push_back(pc.first);
 		vs->scene.protect = snap->protect_all;
 		if (build_layers(*snap, assets, prof, *vs)) {
+			if (stream_build) { // S1: only scenes that draw something
+				bool any = false;
+				for (const sc::LayerParams &L : vs->scene.layers) any = any || L.emit;
+				if (!any) return;
+			}
 			snap->any_influence = snap->any_influence || vs->scene.has_influence();
 			snap->any_paint = snap->any_paint || vs->scene.has_paint();
 			snap->volumes.push_back(std::move(vs));
@@ -1787,9 +1843,11 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		}
 	}
 
-	if (!quiet_build) add_partner_scenes(*snap); // D7 shared meshes (not while building for another node: no recursion)
+	if (!quiet_build && !stream_build) add_partner_scenes(*snap); // D7 shared meshes (not while building for another node: no recursion)
 
-	if (p_with_terrain) {
+	if (p_with_terrain && stream_build) {
+		build_stream_terrain(*snap, data); // S1: the terrain as it is now (scatter_stream.cpp)
+	} else if (p_with_terrain) {
 		// F1: this node starts from Terrain3D's heights minus its own delta and the deltas of the nodes after it in the
 		// stack (your terrain + the changes of the nodes before it).
 		std::vector<const sc::DeltaStore *> subtract;
@@ -2140,6 +2198,11 @@ void TerrainScatter::clear_all() {
 
 // ------------------------------------------------------------------ B5a: deleting the node removes its scatter
 void TerrainScatter::_notification(int p_what) {
+	if (p_what == NOTIFICATION_EXIT_TREE) { // S1: drawn cells belong to this world
+		stream_clear();
+		stream_snap.reset();
+		stream_dirty = true;
+	}
 	if (!Engine::get_singleton()->is_editor_hint()) return; // a running game never clears because a node came or went
 	if (p_what == NOTIFICATION_EXIT_TREE) {
 		if (!clear_on_delete || exit_check_queued) return;
@@ -2600,6 +2663,7 @@ void TerrainScatter::finish_run() {
 		if (p->get_mesh_type() != 0 || p->get_surface_mesh().is_valid()) p->rebuild_surface_mesh();
 	last_duration_ms = (Time::get_singleton()->get_ticks_usec() - run_start_usec) / 1000.0;
 	last_instance_count = run_instances;
+	stream_dirty = true; // S1: the terrain or the settings changed
 	if (dirty.empty() && pending.empty()) extra_clear_ids.clear();
 	reset_progress();
 	last_skipped_foreign_cells = skipped_foreign_cells;
@@ -2622,6 +2686,7 @@ void TerrainScatter::finish_run() {
 }
 
 void TerrainScatter::_process(double p_delta) {
+	stream_process(p_delta); // S1
 	if (Engine::get_singleton()->is_editor_hint() && is_busy() != gizmo_busy) {
 		gizmo_busy = is_busy();
 		update_gizmos(); // A2: icon turns orange while busy
@@ -3697,6 +3762,7 @@ void TerrainScatter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_progress_total_cells"), &TerrainScatter::get_progress_total_cells);
 	ClassDB::bind_method(D_METHOD("get_progress_done_cells"), &TerrainScatter::get_progress_done_cells);
 	ClassDB::bind_method(D_METHOD("cancel_run"), &TerrainScatter::cancel_run);
+	ClassDB::bind_method(D_METHOD("get_stream_stats"), &TerrainScatter::get_stream_stats); // S1
 
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "terrain_path", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Terrain3D"), "set_terrain_path", "get_terrain_path");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "profile", PROPERTY_HINT_RESOURCE_TYPE, "ScatterProfile"), "set_profile", "get_profile");

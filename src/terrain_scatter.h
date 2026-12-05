@@ -12,6 +12,8 @@
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/classes/resource.hpp>
 #include <godot_cpp/variant/aabb.hpp>
+#include <godot_cpp/variant/dictionary.hpp>
+#include <godot_cpp/variant/rid.hpp>
 #include <godot_cpp/variant/node_path.hpp>
 #include <godot_cpp/variant/packed_byte_array.hpp>
 #include <godot_cpp/variant/packed_string_array.hpp>
@@ -235,6 +237,8 @@ private:
 	// D7: stack of TerrainScatter nodes on one terrain (scene-tree order, top first)
 	String scatter_uid; // stable id: names the record file, survives renames; regenerated for duplicates
 	bool quiet_build = false; // set while an earlier node builds its layers for a later node: no warnings, no prints
+	// S1: set while the stream snapshot is built: only stream_near_camera layers emit, on the terrain as it is now
+	bool stream_build = false;
 	void ensure_uid();
 	// Mesh ids this node's profiles list, before removing the ones earlier nodes own.
 	std::vector<int> raw_owned_ids() const;
@@ -393,6 +397,68 @@ private:
 	int64_t last_restarted_cells = 0;
 	int64_t warned_foreign_cells = 0; // last "left N cells alone" count printed, so the log is not flooded
 	bool gizmo_busy = false; // A2: the editor icon is redrawn (orange / white) when this flips
+
+	// S1: layers with stream_near_camera. They are never written to Terrain3D; the cells around the camera are generated
+	// on worker threads from a snapshot of the terrain as it is now and drawn straight through the RenderingServer, one
+	// MultiMesh per cell, mesh and LOD, like Terrain3D's instancer. Cells out of range are freed (scatter_stream.cpp).
+	struct StreamMeshInfo {
+		int id = -1;
+		bool enabled = true;
+		int last_lod = 0;
+		int last_shadow_lod = 0;
+		int cast_shadows = 1; // GeometryInstance3D shadow casting setting
+		float fade_margin = 0.f;
+		float ranges[10] = {};
+		uint32_t layers = 1;
+		std::vector<Ref<Resource>> meshes; // per LOD (null = missing)
+		Ref<Resource> material_override, material_overlay;
+		float height_offset = 0.f;
+		float reach() const; // where its last LOD ends, plus the fade margin
+	};
+	struct StreamDraw {
+		RID mm, inst;
+	};
+	struct StreamCell {
+		uint64_t generation = 0; // stream snapshot it was generated from
+		std::vector<StreamDraw> draws;
+		int64_t instances = 0;
+	};
+	struct StreamCellOut {
+		int cx = 0, cz = 0;
+		std::vector<std::pair<int, std::vector<float>>> meshes; // mesh id -> RS buffer, 16 floats per instance
+	};
+	struct StreamJob {
+		std::shared_ptr<Snapshot> snap;
+		uint64_t generation = 0;
+		std::vector<Vector2i> cells;
+		std::vector<StreamCellOut> out;
+		int64_t group_id = -1;
+	};
+	std::shared_ptr<Snapshot> stream_snap;
+	uint64_t stream_generation = 0;
+	std::map<int, StreamMeshInfo> stream_meshes;
+	uint64_t stream_mesh_hash = 0;
+	std::map<std::pair<int, int>, StreamCell> stream_cells;
+	std::unique_ptr<StreamJob> stream_job;
+	bool stream_dirty = true; // the stream snapshot is out of date
+	float stream_idle = 0.f; // seconds since the normal scatter was last busy
+	float stream_poll = 0.f;
+	float stream_radius = 0.f;
+	bool stream_radius_warned = false;
+	int64_t stream_instances = 0;
+	float stream_kick = -1.f; // >= 0: s since a change the stream shows without waiting for the normal scatter (-1 = none)
+	std::map<uint64_t, PackedInt32Array> stream_only_layers; // streamed layers no rule points at -> their mesh ids
+	void on_stream_layer_changed();
+	bool has_stream_layers() const;
+	void stream_process(double p_delta);
+	void stream_rebuild();
+	bool stream_read_meshes(std::map<int, StreamMeshInfo> &r_out, uint64_t &r_hash) const;
+	void stream_start_job(const Vector3 &p_camera);
+	void run_stream_job(int p_index);
+	void stream_apply(const StreamCellOut &p_out, uint64_t p_generation);
+	void stream_free_cell(StreamCell &r_cell);
+	void stream_clear(); // waits for the running job, frees every drawn cell
+	void build_stream_terrain(Snapshot &r_snap, Object *p_data);
 
 	// B6
 	String get_record_path() const;
@@ -559,6 +625,8 @@ public:
 	int64_t get_progress_done_cells() const { return run_done_cells; }
 	// Stops queued and running work and drops anything not yet written. Cells already written stay as they are.
 	void cancel_run();
+	// S1: what the stream_near_camera layers draw right now: cells (with instances), instances, radius (m).
+	Dictionary get_stream_stats() const;
 
 	TerrainScatter() {}
 	~TerrainScatter();
