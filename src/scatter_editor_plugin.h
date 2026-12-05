@@ -44,6 +44,10 @@ private:
 
 	HFlowContainer *toolbar = nullptr; // wraps onto a second row instead of widening the editor
 	Button *pause_button = nullptr;
+	Button *outlines_button = nullptr; // Phase 4 A2: "Outlines" in the 3D view's menu: show every area / path outline
+	void on_outlines_toggled(bool p_on);
+	void on_editor_selection_changed();
+	void refresh_area_gizmos();
 	Button *scatter_button = nullptr;
 	ProgressBar *progress_bar = nullptr; // A2: only visible while a run is going
 	Button *cancel_button = nullptr;

@@ -2,6 +2,7 @@
 
 #include <godot_cpp/classes/camera3d.hpp>
 #include <godot_cpp/classes/editor_interface.hpp>
+#include <godot_cpp/classes/editor_selection.hpp>
 #include <godot_cpp/classes/sub_viewport.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
 #include <godot_cpp/classes/time.hpp>
@@ -43,6 +44,28 @@ static String with_commas(int64_t p_value) {
 }
 
 void ScatterEditorPlugin::_bind_methods() {}
+
+// Phase 4 A2
+void ScatterEditorPlugin::on_outlines_toggled(bool p_on) {
+	ScatterGizmoPlugin::show_all_outlines = p_on;
+	if (EditorInterface *ei = EditorInterface::get_singleton()) {
+		Ref<EditorSettings> es = ei->get_editor_settings();
+		if (es.is_valid()) es->set_setting("terrain3d_scatter/show_all_outlines", p_on);
+	}
+	refresh_area_gizmos();
+}
+
+void ScatterEditorPlugin::on_editor_selection_changed() {
+	if (!ScatterGizmoPlugin::show_all_outlines) refresh_area_gizmos(); // which outlines show follows the selection
+}
+
+void ScatterEditorPlugin::refresh_area_gizmos() {
+	SceneTree *tree = get_tree();
+	if (!tree) return;
+	const TypedArray<Node> areas = tree->get_nodes_in_group(sc_groups::volumes);
+	for (int i = 0; i < areas.size(); i++)
+		if (Node3D *n = Object::cast_to<Node3D>((Object *)areas[i])) n->update_gizmos();
+}
 
 ScatterEditorPlugin::~ScatterEditorPlugin() {
 	delete outline;
@@ -139,6 +162,26 @@ void ScatterEditorPlugin::_enter_tree() {
 		if (Control *base = ei->get_base_control()) base->add_child(overwrite_dialog);
 	}
 
+	// Phase 4 A2: outlines of areas and paths: only what is selected, unless this is on (remembered in the editor settings)
+	outlines_button = memnew(Button);
+	outlines_button->set_text("Outlines");
+	outlines_button->set_toggle_mode(true);
+	outlines_button->set_flat(true);
+	outlines_button->set_tooltip_text("Show the outline of every TerrainArea and TerrainPath (and click them to select). Off: only the selected area or path, and the areas and paths of a selected TerrainScatter.");
+	if (EditorInterface *ei = EditorInterface::get_singleton()) {
+		Ref<EditorSettings> es = ei->get_editor_settings();
+		static const char *KEY = "terrain3d_scatter/show_all_outlines";
+		if (es.is_valid()) {
+			if (!es->has_setting(KEY)) es->set_setting(KEY, false);
+			es->set_initial_value(KEY, false, false);
+			ScatterGizmoPlugin::show_all_outlines = (bool)es->get_setting(KEY);
+		}
+		if (EditorSelection *sel = ei->get_selection()) sel->connect("selection_changed", callable_mp(this, &ScatterEditorPlugin::on_editor_selection_changed));
+	}
+	outlines_button->set_pressed_no_signal(ScatterGizmoPlugin::show_all_outlines);
+	outlines_button->connect("toggled", callable_mp(this, &ScatterEditorPlugin::on_outlines_toggled));
+	add_control_to_container(CONTAINER_SPATIAL_EDITOR_MENU, outlines_button);
+
 	inspector_plugin = Ref<EditorInspectorPlugin>(memnew(ScatterInspectorPlugin));
 	add_inspector_plugin(inspector_plugin);
 	gizmo_plugin = Ref<EditorNode3DGizmoPlugin>(memnew(ScatterGizmoPlugin));
@@ -152,6 +195,16 @@ void ScatterEditorPlugin::_enter_tree() {
 
 void ScatterEditorPlugin::_exit_tree() {
 	set_process(false);
+	if (outlines_button) {
+		if (EditorInterface *ei = EditorInterface::get_singleton())
+			if (EditorSelection *sel = ei->get_selection()) {
+				const Callable cb = callable_mp(this, &ScatterEditorPlugin::on_editor_selection_changed);
+				if (sel->is_connected("selection_changed", cb)) sel->disconnect("selection_changed", cb);
+			}
+		remove_control_from_container(CONTAINER_SPATIAL_EDITOR_MENU, outlines_button);
+		outlines_button->queue_free();
+		outlines_button = nullptr;
+	}
 	if (inspector_plugin.is_valid()) {
 		remove_inspector_plugin(inspector_plugin);
 		inspector_plugin.unref();

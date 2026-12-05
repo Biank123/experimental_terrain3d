@@ -6,6 +6,7 @@
 #include <set>
 
 #include <godot_cpp/classes/editor_interface.hpp>
+#include <godot_cpp/classes/editor_selection.hpp>
 #include <godot_cpp/classes/check_box.hpp>
 #include <godot_cpp/classes/h_box_container.hpp>
 #include <godot_cpp/classes/standard_material3d.hpp>
@@ -62,6 +63,22 @@ PackedStringArray scatter_collect_warnings(TerrainScatter *p_scatter) {
 }
 
 // ------------------------------------------------------------------ gizmo
+bool ScatterGizmoPlugin::outline_visible(Node *p_node) {
+	if (show_all_outlines) return true;
+	EditorInterface *ei = EditorInterface::get_singleton();
+	EditorSelection *sel = ei ? ei->get_selection() : nullptr;
+	if (!sel || !p_node) return false;
+	const TypedArray<Node> nodes = sel->get_selected_nodes();
+	for (int i = 0; i < nodes.size(); i++) {
+		Node *s = Object::cast_to<Node>((Object *)nodes[i]);
+		if (!s) continue;
+		if (s == p_node) return true;
+		// its TerrainScatter, or an area / path it sits under (a river branch under its river)
+		if ((Object::cast_to<TerrainScatter>(s) || Object::cast_to<TerrainArea>(s)) && s->is_ancestor_of(p_node)) return true;
+	}
+	return false;
+}
+
 bool ScatterGizmoPlugin::_has_gizmo(Node3D *p_node) const {
 	return Object::cast_to<TerrainScatter>(p_node) != nullptr || Object::cast_to<TerrainArea>(p_node) != nullptr || Object::cast_to<RiverSoundMarker>(p_node) != nullptr;
 }
@@ -100,6 +117,7 @@ void ScatterGizmoPlugin::_redraw(const Ref<EditorNode3DGizmo> &p_gizmo) {
 		return;
 	}
 	if (TerrainArea *v = Object::cast_to<TerrainArea>(p_gizmo->get_node_3d())) {
+		if (!outline_visible(v)) return; // Phase 4 A2
 		if (!volume_materials_ready) {
 			create_material("volume_scatter", Color(0.35f, 0.88f, 0.45f));
 			create_material("volume_hole", Color(0.95f, 0.33f, 0.28f));

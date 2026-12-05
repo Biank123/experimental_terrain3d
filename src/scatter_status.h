@@ -33,6 +33,10 @@ protected:
 	static void _bind_methods() {}
 
 public:
+	// Phase 4 A2: outlines of areas and paths only for what is selected (the area, a path it branches from, or its
+	// TerrainScatter), unless "Outlines" in the 3D view's menu shows them all. A hidden outline can't be clicked either.
+	static inline bool show_all_outlines = false;
+	static bool outline_visible(Node *p_node);
 	bool _has_gizmo(Node3D *p_node) const override;
 	String _get_gizmo_name() const override { return "TerrainScatter"; }
 	void _redraw(const Ref<EditorNode3DGizmo> &p_gizmo) override;
