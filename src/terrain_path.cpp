@@ -2665,7 +2665,7 @@ struct TerrainPath::SimGrid {
 	const std::vector<float> &outside, &path_level, &along;
 };
 struct TerrainPath::SimField {
-	std::vector<uint8_t> wet, inset; // inset: 1 water, 2 the ring around it (under the bank)
+	std::vector<uint8_t> wet, inset; // inset: 1 water, 2 the ring around it (under the bank), 3 inside an obstacle
 	std::vector<float> surf, fu, fv, foam;
 };
 
@@ -2859,6 +2859,59 @@ void TerrainPath::sim_field(const SimGrid &A, const std::vector<int> &p_samples,
 			fv[i] = sv / (float)c;
 			inset[i] = 2;
 		}
+	// The water goes on through obstacles (bridge legs, rocks), which hide it. An obstacle covers whole cells, up to half a
+	// cell beyond its surface, and the water used to stop one cell into it: a visible gap all around a thin leg. Now every
+	// obstacle cell that isn't under water is part of the surface (inset 3), at the level of the water around it, filled in
+	// ring by ring from the water's edge. The flow itself still goes around the obstacle.
+	if (S.obstacle.size() == (size_t)n) {
+		std::vector<int> wave;
+		for (int i = 0; i < n; i++)
+			if (S.obstacle[i] && !wet[i] && inset[i] == 2) {
+				float s = 0.f;
+				int c = 0;
+				const int x = i % nx, z = i / nx;
+				for (int dz = -1; dz <= 1; dz++)
+					for (int dx = -1; dx <= 1; dx++)
+						if (in(x + dx, z + dz) && wet[S.idx(x + dx, z + dz)]) {
+							s += surf[S.idx(x + dx, z + dz)];
+							c++;
+						}
+				if (c > 0) surf[i] = s / (float)c; // level with the water, not dipped under "the bank"
+				inset[i] = 3;
+				wave.push_back(i);
+			}
+		while (!wave.empty()) {
+			std::vector<int> next;
+			for (int i : wave) {
+				const int x = i % nx, z = i / nx;
+				const int nb[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+				for (const auto &o : nb) {
+					if (!in(x + o[0], z + o[1])) continue;
+					const int j = S.idx(x + o[0], z + o[1]);
+					if (!S.obstacle[j] || wet[j] || inset[j]) continue;
+					float s = 0.f, su = 0.f, sv = 0.f;
+					int c = 0;
+					for (int dz = -1; dz <= 1; dz++)
+						for (int dx = -1; dx <= 1; dx++) {
+							const int xx = x + o[0] + dx, zz = z + o[1] + dz;
+							if (!in(xx, zz)) continue;
+							const int k = S.idx(xx, zz);
+							if (inset[k] != 1 && inset[k] != 3) continue;
+							s += surf[k];
+							su += fu[k];
+							sv += fv[k];
+							c++;
+						}
+					surf[j] = s / (float)c;
+					fu[j] = su / (float)c;
+					fv[j] = sv / (float)c;
+					inset[j] = 3;
+					next.push_back(j);
+				}
+			}
+			wave.swap(next);
+		}
+	}
 	// foam per cell: whitewater where the flow nears critical (Froude number about 1: over lips, down chutes and falls),
 	// not wherever it's fast (a deep river runs fast and smooth); eddies add a little where the water moves. Faded out
 	// in water only a few cm deep (the edges: there the shader's shoreline foam takes over), then smoothed over the
@@ -2954,10 +3007,13 @@ void TerrainPath::build_sim_mesh(const SimJob &p_job, int p_me) {
 				const int c4[4] = { S.idx(x, z), S.idx(x + 1, z), S.idx(x, z + 1), S.idx(x + 1, z + 1) };
 				if (!inset[c4[0]] || !inset[c4[1]] || !inset[c4[2]] || !inset[c4[3]]) continue;
 				int first_wet = -1;
-				for (int k = 0; k < 4 && first_wet < 0; k++)
-					if (inset[c4[k]] == 1) first_wet = c4[k];
-				if (first_wet < 0) continue; // ring cells only: it would float over dry ground
-				if (A.mesh_owner[first_wet] != p_me || (p_skip && p_skip(x, z))) continue;
+				bool in_obstacle = true; // every corner inside an obstacle (inset 3): the surface goes on under it
+				for (int k = 0; k < 4; k++) {
+					if (inset[c4[k]] == 1 && first_wet < 0) first_wet = c4[k];
+					in_obstacle = in_obstacle && inset[c4[k]] == 3;
+				}
+				if (first_wet < 0 && !in_obstacle) continue; // ring cells only: it would float over dry ground
+				if (A.mesh_owner[first_wet >= 0 ? first_wet : c4[0]] != p_me || (p_skip && p_skip(x, z))) continue;
 				quads.push_back(c4[0]);
 				for (int k = 0; k < 4; k++) used[c4[k]] = 1;
 			}
@@ -3260,7 +3316,11 @@ void TerrainPath::add_obstacles(sc::RiverSim &S, const std::vector<uint8_t> &p_n
 				raised[i] = std::max(raised[i], top[S.idx(x + dx, z + dz)]);
 			}
 	}
-	for (int i = 0; i < n; i++) S.b[i] = std::max(S.b[i], raised[i]);
+	S.obstacle.assign(n, 0);
+	for (int i = 0; i < n; i++) {
+		if (raised[i] > S.b[i]) S.obstacle[i] = 1;
+		S.b[i] = std::max(S.b[i], raised[i]);
+	}
 }
 
 PackedStringArray TerrainPath::_get_configuration_warnings() const {

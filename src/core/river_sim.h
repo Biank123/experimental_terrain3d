@@ -56,6 +56,9 @@ struct RiverSim {
 	std::vector<float> source_rate; // optional, per cell: m3/s added there (several rivers, each with its own discharge)
 	float manning = 0.035f; // bed roughness (s/m^(1/3)): 0.03 clean channel, 0.035 natural, 0.05 rocky / weedy
 	std::vector<float> manning_at; // optional, per cell (full-momentum solvers): the bed's roughness there
+	// per cell, 1 where an obstacle (TerrainPath.sim_obstacle_group) raised the ground; empty = none. Only for drawing:
+	// the water surface goes on through these cells (the obstacle hides it), the flow treats them as ground.
+	std::vector<uint8_t> obstacle;
 	float froude_max = 1.f; // the fastest flow, as a Froude number (1 = critical, as over a fall's lip)
 	float fall_speed = 3.f; // a face may run up to 1 + this times the Froude limit (0 = the same limit as everywhere)
 	bool fall_pressure = true; // less sideways pressure in falling water (see above)
