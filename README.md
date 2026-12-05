@@ -5,7 +5,8 @@ Procedural object scattering, terrain shaping, roads and rivers for [Terrain3D](
 Terrain3D Scatter is a native GDExtension (C++). It reads Terrain3D's height and control maps directly (no raycasts),
 generates instances per 32 m cell on worker threads, and writes them into Terrain3D's own instancer storage. The
 results are culled, LOD'd and saved with the terrain like hand-painted instances, so an exported game needs no scatter
-node at run time.
+node at run time. Dense layers such as grass can instead be streamed around the camera, so they cost the same memory
+at any area size.
 
 **Features**
 
@@ -14,9 +15,13 @@ node at run time.
 - Automatic LODs: simplified levels and baked impostors for every mesh, with switch distances from screen error.
 - Natural placement: clumps, many small and few large plants, shade under canopies, wet hollows and dry ridges,
   sunny and shady slopes, forest edges (all off by default).
-- Scatter volumes with live updates as you edit, sculpt or paint, plus a low-density preview while dragging.
+- Scatter areas, each with its own profile, with live updates as you edit, sculpt or paint, plus a low-density preview
+  while dragging.
+- Streaming of dense layers: generated in the cells around the camera instead of stored, with the same placement.
+- Fast incremental updates: shared per-layer results, unchanged cells left untouched, nearest cells first.
 - Non-destructive sculpting with Terrain3D's tools and brushes, on layers you can move, weaken, invert or delete.
-- Non-destructive terrain changes: mounds, flattening and ground paint around objects; protect areas.
+- Non-destructive terrain changes: mounds, flattening and ground paint around objects (including leaf litter shaped like
+  each tree's crown); protect areas.
 - Roads and rivers: carved channels, texture painting, generated road and water meshes, a river water shader,
   2D flow simulation, automatic river shaping and river networks (simulation and shaping are experimental).
 - Streaming collision for scattered instances, without scene nodes.
@@ -26,7 +31,7 @@ node at run time.
 
 | | |
 |---|---|
-| Godot | 4.7 or later (tested with 4.7.2) |
+| Godot | 4.7 or later (tested with 4.7.2 and 4.8-rc1) |
 | Terrain3D | 1.1.0 (tested) |
 | Platforms | Windows x86_64, Linux x86_64 (no prebuilt macOS library) |
 | Renderer | Forward+ or Mobile for the river water shader; everything else works with any renderer |
@@ -49,18 +54,19 @@ The editor plugin registers itself when the extension loads; there is nothing to
 1. Add a `TerrainScatter` node to a scene that contains a Terrain3D node. A new node configures itself in one undoable
    step:
    - `terrain_path` points at the first Terrain3D node;
-   - a starter profile with three layers is assigned: **Trees**, **Rocks** (avoid the trees) and **Grass** (dense,
+   - a 10 m circular Scatter `TerrainArea` is placed where the editor camera looks at the terrain, and selected;
+   - the area gets a starter profile with three layers: **Trees**, **Rocks** (avoid the trees) and **Grass** (dense,
      avoids both). Meshes are matched by name (tree/pine/oak…, rock/stone…, grass…); unmatched layers take the next
-     unused mesh;
-   - a 10 m circular `TerrainArea` is placed where the editor camera looks at the terrain, and selected.
-2. Adjust the layers in the profile, or pick another preset (see [Layers](#layers)).
+     unused mesh.
+2. Adjust the layers in the area's profile, or pick another preset (see [Layers](#layers)). Every Scatter area you add
+   later gets a new starter profile of its own.
 3. With `auto_update` on (default), the result updates live as you edit settings, move volumes or sculpt.
    Press **Scatter all** in the toolbar to regenerate everything.
 4. Save the Terrain3D data. The instances are stored in the terrain's region data; the game needs no scatter node
    unless you want generation at run time (`scatter_on_ready`).
 
 Existing scenes are never reconfigured. To start over on an existing node, press `reset_to_defaults_now`
-(re-detects the terrain, replaces the profile with the starter profile and resets the node's settings; volumes are kept).
+(re-detects the terrain and resets the node's settings; areas and their profiles are kept).
 
 > **Mesh ownership:** every Terrain3D mesh ID used by a layer is owned by the scatter. Its instances are rewritten on
 > each scatter, so do not hand-paint those IDs. Hand-painted instances are detected and protected, see
@@ -70,10 +76,10 @@ Existing scenes are never reconfigured. To start over on an existing node, press
 
 | Node / resource | Purpose |
 |---|---|
-| `TerrainScatter` | The scatter node. Links a Terrain3D node to a profile, runs the generator, owns undo and the scatter record. |
-| `ScatterProfile` | A list of `ScatterLayer`s, in placement order. |
+| `TerrainScatter` | The scatter node. Links a Terrain3D node to its areas, runs the generator and the streaming, owns undo, terrain changes and the scatter record. Its inspector lists its areas and paths. |
+| `ScatterProfile` | A list of `ScatterLayer`s, in placement order. Assigned to Scatter and Patch areas; several areas can share one. |
 | `ScatterLayer` | One kind of object: meshes, density, filters, transform variation, overlap rules, terrain influence, collision. |
-| `TerrainArea` | A closed outline: scatters inside, cuts a hole, protects the terrain, or is sculpted and painted (called `ScatterVolume` in older versions). |
+| `TerrainArea` | A closed outline: scatters its profile inside, cuts a hole, replaces layers with a patch, protects the terrain, or is sculpted and painted (called `ScatterVolume` in older versions). |
 | `TerrainPath` | A road or river: carves and paints the terrain, keeps objects away, builds a road or water mesh (called `ScatterPath` in older versions). |
 | `TerrainCollider` | Streams physics collision for instances around the player (called `ScatterCollider` in older versions). |
 
@@ -89,9 +95,12 @@ Add `TerrainArea` nodes as children of the `TerrainScatter` node. A volume belon
 above it in the scene tree; set `scatter_node` to assign it to another node, or to keep it elsewhere in the scene.
 
 - **New areas and paths** are placed where the 3D view looks at the terrain (below the camera when it looks past it).
-- **No volumes:** nothing is scattered. To scatter the whole terrain, enable `whole_terrain_without_volumes`.
-- **`mode` Scatter:** scatter only inside the outline. A volume can have its own `profile`; empty uses the node's
-  profile. `edge_falloff` (metres) thins density toward the border.
+- **No Scatter areas:** nothing is scattered. To cover the whole terrain, draw a Scatter area around it.
+- **`mode` Scatter:** scatters the area's `profile` inside the outline. Every Scatter area has its own profile slot; a
+  new area added in the editor gets a new starter profile (one undo step), and an area without a profile scatters
+  nothing and shows a warning. Areas can share a profile: they then scatter the same layers, and editing it changes all
+  of them (use **Make Unique** in the inspector to split one off). `edge_falloff` (metres) thins density toward the
+  border.
 - **`mode` Hole:** cuts a hole into scatter volumes (clearings, building plots). Hard edge.
 - **`mode` Protect terrain:** no `TerrainScatter` changes the ground inside it (terrain changes, paths); `feather` fades
   the protection in over a few metres. It still scatters inside unless `also_block_scatter` is on.
@@ -99,6 +108,8 @@ above it in the scene tree; set `scatter_node` to assign it to another node, or 
 - **Only some layers:** a Hole or Protect terrain area affects every layer by default. Turn `affect_all_layers` off and
   tick the layers it should affect: a Hole then removes only those, and Protect terrain holds back only their mounds and
   ground paint (with `also_block_scatter`, it also removes only those). Paths are always kept out of Protect terrain.
+- **`mode` Patch:** replaces the layers under it with its own `profile`, cross-fading over `edge_falloff`. Choose the
+  replaced layers with `affect_all_layers` / `affected_layers`; without a profile the patch only removes them.
 - **`mode` Paint** (called Sculpt in 0.3.0): shapes and paints the terrain, see [Painting](#painting).
 
 Only cells under a volume are processed, so cost follows the volume's area, not the terrain's. Moving or reshaping a
@@ -108,7 +119,13 @@ Overlap rules apply within one profile, not between volumes with different profi
 ### Editing the outline
 
 Select a volume to edit its outline in the 3D viewport. The outline is drawn on the terrain: green for scatter, red
-for holes, blue for protect, orange for paint, grey when disabled. A live instance estimate is shown under the shape.
+for holes, purple for patches, blue for protect, orange for paint, grey when disabled. A live instance estimate is
+shown under the shape.
+
+Outlines of areas and paths are shown only for what is selected: the area or path itself, every area and path of a
+selected `TerrainScatter`, and the branches of a selected river. **Outlines** in the 3D view's menu bar shows all of
+them (remembered in the editor settings). An outline that is hidden cannot be clicked; select the area in the Scene
+dock or from the `TerrainScatter` inspector's area list.
 
 | Action | How |
 |---|---|
@@ -238,6 +255,26 @@ Notes:
 - An asset with a `material_override` gets no impostor (the override would replace its material).
 - Each impostor uses two textures of about 3 MB each (12 views × 128 px, compressed).
 
+### Streaming dense layers
+
+Terrain3D keeps every stored instance in video memory, however far away. A dense layer over a large area (millions of
+grass blades) can fill the graphics card even though only the instances near the camera are drawn. Turn on
+`stream_near_camera` (Placement group) for such layers:
+
+- The layer is no longer stored in Terrain3D (turning it on clears its stored instances). Instead, the 32 m cells
+  within its mesh's last LOD range (plus fade margin) of the camera are generated on worker threads and drawn directly,
+  and cells behind you are freed. Memory stays the same at any area size.
+- Placement is unchanged: the same areas, rules, paths, clumps and positions. LOD ranges, fade margin, shadows,
+  materials and visibility layers still come from the Terrain3D mesh asset.
+- It works in the editor (around the editor camera) and in the game. `TerrainScatter.get_stream_stats()` reports the
+  streamed cells, instances and radius.
+- Editing a streamed layer updates only the stream, without re-scattering the stored layers, unless a stored layer
+  depends on it through its rules.
+- Streamed layers have no collision, make no terrain changes or ground paint, and are not counted in instance totals.
+  Other layers can still avoid them. The streaming radius is limited to 512 m.
+
+Use it for grass, small plants and ground debris; keep trees, rocks and anything with collision stored.
+
 ## Overlap rules
 
 A layer can react only to layers placed before it (higher in the list, i.e. higher `priority`). Rules can also target
@@ -301,6 +338,21 @@ Set a layer's `ground_paint` to a `ScatterGroundPaint` to paint up to four textu
 each instance using Terrain3D's overlay, in noisy patches, fading over `falloff`. `clear_other_paint` keeps other
 layers' paint away from the object. Later layers with `see_ground_paint` can filter on the painted textures. Painted
 pixels leave Terrain3D's autoshader and return to it when the paint is removed.
+
+- `shape`: **Object outline** (the mesh at ground level), **Circle** (the footprint) or **Crown** (the whole mesh seen
+  from above, such as a tree's crown), turned and scaled with each instance.
+- `offset`, `falloff`, `strength`: full strength up to `offset` beyond the shape, fading out over `falloff`. A negative
+  offset keeps full strength only inside the shape.
+- `noise_amount`, `noise_scale`, `blend_noise`, `mix_scale`: ragged edges, patchy strength and the mix of textures.
+- `overlap`: **Strongest** (the strongest instance wins) or **Add up** (overlapping instances add up to `strength`).
+
+Example, leaf litter under trees: on the tree layer, `shape` **Crown**, `offset` -1.5 m, `falloff` 2 m, `overlap`
+**Add up**, and a leaf texture. The litter is full near the trunk, thins toward the crown's edge and forms a continuous
+floor where crowns meet. Give the grass layer `see_ground_paint` and the leaf texture in `forbidden_textures` to keep
+grass off it.
+
+Ground paint is written into the terrain's control map when the layer is scattered, so it has no cost at run time.
+Terrain3D stores one overlay texture per terrain vertex, so edges are as fine as hand painting.
 
 ### Managing changes
 
@@ -565,6 +617,8 @@ the player, without scene nodes.
 4. Set `follow_target` to the player (empty = active camera) and match the player's collision mask to `collision_layer`.
 5. Enable `debug_draw` (and `run_in_editor`) to see the shapes.
 
+Streamed layers (`stream_near_camera`) are not stored and get no collision.
+
 `shape_type` **From scene** copies every enabled `CollisionShape3D` from the mesh asset's scene (or `scene`), including
 concave shapes. The collider rebuilds after each scatter run; press `rebuild_now` after hand-painting or editing shapes.
 Instances with similar scale share a physics shape (`scale_step`).
@@ -573,10 +627,12 @@ Instances with similar scale share a physics shape (`scale_step`).
 
 **Toolbar** (under the 3D viewport while a `TerrainScatter`, volume or path is selected): **Pause updates**,
 **Scatter all**, status, progress bar, **Cancel** (scatter runs and river simulations), and a warning count (hover for
-the list).
+the list). **Outlines** in the 3D view's menu bar shows the outlines of all areas and paths.
 
-**Status and warnings:** the `TerrainScatter` inspector shows the status, progress and all current warnings; a
-progress overlay appears in the 3D view during a run, and one for each river simulation; nodes with problems show a warning icon in the Scene dock.
+**Status and warnings:** the `TerrainScatter` inspector shows the status, progress and all current warnings, and lists
+its areas and paths with their mode and profile (shared profiles and areas without one are marked); click one to
+select it. A progress overlay appears in the 3D view during a run, and one for each river simulation; nodes with
+problems show a warning icon in the Scene dock.
 
 **Live updates:**
 
@@ -585,10 +641,28 @@ progress overlay appears in the 3D view during a run, and one for each river sim
 - `preview_while_dragging` generates at `preview_density` while you drag sliders or handles, then redoes the cells at
   full density after `preview_settle_seconds`.
 - `pause_updates` holds all automatic updates and applies them once when turned off.
-- `debug_log` prints update triggers and run statistics.
+- `debug_log` prints update triggers and run statistics: time spent building snapshots, generating and writing, cells
+  left unchanged, and the layer cache's use.
 
-Scripts can use `get_progress_done_cells()`, `get_progress_total_cells()`, `cancel_run()`, `is_preview_active()` and
-the `scatter_cancelled` signal.
+Scripts can use `get_progress_done_cells()`, `get_progress_total_cells()`, `cancel_run()`, `is_preview_active()`,
+`get_stream_stats()`, `make_starter_profile()` and the `scatter_cancelled` signal.
+
+### Update performance
+
+Updates are incremental, and the results are identical to a full regeneration:
+
+- **Layer cache:** each layer's instances per cell are kept, keyed by a hash of everything they depend on (the
+  terrain, the area, paths, and the settings of that layer and every layer before it). Editing a layer reuses the
+  layers placed before it instead of placing them again. The cache is limited to about 3 million instances.
+- **Unchanged cells are not rewritten:** a cell whose new instances equal the stored ones is skipped, with no
+  Terrain3D update and no undo entry.
+- **One snapshot per run:** the terrain and settings are read once per run, not once per batch. Batches grow while
+  they finish within a frame.
+- **Nearest first:** cells closest to the camera are generated first.
+- **Clumps:** clump centres are evaluated once per cell and per 2 m tile, and most rejected candidates are discarded
+  before the clump field is evaluated.
+
+Changes to streamed layers update only the stream (see [Streaming dense layers](#streaming-dense-layers)).
 
 ## Undo and hand-painted instances
 
@@ -610,6 +684,15 @@ With a record, Scatter all also clears cells that no volume covers any more.
 default); undo restores it. Nodes freed from a script are not cleaned up: call `clear_all()` first.
 
 ## Upgrading from earlier builds
+
+- **Profiles moved to the areas.** `TerrainScatter.profile` and `whole_terrain_without_volumes` are no longer shown
+  or saved. When a scene from an earlier build is opened (or run), the node's profile is given to every Scatter area
+  without one (the same resource, shared), and `whole_terrain_without_volumes` becomes a Scatter area named
+  **WholeTerrain** over every terrain region, without edge falloff. Placement does not change and nothing is
+  re-scattered. In the editor the scene is marked as modified; save it to keep the new layout. Scripts that set
+  `TerrainScatter.profile` still work: the profile is moved to the areas the same way.
+- **Outlines** of areas and paths are hidden unless selected; turn on **Outlines** in the 3D view's menu bar to see
+  them all.
 
 - **Missing scatter record:** the first Scatter all after updating treats existing instances as hand-painted and asks
   once to overwrite them.
@@ -641,7 +724,8 @@ default); undo restores it. Nodes freed from a script are not cleaned up: call `
 - **Experimental features:** river simulation and simulated river networks are still being developed.
   Expect rough results on some terrain, and changes to their settings, behaviour and saved data in later versions.
 - Instances are written through Terrain3D's Variant-based instance API; very dense cells cost main-thread time
-  (budgeted per frame by `apply_budget_ms`).
+  (budgeted per frame by `apply_budget_ms`). Use `stream_near_camera` for very dense layers.
+- Streamed layers have no collision, terrain changes or ground paint, and do not use Terrain3D's shadow impostor LOD.
 - The Terrain3D node must be at the world origin.
 - Terrain changes and simulation run in the editor only; exported games use the saved result.
 
@@ -683,10 +767,11 @@ Inspector tooltips and help pages are generated from `doc_classes/*.xml` at buil
 |---|---|
 | `src/terrain_scatter.*` | The `TerrainScatter` node: snapshots, threading, Terrain3D write-back, terrain changes |
 | `src/terrain_sculpt.cpp`, `src/sculpt_editor.*`, `src/sculpt_brushes.*` | Paint areas: evaluation, viewport painting and panel, brush images |
-| `src/terrain_area.*`, `src/scatter_path.*` | Areas, paths, mesh building, simulation driver |
+| `src/terrain_area.*`, `src/terrain_path.*` | Areas, paths, mesh building, simulation driver |
+| `src/scatter_stream.cpp` | Streaming of `stream_near_camera` layers around the camera |
 | `src/scatter_resources.*`, `src/scatter_presets.cpp` | Profiles, layers, rules and presets |
 | `src/scatter_lod.*`, `project/addons/terrain3d_scatter/materials/impostor.gdshader` | Generate LODs: simplified levels, impostor baking and its shader |
-| `src/scatter_collider.*` | Streaming collision |
+| `src/terrain_collider.*` | Streaming collision |
 | `src/scatter_editor_plugin.*`, `src/scatter_outline_editor.*` | Editor plugin, toolbar, viewport outline and path editing |
 | `src/scatter_inspector.*`, `src/scatter_status.*` | Inspector plugins, status, warnings |
 | `src/core/` | Engine-independent generator, record, outline geometry, river simulation and shaping (unit-tested) |
