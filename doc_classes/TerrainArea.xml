@@ -108,6 +108,12 @@
 				An outline around everything painted, as data for [method set_curve_data]. Empty without strokes.
 			</description>
 		</method>
+		<method name="get_wind_direction_now">
+			<return type="float" />
+			<description>
+				The compass direction (degrees) the wind comes from now: the Sky3D's [code]wind_direction[/code] when [member wind_follow_sky3d] is on and a Sky3D node is in the scene, otherwise [member wind_direction].
+			</description>
+		</method>
 	</methods>
 	<members>
 		<member name="curve" type="Curve3D" setter="set_curve" getter="get_curve">
@@ -202,6 +208,27 @@
 		</member>
 		<member name="strokes" type="Array" setter="set_strokes" getter="get_strokes" default="[]">
 			The strokes, one [PackedByteArray] each. Edit them by painting or with [method add_stroke].
+		</member>
+		<member name="wind_direction" type="float" setter="set_wind_direction" getter="get_wind_direction" default="0.0">
+			Scatter and Patch. The compass direction the wind comes from, in degrees: 0 from the north (-Z), 90 from the east (+X), 180 from the south, -90 from the west (the same as Sky3D's [code]wind_direction[/code]). Moves this area's layers with [member ScatterLayer.wind_enabled]; a change shows at once, without re-scattering. Read only while [member wind_follow_sky3d] is on.
+		</member>
+		<member name="wind_follow_sky3d" type="bool" setter="set_wind_follow_sky3d" getter="get_wind_follow_sky3d" default="false">
+			Scatter and Patch. Take the wind direction from the scene's Sky3D node (its [code]wind_direction[/code]) instead of [member wind_direction], so clouds and plants agree. The area checks Sky3D twice a second, in the editor and in a running game, and the plants turn with it without re-scattering.
+		</member>
+		<member name="wind_gust_size" type="float" setter="set_wind_gust_size" getter="get_wind_gust_size" default="20.0">
+			Scatter and Patch. Size in metres of the gusts: neighbouring plants within about this distance bend together, and gusts cross a field as waves of this size.
+		</member>
+		<member name="wind_gust_strength" type="float" setter="set_wind_gust_strength" getter="get_wind_gust_strength" default="0.5">
+			Scatter and Patch. How much the wind varies (0 to 1): the bend swings between (1 - this) and (1 + this) times the average as gusts pass. 0 = a steady wind.
+		</member>
+		<member name="wind_slot" type="int" setter="set_wind_slot" getter="get_wind_slot" default="-1">
+			Saved, not shown. The area's row in the wind table (the global shader parameter [code]scatter_wind_table[/code]), written into its wind instances. Given out automatically; a copied area gets its own and re-scatters once.
+		</member>
+		<member name="wind_speed" type="float" setter="set_wind_speed" getter="get_wind_speed" default="3.0">
+			Scatter and Patch. How fast the gusts travel downwind, in m/s.
+		</member>
+		<member name="wind_strength" type="float" setter="set_wind_strength" getter="get_wind_strength" default="1.0">
+			Scatter and Patch. How strong the wind is in this area: multiplies [member ScatterLayer.wind_amount] and [member ScatterLayer.wind_flutter] of its layers. 0 = still, 1 = a breeze, 2 to 3 = a storm. All wind settings of the area change the running wind at once (the wind table), without re-scattering.
 		</member>
 	</members>
 	<signals>

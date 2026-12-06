@@ -422,6 +422,9 @@ struct LayerParams {
 	float edge_lean = 0.f; // radians: lean outward (toward the open side) near the edge, fading over edge_band
 	// N6: 0 random yaw, 1 local +Z points downhill, 2 +Z across the slope (yaw_random spreads around it)
 	int slope_orient = 0;
+	// W1 wind: the instance colour's A (see pack_wind_slots); R, G, B stay the brightness. Off = A stays 1 as before.
+	bool wind_on = false;
+	float wind_a = 1.f;
 	// S2: set when other layers need this layer's instances (rules, mounds, shade): its results per cell are shared
 	// through Scene::cache under this key, which covers everything they depend on (see chain keys). 0 = not shared.
 	uint64_t cache_key = 0;
@@ -643,6 +646,27 @@ struct ClumpTable {
 		r_scale = tbest < 1.f ? 1.f + std::max(0.f, L.clump_center_scale) * (1.f - smoothstep(0.f, 1.f, tbest)) : 1.f;
 	}
 };
+
+// W1 wind in the instance colour. A wind instance carries its brightness in R, G and B (as without wind) and
+// A = -(1 + area slot + 256 x layer slot): which row of the wind table (scatter_wind.gdshaderinc, global shader parameter
+// scatter_wind_table) holds its area's wind (direction, strength, speed, gusts) and its layer's amounts. The values
+// themselves live only in that table, so changing them updates the running wind without re-scattering. A negative A
+// marks wind (every A here is an exact integer in a float); an instance without wind has A = 1.
+constexpr int WIND_AREA_SLOTS = 256;
+constexpr int WIND_LAYER_SLOTS = 512;
+inline float pack_wind_slots(int p_area, int p_layer) {
+	const int a = p_area < 0 ? 0 : (p_area >= WIND_AREA_SLOTS ? WIND_AREA_SLOTS - 1 : p_area);
+	const int l = p_layer < 0 ? 0 : (p_layer >= WIND_LAYER_SLOTS ? WIND_LAYER_SLOTS - 1 : p_layer);
+	return -(1.f + (float)(a + WIND_AREA_SLOTS * l));
+}
+// the shader's decoding, for tests
+inline bool unpack_wind_slots(float p_a, int &r_area, int &r_layer) {
+	if (!(p_a < -0.5f)) return false;
+	const uint32_t p = (uint32_t)(-p_a) - 1u;
+	r_area = (int)(p % WIND_AREA_SLOTS);
+	r_layer = (int)(p / WIND_AREA_SLOTS);
+	return true;
+}
 
 struct Instance {
 	float ox, oy, oz; // output origin (world, after sink)
@@ -1021,6 +1045,10 @@ inline uint64_t hash_layer(const LayerParams &L) {
 	for (int v : { (int)L.noise_enabled, L.noise_octaves, (int)L.ignore_soft_rules, (int)L.use_raster, (int)L.emit, (int)L.has_own_masks,
 				 (int)L.see_paint, L.path_rule, L.light, L.aspect, L.moisture, L.edge, L.slope_orient })
 		r.i(v);
+	if (L.wind_on) { // W1: only when on, so the keys of every layer without wind stay as they were
+		r.i(1);
+		r.f(L.wind_a); // the table slots only: the wind's values are read live from the table
+	}
 	r.vec(L.allowed_tex);
 	r.vec(L.forbidden_tex);
 	r.vec(L.slope_density);

@@ -42,6 +42,7 @@
 #include "core/auto_lod.h"
 #include "scatter_inspector.h"
 #include "scatter_resources.h"
+#include "scatter_wind.h"
 
 using namespace godot;
 
@@ -466,10 +467,10 @@ String lod_folder(const Ref<PackedScene> &p_scene) {
 
 bool has_generated(const Ref<Resource> &p_asset) { return p_asset.is_valid() && p_asset->has_meta(META); }
 
-// the asset's own scene (from before any generated LODs)
+// the asset's own scene (from before any generated LODs and wind materials)
 Ref<PackedScene> original_scene(const Ref<Resource> &p_asset) {
 	if (has_generated(p_asset)) return Dictionary(p_asset->get_meta(META)).get("scene", Variant());
-	return p_asset->call("get_scene_file");
+	return scatter_wind_base_scene(p_asset); // W1: under wind materials
 }
 
 // one mesh asset: { line, error }
@@ -606,10 +607,16 @@ Dictionary generate_one(ScatterLayer *p_layer, const Ref<Resource> &p_asset) {
 	p_asset->call("set_last_shadow_lod", last); // the impostor faces the light in the shadow pass: its shadow has the right outline
 	p_asset->call("set_fade_margin", std::min(8.f, std::max(0.5f, 0.1f * starts.front())));
 	res["line"] = name + String(": ") + String(" -> ").join(parts);
+	if (scatter_wind_has(p_asset)) { // W1: the wind materials go onto the new levels
+		scatter_wind_rebase(p_asset);
+		res["line"] = String(res["line"]) + " (wind materials kept)";
+	}
 	return res;
 }
 
 } // namespace
+
+void scatter_copy_collision(Node *p_src_root, Node3D *p_dst_root) { copy_collision(p_src_root, p_dst_root); }
 
 Dictionary scatter_generate_lods(ScatterLayer *p_layer, Object *p_assets) {
 	Dictionary out;
@@ -662,6 +669,7 @@ Dictionary scatter_remove_lods(ScatterLayer *p_layer, Object *p_assets) {
 		a->call("set_last_shadow_lod", o.get("last_shadow_lod", 0));
 		a->call("set_fade_margin", o.get("fade_margin", 0.0));
 		a->remove_meta(META);
+		scatter_wind_rebase(a); // W1: wind materials stay, now on the asset's own scene
 		restored++;
 	}
 	out["restored"] = restored;

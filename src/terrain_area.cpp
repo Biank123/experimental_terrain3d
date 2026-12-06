@@ -1,4 +1,5 @@
 #include "terrain_area.h"
+#include "scatter_wind.h"
 
 #include <cmath>
 
@@ -15,6 +16,9 @@
 #include "scatter_editor_plugin.h"
 #include "sculpt_brushes.h"
 #include "terrain_scatter.h"
+#include <godot_cpp/classes/script.hpp>
+#include <godot_cpp/classes/scene_tree.hpp>
+#include <godot_cpp/classes/window.hpp>
 #include <godot_cpp/core/math.hpp>
 #include <godot_cpp/variant/callable_method_pointer.hpp>
 #include <godot_cpp/variant/transform3d.hpp>
@@ -219,7 +223,100 @@ void TerrainArea::refresh_warnings() {
 	update_configuration_warnings();
 }
 
+// W1: the Sky3D node of the scene (a node whose script's class is Sky3D), or null
+Object *TerrainArea::find_sky3d() {
+	if (Object *o = sky3d_id ? ObjectDB::get_instance(ObjectID(sky3d_id)) : nullptr) {
+		Node *n = Object::cast_to<Node>(o);
+		if (n && n->is_inside_tree()) return o;
+	}
+	sky3d_id = 0;
+	if (!is_inside_tree()) return nullptr;
+	Node *top = nullptr;
+	if (Engine::get_singleton()->is_editor_hint()) top = get_tree()->get_edited_scene_root();
+	if (!top) top = get_tree()->get_current_scene();
+	if (!top) top = get_tree()->get_root();
+	std::vector<Node *> stack{ top };
+	while (!stack.empty()) {
+		Node *n = stack.back();
+		stack.pop_back();
+		Ref<Script> sc = n->get_script();
+		if (sc.is_valid() && sc->get_global_name() == StringName("Sky3D")) {
+			sky3d_id = n->get_instance_id();
+			return n;
+		}
+		for (int i = n->get_child_count() - 1; i >= 0; i--) stack.push_back(n->get_child(i));
+	}
+	return nullptr;
+}
+
+float TerrainArea::get_wind_direction_now() {
+	if (wind_follow_sky3d)
+		if (Object *sky = find_sky3d()) return (float)Math::rad_to_deg((double)sky->get("wind_direction"));
+	return wind_direction;
+}
+
+// W1: any enabled layer of the profile has wind
+static bool profile_has_wind_layer(const Ref<ScatterProfile> &p_profile) {
+	if (p_profile.is_null()) return false;
+	const Array ls = p_profile->get_layers();
+	for (int i = 0; i < ls.size(); i++) {
+		const Ref<ScatterLayer> l = ls[i];
+		if (l.is_valid() && l->get_enabled() && l->get_wind_enabled()) return true;
+	}
+	return false;
+}
+
+void TerrainArea::push_wind() {
+	if (wind_slot < 0 || !is_inside_tree()) return; // claimed (and pushed) on entering the tree
+	if (scatter_wind_claim(SCATTER_WIND_AREA, wind_slot, get_instance_id(), false) < 0) return; // another area's row
+	scatter_wind_set_area(wind_slot, get_wind_direction_now(), wind_strength, wind_speed, wind_gust_strength, wind_gust_size);
+}
+
+int TerrainArea::wind_slot_for_scatter() {
+	const int s = scatter_wind_claim(SCATTER_WIND_AREA, wind_slot, get_instance_id(), true);
+	if (s != wind_slot) {
+		wind_slot = s;
+		push_wind();
+	}
+	return s;
+}
+
+// W1: an area following Sky3D checks its direction twice a second (editor and game) and updates the wind table.
+void TerrainArea::update_wind_polling() {
+	if (path_node || !is_inside_tree()) return; // a path drives its own processing
+	set_process(wind_follow_sky3d);
+}
+
 void TerrainArea::_notification(int p_what) {
+	if (p_what == NOTIFICATION_ENTER_TREE) {
+		sky3d_id = 0;
+		sky3d_seen = 1e30f;
+		callable_mp(this, &TerrainArea::update_wind_polling).call_deferred();
+		if (!path_node) {
+			// the saved slot when it is free; a copy of an area (same saved slot) or an area from before the wind table
+			// (none) takes a new one, and re-scatters, as its stored wind instances carry the old slot
+			const int saved = wind_slot;
+			const bool has_wind = profile.is_valid() && (is_scatter() || is_patch()) && profile_has_wind_layer(profile);
+			if (saved >= 0 || has_wind) {
+				const int s = scatter_wind_claim(SCATTER_WIND_AREA, saved, get_instance_id(), true);
+				wind_slot = s;
+				if (s != saved && has_wind) callable_mp(this, &TerrainArea::notify_changed).call_deferred();
+			}
+			push_wind();
+		}
+	}
+	if (p_what == NOTIFICATION_PROCESS && wind_follow_sky3d && !path_node) {
+		sky3d_poll -= (float)get_process_delta_time();
+		if (sky3d_poll <= 0.f) {
+			sky3d_poll = 0.5f;
+			const float d = get_wind_direction_now();
+			if (std::fabs(d - sky3d_seen) > 0.05f) {
+				sky3d_seen = d;
+				push_wind();
+			}
+		}
+	}
+	if (p_what == NOTIFICATION_EXIT_TREE && wind_slot >= 0) scatter_wind_release(SCATTER_WIND_AREA, wind_slot, get_instance_id());
 	if (p_what == NOTIFICATION_EXIT_TREE && Engine::get_singleton()->is_editor_hint()) {
 		// deleted, cut or moved: its node takes back everything it caused, right away (a move re-adds it on re-entry)
 		if (TerrainScatter *ts = get_scatter()) ts->on_shape_exit(this);
@@ -431,7 +528,14 @@ void TerrainArea::_validate_property(PropertyInfo &p_property) const {
 	else if (n == StringName("fill_strength") || n == StringName("fill_brush")) hide = mode != 3 || fill_tool == 0;
 	else if (n == StringName("fill_height")) hide = mode != 3 || (fill_tool != 1 && fill_tool != 2);
 	else if (n == StringName("fill_slope_from") || n == StringName("fill_slope_to")) hide = mode != 3 || fill_tool != 4;
-	else if (n == StringName("Fill") && p_property.usage == PROPERTY_USAGE_GROUP) {
+	else if (n == StringName("wind_direction")) {
+		if (wind_follow_sky3d) p_property.usage |= PROPERTY_USAGE_READ_ONLY; // taken from Sky3D
+		hide = (mode != 0 && mode != 4) || path_node;
+	} else if (String(n).begins_with("wind_")) hide = (mode != 0 && mode != 4) || path_node;
+	else if (n == StringName("Wind") && p_property.usage == PROPERTY_USAGE_GROUP) {
+		if ((mode != 0 && mode != 4) || path_node) p_property.usage = PROPERTY_USAGE_NONE;
+		return;
+	} else if (n == StringName("Fill") && p_property.usage == PROPERTY_USAGE_GROUP) {
 		if (mode != 3 || path_node) p_property.usage = PROPERTY_USAGE_NONE;
 		return;
 	}
@@ -669,6 +773,30 @@ void TerrainArea::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_scatter_node", "path"), &TerrainArea::set_scatter_node);
 	ClassDB::bind_method(D_METHOD("get_scatter_node"), &TerrainArea::get_scatter_node);
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "scatter_node", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "TerrainScatter"), "set_scatter_node", "get_scatter_node");
+	ADD_GROUP("Wind", "wind_"); // W1
+	ClassDB::bind_method(D_METHOD("set_wind_follow_sky3d", "value"), &TerrainArea::set_wind_follow_sky3d);
+	ClassDB::bind_method(D_METHOD("get_wind_follow_sky3d"), &TerrainArea::get_wind_follow_sky3d);
+	ClassDB::bind_method(D_METHOD("set_wind_direction", "degrees"), &TerrainArea::set_wind_direction);
+	ClassDB::bind_method(D_METHOD("get_wind_direction"), &TerrainArea::get_wind_direction);
+	ClassDB::bind_method(D_METHOD("set_wind_strength", "value"), &TerrainArea::set_wind_strength);
+	ClassDB::bind_method(D_METHOD("get_wind_strength"), &TerrainArea::get_wind_strength);
+	ClassDB::bind_method(D_METHOD("set_wind_speed", "metres_per_second"), &TerrainArea::set_wind_speed);
+	ClassDB::bind_method(D_METHOD("get_wind_speed"), &TerrainArea::get_wind_speed);
+	ClassDB::bind_method(D_METHOD("set_wind_gust_strength", "value"), &TerrainArea::set_wind_gust_strength);
+	ClassDB::bind_method(D_METHOD("get_wind_gust_strength"), &TerrainArea::get_wind_gust_strength);
+	ClassDB::bind_method(D_METHOD("set_wind_gust_size", "metres"), &TerrainArea::set_wind_gust_size);
+	ClassDB::bind_method(D_METHOD("get_wind_gust_size"), &TerrainArea::get_wind_gust_size);
+	ClassDB::bind_method(D_METHOD("get_wind_direction_now"), &TerrainArea::get_wind_direction_now);
+	ClassDB::bind_method(D_METHOD("set_wind_slot", "slot"), &TerrainArea::set_wind_slot);
+	ClassDB::bind_method(D_METHOD("get_wind_slot"), &TerrainArea::get_wind_slot);
+	ClassDB::bind_method(D_METHOD("update_wind_polling"), &TerrainArea::update_wind_polling);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "wind_follow_sky3d"), "set_wind_follow_sky3d", "get_wind_follow_sky3d");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_direction", PROPERTY_HINT_RANGE, "-180,180,0.1,suffix:deg"), "set_wind_direction", "get_wind_direction");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_strength", PROPERTY_HINT_RANGE, "0,3,0.01,or_greater"), "set_wind_strength", "get_wind_strength");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_speed", PROPERTY_HINT_RANGE, "0,20,0.25,or_greater,suffix:m/s"), "set_wind_speed", "get_wind_speed");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_gust_strength", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_wind_gust_strength", "get_wind_gust_strength");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_gust_size", PROPERTY_HINT_RANGE, "4,250,1,or_greater,suffix:m"), "set_wind_gust_size", "get_wind_gust_size");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "wind_slot", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_wind_slot", "get_wind_slot"); // the area's row of the wind table
 	ADD_GROUP("Fill", "");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "fill_tool", PROPERTY_HINT_ENUM, "None,Raise,Height,Smooth,Slope"), "set_fill_tool", "get_fill_tool");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "fill_height", PROPERTY_HINT_RANGE, "-500,500,0.01,or_greater,or_less,suffix:m"), "set_fill_height", "get_fill_height");

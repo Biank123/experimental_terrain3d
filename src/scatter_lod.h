@@ -3,6 +3,7 @@
 #include <godot_cpp/classes/button.hpp>
 #include <godot_cpp/classes/h_box_container.hpp>
 #include <godot_cpp/classes/label.hpp>
+#include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 
 using namespace godot;
@@ -22,6 +23,9 @@ Dictionary scatter_generate_lods(ScatterLayer *p_layer, Object *p_assets);
 Dictionary scatter_remove_lods(ScatterLayer *p_layer, Object *p_assets);
 // How many of the layer's meshes have generated LODs, and how many meshes it has.
 void scatter_lod_status(ScatterLayer *p_layer, Object *p_assets, int &r_generated, int &r_total);
+
+// The collision shapes of a scene (relative to its drawn mesh) under one StaticBody3D of p_dst_root (also W1 wind).
+void scatter_copy_collision(Node *p_src_root, Node3D *p_dst_root);
 
 // Inspector row "Generate LODs" / "Remove" + a one-line status, at the top of ScatterLayer's LOD group.
 class ScatterLodTools : public HBoxContainer {

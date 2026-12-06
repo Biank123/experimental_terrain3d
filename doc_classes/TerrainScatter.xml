@@ -56,7 +56,7 @@
 		<method name="clear_all">
 			<return type="void" />
 			<description>
-			Removes every instance of every mesh ID owned by a layer and cancels queued work (a running scatter is cancelled first). In the editor this is one undo step (Ctrl+Z), within [member undo_memory_mb]. Hand-painted instances of owned mesh IDs are removed too; instances of other mesh IDs stay.
+			Removes every instance of every mesh ID owned by a layer and cancels queued work (a running scatter is cancelled first). In the editor this is one undo step (Ctrl+Z), within [member undo_memory_mb]. Hand-painted instances of owned mesh IDs are removed too; instances of other mesh IDs stay. Layers with [member ScatterLayer.stream_near_camera] are hidden as well (they are never stored in the terrain) and come back when the next scatter run finishes, together with the stored layers (see [member stream_cleared]).
 			</description>
 		</method>
 		<method name="clear_area">
@@ -118,7 +118,7 @@
 		<method name="get_stream_stats" qualifiers="const">
 			<return type="Dictionary" />
 			<description>
-			What the layers with [member ScatterLayer.stream_near_camera] draw right now: [code]cells[/code] (cells holding instances), [code]instances[/code], [code]radius[/code] (m around the camera, from the meshes' last LOD range) and [code]busy[/code] (cells are still being generated or the settings are being read again).
+			What the layers with [member ScatterLayer.stream_near_camera] draw right now: [code]cells[/code] (cells holding instances), [code]instances[/code], [code]radius[/code] (m around the camera, from the meshes' last LOD range) and [code]busy[/code] (cells are still being generated or the settings are being read again; false while paused) and [code]cleared[/code] ([member stream_cleared]: paused after Clear all).
 			</description>
 		</method>
 		<method name="cancel_run">
@@ -229,10 +229,13 @@
 			Press to scatter everything now.
 		</member>
 		<member name="clear_all_now" type="Callable" setter="" getter="get_btn_clear_all">
-			Press to remove everything the scatter placed (all mesh IDs used by any layer). Instances of other mesh IDs, such as hand-painted ones, stay.
+			Press to remove everything the scatter placed (all mesh IDs used by any layer). Instances of other mesh IDs, such as hand-painted ones, stay. Streamed layers ([member ScatterLayer.stream_near_camera]) are hidden until the next Scatter all.
 		</member>
 		<member name="added_regions" type="Array" setter="set_added_regions" getter="get_added_regions" default="[]">
 			Regions that paint areas of this node added.
+		</member>
+		<member name="stream_cleared" type="bool" setter="set_stream_cleared" getter="get_stream_cleared" default="false">
+			Saved state, not shown in the inspector. [code]true[/code] after [method clear_all]: layers with [member ScatterLayer.stream_near_camera] are not drawn, in the editor and in a game, until the next scatter run finishes (Scatter all, or a re-scatter after an edit). Undo of Clear all brings them back.
 		</member>
 	</members>
 	<signals>

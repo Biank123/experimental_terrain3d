@@ -368,6 +368,35 @@ public:
 	Dictionary generate_lods(Object *p_assets);
 	Dictionary remove_generated_lods(Object *p_assets);
 
+	// W1 wind: this layer's instances carry their area's and this layer's rows of the wind table (scatter_wind.h); a
+	// wind material (Make wind materials, or your own shader with scatter_wind.gdshaderinc) moves them by what the
+	// table holds. Off = the instance colour is exactly as before. wind_amount and wind_flutter only change the table:
+	// no re-scatter (so they do not emit changed).
+	SC_PROP(bool, wind_enabled, false)
+	float wind_amount = 1.f;
+	float wind_flutter = 1.f;
+	int wind_slot = -1; // saved: this layer's row of the wind table (-1 = none yet)
+	void push_wind();
+	void set_wind_amount(float v) {
+		wind_amount = v < 0.f ? 0.f : v;
+		push_wind();
+	}
+	float get_wind_amount() const { return wind_amount; }
+	void set_wind_flutter(float v) {
+		wind_flutter = v < 0.f ? 0.f : v;
+		push_wind();
+	}
+	float get_wind_flutter() const { return wind_flutter; }
+	void set_wind_slot(int v) {
+		wind_slot = v;
+		push_wind();
+	}
+	int get_wind_slot() const { return wind_slot; }
+	// the layer's wind table slot for a scatter about to write its instances (claims one when needed; -1 = table full)
+	int wind_slot_for_scatter();
+	void make_wind_materials(Object *p_assets);
+	Dictionary remove_wind_materials(Object *p_assets);
+
 protected:
 	static void _bind_methods();
 };

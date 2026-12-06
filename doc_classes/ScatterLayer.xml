@@ -23,6 +23,20 @@
 				The [b]Remove[/b] button: puts the meshes of this layer back on their own scenes and LOD settings. The generated files stay on disk. Returns [code]{ restored: int, error }[/code].
 			</description>
 		</method>
+		<method name="make_wind_materials">
+			<return type="void" />
+			<param index="0" name="terrain_assets" type="Object" default="null" />
+			<description>
+				The [b]Make wind materials[/b] button. For every mesh of [member mesh_ids]: copies of its materials that move in the wind, saved as [code]&lt;scene folder&gt;/&lt;scene name&gt;_wind/[/code] (one [code].tres[/code] per material and [code]&lt;asset name&gt;.scn[/code] using them). A StandardMaterial3D or ORMMaterial3D becomes the ShaderMaterial Godot itself generates for it (the same look) with [code]scatter_wind.gdshaderinc[/code] added; a ShaderMaterial gets the include and the call at the start of its [code]vertex()[/code]. Materials that already call [code]scatter_wind[/code] (your own wind shader) are kept as they are, and impostors stay still. The Terrain3D mesh asset is pointed at the new scene with its LOD distances, last LODs, shadows, height offset and fade margin kept; its own scene is kept in its metadata ([method remove_wind_materials] puts it back). Works together with [method generate_lods] in either order. A low-poly mesh whose triangles reach over more than a quarter of its height (grass cards with vertices only at the bottom and top) is copied cut into 4 horizontal bands, so it can bend from the root instead of shearing in a straight line; the original mesh is untouched (about 7 times the triangles for such a card; meshes over 2000 vertices are never cut). Each copy gets [code]scatter_wind_height[/code] (the mesh's height) and [code]scatter_wind_flutter[/code] (1 for leaves, needles, blades and every part of meshes under 2.5 m; 0 for bark and other solid parts of taller meshes), editable on the saved material. Needs a renderer (the editor, or a game window). The result is printed one frame later (Godot hands out a material's shader through a deferred call). [code]terrain_assets[/code]: a Terrain3DAssets (null = the one of the edited scene's Terrain3D).
+			</description>
+		</method>
+		<method name="remove_wind_materials">
+			<return type="Dictionary" />
+			<param index="0" name="terrain_assets" type="Object" default="null" />
+			<description>
+				The [b]Remove[/b] button of the Wind group: puts this layer's meshes back on their own scenes and materials (LOD settings kept). The generated files stay on disk. Returns [code]{ restored: int, error }[/code].
+			</description>
+		</method>
 	</methods>
 	<members>
 		<member name="enabled" type="bool" setter="set_enabled" getter="get_enabled" default="true">
@@ -82,10 +96,10 @@
 			Each instance gets a random uniform scale between [member scale_min] and [member scale_max].
 		</member>
 		<member name="y_scale_variation" type="float" setter="set_y_scale_variation" getter="get_y_scale_variation" default="0.0">
-			Random extra stretching or squashing of the height only (0 to 1). 0 = none.
+			Random extra stretching or squashing of the height only (0 to 1). 0 = none. Changes show at once, without re-scattering.
 		</member>
 		<member name="yaw_random" type="float" setter="set_yaw_random" getter="get_yaw_random" default="1.0">
-			How much of a full turn is randomised around the vertical axis. 1 = any direction, 0 = none.
+			How much of a full turn is randomised around the vertical axis. 1 = any direction, 0 = none. Changes show at once, without re-scattering.
 		</member>
 		<member name="tilt_max_degrees" type="float" setter="set_tilt_max_degrees" getter="get_tilt_max_degrees" default="0.0">
 			Maximum random lean away from straight up, in degrees.
@@ -278,6 +292,18 @@
 		</member>
 		<member name="lod_compress_textures" type="bool" setter="set_lod_compress_textures" getter="get_lod_compress_textures" default="true">
 			[b]Generate LODs[/b]: store the impostor textures compressed (BPTC or S3TC, desktop GPUs): a quarter of the video memory, slightly softer.
+		</member>
+		<member name="wind_amount" type="float" setter="set_wind_amount" getter="get_wind_amount" default="1.0">
+			How far this layer bends in the wind, times the area's [member TerrainArea.wind_strength]. 1 = a grass blade of 1 m leans up to about 11 degrees in a strength 1 wind, a 9 m pine's top about 0.5 m; taller meshes are stiffer. 0 = only flutter. Changes show at once, without re-scattering.
+		</member>
+		<member name="wind_enabled" type="bool" setter="set_wind_enabled" getter="get_wind_enabled" default="false">
+			This layer moves in the wind of the area it grows in ([member TerrainArea.wind_direction], [member TerrainArea.wind_strength], gusts). Each instance carries in its colour's alpha which rows of the wind table (the global shader parameter [code]scatter_wind_table[/code]) hold its area's wind and this layer's amounts, so the wind settings change the running wind at once; turning this on or off re-scatters the layer once. The meshes need a wind material to move: press [b]Make wind materials[/b] above, or use your own shader with [code]#include "res://addons/terrain3d_scatter/materials/scatter_wind.gdshaderinc"[/code] and [code]scatter_wind(VERTEX, NORMAL, COLOR, MODEL_MATRIX, TIME);[/code] at the start of [code]vertex()[/code]. Costs GPU vertex work only (nothing on the CPU per frame). Off = the instance colour stays exactly as before. While it is on, only the colour's alpha differs (negative); red, green and blue stay the brightness.
+		</member>
+		<member name="wind_flutter" type="float" setter="set_wind_flutter" getter="get_wind_flutter" default="1.0">
+			Fast small motion of leaves, needles and blades on top of the bend (a few centimetres), times the area's [member TerrainArea.wind_strength] and stronger in gusts. 0 = none. Changes show at once, without re-scattering.
+		</member>
+		<member name="wind_slot" type="int" setter="set_wind_slot" getter="get_wind_slot" default="-1">
+			Saved, not shown. This layer's row in the wind table, written into its wind instances. Given out automatically; a copy of a layer used alongside it gets its own and re-scatters once.
 		</member>
 	</members>
 </class>

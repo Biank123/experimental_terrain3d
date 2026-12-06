@@ -65,6 +65,21 @@ private:
 	NodePath scatter_node; // D7: the TerrainScatter this volume belongs to (empty = nearest TerrainScatter ancestor)
 	AABB baked_bounds; // last scattered footprint, so moving/shrinking the volume clears what it left behind
 	float shape_radius = 10.f; // used by reset_to_circle / the reset button
+	// W1 wind (Scatter and Patch areas): written into the wind table (scatter_wind.h) that the wind shader reads, so a
+	// change shows at once, without re-scattering. The area's instances carry only its slot in that table.
+	bool wind_follow_sky3d = false; // take wind_direction from the scene's Sky3D
+	float wind_direction = 0.f; // degrees the wind comes from: 0 north (-Z), 90 east (+X), as Sky3D
+	float wind_strength = 1.f;
+	float wind_speed = 3.f; // m/s the gusts travel
+	float wind_gust_strength = 0.5f; // 0..1
+	float wind_gust_size = 20.f; // m
+	int wind_slot = -1; // saved: the area's row of the wind table, written into its instances (-1 = none yet)
+	uint64_t sky3d_id = 0; // the Sky3D found last (0 = look again)
+	float sky3d_seen = 1e30f; // its direction when last checked
+	float sky3d_poll = 0.f;
+	Object *find_sky3d();
+	void push_wind(); // this area's settings into the wind table
+	void update_wind_polling();
 	String last_warning_key; // so the editor warning icon is only refreshed when the warnings actually change
 	bool suppress_notify = false; // set while we move curve points ourselves (draping) so nothing re-scatters
 
@@ -175,6 +190,46 @@ public:
 	void clear_strokes() { set_strokes(Array()); }
 	// The outline around what the strokes cover, as curve data (empty without strokes).
 	Array outline_from_strokes() const;
+	void set_wind_follow_sky3d(bool v) {
+		wind_follow_sky3d = v;
+		sky3d_id = 0;
+		update_wind_polling();
+		notify_property_list_changed();
+		push_wind();
+	}
+	bool get_wind_follow_sky3d() const { return wind_follow_sky3d; }
+	void set_wind_direction(float v) {
+		wind_direction = v;
+		push_wind();
+	}
+	float get_wind_direction() const { return wind_direction; }
+	void set_wind_strength(float v) {
+		wind_strength = v < 0.f ? 0.f : v;
+		push_wind();
+	}
+	float get_wind_strength() const { return wind_strength; }
+	void set_wind_speed(float v) {
+		wind_speed = v < 0.f ? 0.f : v;
+		push_wind();
+	}
+	float get_wind_speed() const { return wind_speed; }
+	void set_wind_gust_strength(float v) {
+		wind_gust_strength = v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
+		push_wind();
+	}
+	float get_wind_gust_strength() const { return wind_gust_strength; }
+	void set_wind_gust_size(float v) {
+		wind_gust_size = v < 1.f ? 1.f : v;
+		push_wind();
+	}
+	float get_wind_gust_size() const { return wind_gust_size; }
+	void set_wind_slot(int v) { wind_slot = v; }
+	int get_wind_slot() const { return wind_slot; }
+	// W1: the area's wind table slot for a scatter that is about to write wind instances (claims one when needed;
+	// -1 when the table is full)
+	int wind_slot_for_scatter();
+	// the direction the wind comes from now (degrees): Sky3D's when following it and one is found, else wind_direction
+	float get_wind_direction_now();
 	void set_edge_falloff(float v) { edge_falloff = v < 0.f ? 0.f : v; notify_changed(); }
 	float get_edge_falloff() const { return edge_falloff; }
 	void set_profile(const Ref<ScatterProfile> &p) { profile = p; notify_changed(); refresh_warnings(); }

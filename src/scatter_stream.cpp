@@ -283,7 +283,9 @@ void TerrainScatter::run_stream_job(int p_index) {
 				const float off = mi < snap.mesh_height_offset.size() ? snap.mesh_height_offset[mi] : 0.f;
 				const float *b = in.b; // basis columns x, y, z; the buffer wants rows
 				const float ox = in.ox + b[3] * off, oy = in.oy + b[4] * off, oz = in.oz + b[5] * off; // as apply_cell
-				const float v[FLOATS] = { b[0], b[3], b[6], ox, b[1], b[4], b[7], oy, b[2], b[5], b[8], oz, in.color, in.color, in.color, 1.f };
+				const sc::LayerParams &L = vs->scene.layers[l];
+				const float v[FLOATS] = { b[0], b[3], b[6], ox, b[1], b[4], b[7], oy, b[2], b[5], b[8], oz, in.color,
+					in.color, in.color, L.wind_on ? L.wind_a : 1.f }; // W1: A = wind table slots
 				bufs[k].insert(bufs[k].end(), v, v + FLOATS);
 			}
 		}
@@ -382,6 +384,10 @@ void TerrainScatter::stream_start_job(const Vector3 &p_camera) {
 }
 
 void TerrainScatter::stream_process(double p_delta) {
+	if (stream_cleared) { // S1: after Clear all, nothing streams until the next scatter run
+		if (stream_job || !stream_cells.empty()) stream_clear();
+		return;
+	}
 	// the snapshot is stale while the normal scatter works (settings, areas or the terrain changed)
 	if (!dirty.empty() || batch || !pending.empty()) {
 		stream_dirty = true;
@@ -446,6 +452,7 @@ Dictionary TerrainScatter::get_stream_stats() const {
 	d["cells"] = cells;
 	d["instances"] = stream_instances;
 	d["radius"] = stream_radius;
-	d["busy"] = stream_job != nullptr || stream_dirty;
+	d["busy"] = !stream_cleared && (stream_job != nullptr || stream_dirty); // paused after Clear all: nothing to wait for
+	d["cleared"] = stream_cleared;
 	return d;
 }

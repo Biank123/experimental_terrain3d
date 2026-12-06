@@ -11,6 +11,7 @@
 
 #include "scatter_inspector.h"
 #include "scatter_lod.h"
+#include "scatter_wind.h"
 #include "terrain_area.h"
 #include "terrain_scatter.h"
 
@@ -453,6 +454,16 @@ void ScatterLayer::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "attract", PROPERTY_HINT_TYPE_STRING, typed_array_hint("ScatterAttractRule")), "set_attract", "get_attract");
 	SC_BIND(ScatterLayer, ignore_soft_rules, Variant::BOOL)
 
+	ADD_GROUP("Wind", "wind_"); // W1: the area's wind moves this layer (needs a wind material; see the row above)
+	SC_BIND(ScatterLayer, wind_enabled, Variant::BOOL)
+	ClassDB::bind_method(D_METHOD("set_wind_slot", "slot"), &ScatterLayer::set_wind_slot);
+	ClassDB::bind_method(D_METHOD("get_wind_slot"), &ScatterLayer::get_wind_slot);
+	SC_BIND_RANGE(ScatterLayer, wind_amount, Variant::FLOAT, "0,3,0.01,or_greater")
+	SC_BIND_RANGE(ScatterLayer, wind_flutter, Variant::FLOAT, "0,3,0.01,or_greater")
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "wind_slot", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_wind_slot", "get_wind_slot"); // its row of the wind table
+	ClassDB::bind_method(D_METHOD("make_wind_materials", "terrain_assets"), &ScatterLayer::make_wind_materials, DEFVAL(Variant()));
+	ClassDB::bind_method(D_METHOD("remove_wind_materials", "terrain_assets"), &ScatterLayer::remove_wind_materials, DEFVAL(Variant()));
+
 	ADD_GROUP("LOD", "lod_"); // L1: settings of the Generate LODs button (an editor tool; not used while scattering)
 	SC_BIND_RANGE(ScatterLayer, lod_mesh_levels, Variant::INT, "0,8,1")
 	SC_BIND_RANGE(ScatterLayer, lod_pixel_error, Variant::FLOAT, "0.25,20,0.05,or_greater,suffix:px")
@@ -469,6 +480,26 @@ void ScatterLayer::_bind_methods() {
 
 Dictionary ScatterLayer::generate_lods(Object *p_assets) { return scatter_generate_lods(this, p_assets ? p_assets : scatter_find_terrain_assets()); }
 Dictionary ScatterLayer::remove_generated_lods(Object *p_assets) { return scatter_remove_lods(this, p_assets ? p_assets : scatter_find_terrain_assets()); }
+void ScatterLayer::push_wind() {
+	// a loaded slot is registered here (before new layers take slots); a slot another live layer holds is left alone:
+	// wind_slot_for_scatter gives this one a new slot at its next scatter
+	if (wind_slot < 0 || scatter_wind_claim(SCATTER_WIND_LAYER, wind_slot, get_instance_id(), false) < 0) return;
+	scatter_wind_set_layer(wind_slot, wind_amount, wind_flutter);
+}
+
+int ScatterLayer::wind_slot_for_scatter() {
+	const int s = scatter_wind_claim(SCATTER_WIND_LAYER, wind_slot, get_instance_id(), true);
+	if (s != wind_slot) {
+		const bool moved = wind_slot >= 0; // a copy of another layer (same saved slot): its stored instances carry the old one
+		wind_slot = s;
+		push_wind();
+		if (moved) callable_mp((Resource *)this, &Resource::emit_changed).call_deferred();
+	}
+	return s;
+}
+
+void ScatterLayer::make_wind_materials(Object *p_assets) { scatter_make_wind(this, p_assets ? p_assets : scatter_find_terrain_assets()); }
+Dictionary ScatterLayer::remove_wind_materials(Object *p_assets) { return scatter_remove_wind(this, p_assets ? p_assets : scatter_find_terrain_assets()); }
 
 void ScatterProfile::_bind_methods() {
 	SC_BIND(ScatterProfile, global_seed, Variant::INT)

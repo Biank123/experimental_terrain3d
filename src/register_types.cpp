@@ -11,6 +11,7 @@
 #include "scatter_inspector.h"
 #include "sculpt_editor.h"
 #include "scatter_lod.h"
+#include "scatter_wind.h"
 #include "scatter_variants.h"
 #include "scatter_status.h"
 #include "scatter_resources.h"
@@ -30,6 +31,7 @@ void initialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_INTERNAL_CLASS(ScatterLayerPicker);
 		GDREGISTER_INTERNAL_CLASS(ScatterVariantImport);
 		GDREGISTER_INTERNAL_CLASS(ScatterLodTools); // L1
+		GDREGISTER_INTERNAL_CLASS(ScatterWindTools); // W1
 		GDREGISTER_INTERNAL_CLASS(ScatterLayerRow); // B5c layer list
 		GDREGISTER_INTERNAL_CLASS(ScatterLayerList);
 		GDREGISTER_INTERNAL_CLASS(SculptPanel); // E1
@@ -48,6 +50,7 @@ void initialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(ScatterGroundPaint);
 	GDREGISTER_CLASS(ScatterCollisionShape);
 	GDREGISTER_CLASS(ScatterCollisionEntry);
+	GDREGISTER_INTERNAL_CLASS(ScatterWindCatcher); // W1 (scene level: Make wind materials also runs from scripts)
 	GDREGISTER_CLASS(ScatterLayer);
 	GDREGISTER_CLASS(ScatterProfile);
 	GDREGISTER_CLASS(TerrainArea);
@@ -59,6 +62,7 @@ void initialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(ScatterVolume); // the old names, so old scenes load
 	GDREGISTER_CLASS(ScatterPath);
 	GDREGISTER_CLASS(ScatterCollider);
+	scatter_wind_table_init(); // W1: the wind table, before any scene (and its wind materials) loads
 }
 
 void uninitialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
@@ -67,6 +71,7 @@ void uninitialize_terrain3d_scatter_module(ModuleInitializationLevel p_level) {
 		return;
 	}
 	if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) return;
+	scatter_wind_table_finish();
 }
 
 extern "C" {

@@ -1,5 +1,6 @@
 #include "../src/core/terrain_sculpt.h"
 #include "../src/core/scatter_core.h"
+#include "../src/core/mesh_slice.h"
 #include "../src/core/auto_lod.h"
 #include "../src/core/scatter_record.h"
 #include "../src/core/collision_stream.h"
@@ -2976,6 +2977,69 @@ int main() {
 		const auto zero = inside_count(0.f), neg = inside_count(-0.8f);
 		printf("      grass inside a rock's footprint: hard core 0 -> %d, -0.8 m -> %d (%d rocks)\n", zero.first, neg.first, neg.second);
 		CHECK(neg.second > 0 && zero.first == 0 && neg.first > 0, "soft avoid: a negative hard core lets the layer grow into the footprint");
+	}
+
+	{ // W1: an instance carries only its wind table slots (the values are read live from the table), they survive the
+		// trip through the colour exactly, and a layer without wind keeps its cache key (old scenes and caches unchanged)
+		int ar = -1, ly = -1;
+		const float a1 = pack_wind_slots(37, 411);
+		CHECK(unpack_wind_slots(a1, ar, ly) && ar == 37 && ly == 411, "wind: area and layer slots decode from the instance colour");
+		const float top = pack_wind_slots(WIND_AREA_SLOTS - 1, WIND_LAYER_SLOTS - 1);
+		CHECK(unpack_wind_slots(top, ar, ly) && ar == WIND_AREA_SLOTS - 1 && ly == WIND_LAYER_SLOTS - 1 && top >= -16777216.f,
+				"wind: the largest slots still fit exactly in a float");
+		CHECK(!unpack_wind_slots(1.f, ar, ly), "wind: an ordinary instance colour (alpha 1) reads as no wind");
+		LayerParams a, b, c;
+		a.name = b.name = c.name = "grass";
+		const uint64_t k0 = hash_layer(a);
+		b.wind_on = c.wind_on = true;
+		b.wind_a = pack_wind_slots(0, 0);
+		c.wind_a = pack_wind_slots(1, 0);
+		CHECK(hash_layer(a) == k0 && hash_layer(b) != k0 && hash_layer(b) != hash_layer(c),
+				"wind: only layers with wind change their cache key, and their slots are part of it");
+	}
+
+	{ // W1: a grass card (one quad, vertices at its bottom and top only) cut into 4 bands: the bend gets rows to curve
+		// along, no cracks (the cut vertices are shared), same area and facing, short triangles untouched
+		SliceMesh q;
+		q.stride = 6;
+		q.normal_at = 3;
+		// x, y, z, normal; quad 2 m wide, 1 m tall, facing +Z; plus a short triangle off to the side
+		q.v = { -1, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, -1, 1, 0, 0, 0, 1, 5, 0, 0, 0, 0, 1, 6, 0, 0, 0, 0, 1, 5, 0.2f, 0, 0, 0, 1 };
+		q.idx = { 0, 2, 1, 0, 1, 3, 4, 5, 6 };
+		const SliceMesh r = slice_by_height(q, 0.f, 0.25f);
+		auto area_z = [](const SliceMesh &m, size_t t) { // signed area along +Z
+			auto p = [&](int i, int c) { return m.v[(size_t)m.idx[t + i] * m.stride + c]; };
+			return 0.5f * ((p(1, 0) - p(0, 0)) * (p(2, 1) - p(0, 1)) - (p(1, 1) - p(0, 1)) * (p(2, 0) - p(0, 0)));
+		};
+		float area_in = 0.f, area_out = 0.f, tallest = 0.f;
+		bool facing = true, on_cuts = true;
+		for (size_t t = 0; t < q.idx.size(); t += 3) area_in += area_z(q, t);
+		for (size_t t = 0; t < r.idx.size(); t += 3) {
+			const float az = area_z(r, t);
+			area_out += az;
+			facing = facing && az > 0.f;
+			float lo = 1e9f, hi = -1e9f;
+			for (int i = 0; i < 3; i++) {
+				const float y = r.v[(size_t)r.idx[t + i] * r.stride + 1];
+				lo = std::min(lo, y);
+				hi = std::max(hi, y);
+			}
+			tallest = std::max(tallest, hi - lo);
+		}
+		for (int i = q.vertex_count(); i < r.vertex_count(); i++) {
+			const float y = r.v[(size_t)i * r.stride + 1];
+			on_cuts = on_cuts && std::fabs(y * 4.f - std::round(y * 4.f)) < 1e-5f;
+		}
+		printf("      card cut in bands: %d -> %d triangles, %d -> %d vertices, area %.4f -> %.4f, tallest %.3f m\n", (int)q.idx.size() / 3,
+				(int)r.idx.size() / 3, q.vertex_count(), r.vertex_count(), area_in, area_out, tallest);
+		// the quad: 4 + 3 cuts x (2 sides + its diagonal) = 13 vertices, 14 triangles; the short triangle: 3 and 1
+		CHECK(r.vertex_count() == 16 && r.idx.size() / 3 == 15, "slice: shared cut vertices (no cracks), expected triangle count");
+		CHECK(std::fabs(area_in - area_out) < 1e-5f && facing && tallest <= 0.25f + 1e-5f && on_cuts,
+				"slice: same area, every triangle faces the same way, none taller than a band, new vertices on the cuts");
+		bool kept = false;
+		for (size_t t = 0; t < r.idx.size(); t += 3)
+			kept = kept || (r.idx[t] == 4 && r.idx[t + 1] == 5 && r.idx[t + 2] == 6);
+		CHECK(kept, "slice: a triangle no cut crosses is kept as it is");
 	}
 
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);

@@ -1,5 +1,9 @@
 #include "scatter_inspector.h"
+#include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/window.hpp>
+#include <godot_cpp/classes/scene_tree.hpp>
 #include "scatter_lod.h"
+#include "scatter_wind.h"
 #include "sculpt_editor.h"
 #include "terrain_path.h"
 #include "terrain_area.h"
@@ -38,8 +42,13 @@ Object *scatter_find_terrain_assets() {
 		if (TerrainScatter *ts = pl->get_target()) terrain = ts->get_terrain_object();
 	}
 	if (!terrain) {
-		EditorInterface *ei = EditorInterface::get_singleton();
-		Node *root = ei ? ei->get_edited_scene_root() : nullptr;
+		Node *root = nullptr;
+		if (Engine::get_singleton()->is_editor_hint()) {
+			EditorInterface *ei = EditorInterface::get_singleton();
+			root = ei ? ei->get_edited_scene_root() : nullptr;
+		} else if (SceneTree *st = Object::cast_to<SceneTree>(Engine::get_singleton()->get_main_loop())) {
+			root = st->get_current_scene() ? st->get_current_scene() : (Node *)st->get_root(); // tools called from a game script
+		}
 		if (root) {
 			if (root->is_class("Terrain3D")) terrain = root;
 			else {
@@ -523,6 +532,11 @@ bool ScatterInspectorPlugin::_parse_property(Object *p_object, Variant::Type p_t
 	static const char *warned[] = { "mesh_ids", "scale_max", "slope_max_degrees", "height_max", "allowed_textures", "forbidden_textures", "noise_threshold", "avoid", "attract", "ignore_soft_rules", "height_curve_to", "variant_weights", "ground_paint" };
 	if (p_name == "lod_mesh_levels") { // L1: the Generate LODs row at the top of the LOD group
 		ScatterLodTools *t = memnew(ScatterLodTools);
+		t->setup(Object::cast_to<ScatterLayer>(p_object));
+		add_custom_control(t);
+	}
+	if (p_name == "wind_enabled") { // W1: the Make wind materials row at the top of the Wind group
+		ScatterWindTools *t = memnew(ScatterWindTools);
 		t->setup(Object::cast_to<ScatterLayer>(p_object));
 		add_custom_control(t);
 	}

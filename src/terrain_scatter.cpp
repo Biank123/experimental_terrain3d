@@ -1203,7 +1203,7 @@ void TerrainScatter::on_volume_changed(Object *p_volume) {
 }
 
 // ------------------------------------------------------------------ snapshot
-bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<ScatterProfile> &prof, VolumeScene &vs) {
+bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<ScatterProfile> &prof, VolumeScene &vs, TerrainArea *p_area) {
 	struct Entry { Ref<ScatterLayer> layer; };
 	std::vector<Entry> entries;
 	Array layers = prof->get_layers();
@@ -1293,6 +1293,16 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 		p.align_to_normal = L.align_to_normal;
 		p.sink = L.sink_depth;
 		p.color_variation = L.color_variation;
+		if (L.wind_enabled) { // W1: the instances carry their rows of the wind table; the wind itself is read from there
+			const int area_slot = p_area ? p_area->wind_slot_for_scatter() : 0; // 0: the default wind
+			const int layer_slot = kept[i].layer->wind_slot_for_scatter();
+			if (area_slot >= 0 && layer_slot >= 0) {
+				p.wind_on = true;
+				p.wind_a = sc::pack_wind_slots(area_slot, layer_slot);
+			} else
+				UtilityFunctions::push_warning("Terrain3D Scatter: the wind table is full (", sc::WIND_AREA_SLOTS - 1, " areas, ",
+						sc::WIND_LAYER_SLOTS, " layers with wind); layer '", L.layer_name, "' is scattered without wind.");
+		}
 		p.slope_min = L.slope_min_degrees;
 		p.slope_max = L.slope_max_degrees;
 		p.height_min = L.height_min;
@@ -1958,7 +1968,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 	}
 	if (terrain_changes_active()) snap->protect = collect_protect_masks(terrain, &snap->protect_all, &snap->layer_protect); // D5: from every node on the terrain
 
-	auto add_scene = [&](const Ref<ScatterProfile> &prof, std::shared_ptr<const sc::Mask> region, int p_patch = -1) {
+	auto add_scene = [&](const Ref<ScatterProfile> &prof, std::shared_ptr<const sc::Mask> region, int p_patch, TerrainArea *p_area) {
 		if (prof.is_null()) {
 			if (!quiet_build) UtilityFunctions::push_error("TerrainScatter: no ScatterProfile assigned (on the node or on the volume).");
 			return;
@@ -1971,7 +1981,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		for (const auto &pc : patch_cuts)
 			if (p_patch < pc.second) vs->scene.holes.push_back(pc.first);
 		vs->scene.protect = snap->protect_all;
-		if (build_layers(*snap, assets, prof, *vs)) {
+		if (build_layers(*snap, assets, prof, *vs, p_area)) {
 			if (stream_build) { // S1: only scenes that draw something
 				bool any = false;
 				for (const sc::LayerParams &L : vs->scene.layers) any = any || L.emit;
@@ -1993,7 +2003,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 				if (!quiet_build) UtilityFunctions::push_warning("TerrainScatter: volume '", v->get_name(), "' needs at least 3 curve points.");
 				continue;
 			}
-			add_scene(prof, m);
+			add_scene(prof, m, -1, v);
 		}
 	}
 	for (int k = 0; k < (int)patches.size(); k++) {
@@ -2001,7 +2011,7 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		const Ref<ScatterProfile> prof = v->get_profile();
 		if (prof.is_null()) continue; // no profile: only cuts (the area's warning says so)
 		auto m = mask_from_volume(v, v->get_edge_falloff(), true);
-		if (m) add_scene(prof, m, k);
+		if (m) add_scene(prof, m, k, v);
 	}
 
 	// A4: every mesh id this node can own goes into the snapshot even when no volume scene is valid (disabled volume,
@@ -2505,6 +2515,7 @@ void TerrainScatter::clear_all() {
 		// B6: keep a before-image of every cell that is about to be emptied, so Ctrl+Z brings it back
 		load_record();
 		begin_recording("Clear all");
+		recorder.stream_cleared_before = stream_cleared;
 		Object *data = get_data(terrain);
 		if (data && recorder.active) {
 			Array locs = data->call("get_region_locations");
@@ -2557,6 +2568,12 @@ void TerrainScatter::clear_all() {
 		for (const auto &k : keys) queue_color_cell(k.first, k.second, {}, {}, rs);
 	}
 	flush_ground(terrain);
+	// S1: streamed layers are never stored in the terrain, so emptying it leaves them drawn. Hide them too, until the next
+	// scatter run (finish_run) brings both back.
+	stream_cleared = true;
+	stream_clear();
+	stream_snap.reset();
+	stream_dirty = true;
 	end_run_cleanup("");
 }
 
@@ -2934,12 +2951,12 @@ void TerrainScatter::apply_cell(const CellParts &p_res, Snapshot &p_snap, Object
 	std::vector<PackedColorArray> col(nm);
 	const float ox = (float)rx * p_snap.region_size * p_snap.vertex_spacing;
 	const float oz = (float)rz * p_snap.region_size * p_snap.vertex_spacing;
-	auto add = [&](size_t mi, const sc::Instance &in) {
+	auto add = [&](size_t mi, const sc::Instance &in, const sc::LayerParams &L) {
 		Basis basis(Vector3(in.b[0], in.b[1], in.b[2]), Vector3(in.b[3], in.b[4], in.b[5]), Vector3(in.b[6], in.b[7], in.b[8]));
 		Vector3 origin(in.ox - ox, in.oy, in.oz - oz);
 		origin += basis.get_column(1) * p_snap.mesh_height_offset[mi]; // same as Terrain3DInstancer::add_transforms
 		xf[mi].push_back(Transform3D(basis, origin));
-		col[mi].push_back(Color(in.color, in.color, in.color, 1.f));
+		col[mi].push_back(Color(in.color, in.color, in.color, L.wind_on ? L.wind_a : 1.f)); // W1: A = wind table slots
 	};
 	// all volumes overlapping this cell are merged before writing, so shared mesh ids don't overwrite each other
 	for (size_t v = 0; v < p_res.parts.size(); v++) {
@@ -2948,7 +2965,7 @@ void TerrainScatter::apply_cell(const CellParts &p_res, Snapshot &p_snap, Object
 			for (const sc::Instance &in : part.per_layer[l]) {
 				int mid = p_snap.volumes[v]->layer_mesh_ids[l][in.mesh_slot];
 				size_t mi = std::find(p_snap.mesh_ids.begin(), p_snap.mesh_ids.end(), mid) - p_snap.mesh_ids.begin();
-				add(mi, in);
+				add(mi, in, p_snap.volumes[v]->scene.layers[l]);
 				run_instances++;
 			}
 		}
@@ -2961,7 +2978,7 @@ void TerrainScatter::apply_cell(const CellParts &p_res, Snapshot &p_snap, Object
 				const int mid = p_snap.partners[v]->layer_mesh_ids[l][in.mesh_slot];
 				if (!p_snap.shared_ids.count(mid)) continue; // only the meshes both nodes use
 				const size_t mi = std::find(p_snap.mesh_ids.begin(), p_snap.mesh_ids.end(), mid) - p_snap.mesh_ids.begin();
-				if (mi < nm) add(mi, in);
+				if (mi < nm) add(mi, in, p_snap.partners[v]->scene.layers[l]);
 			}
 		}
 	}
@@ -3082,6 +3099,7 @@ void TerrainScatter::finish_run() {
 	last_duration_ms = (Time::get_singleton()->get_ticks_usec() - run_start_usec) / 1000.0;
 	last_instance_count = run_instances;
 	stream_dirty = true; // S1: the terrain or the settings changed
+	stream_cleared = false; // and a Clear all is over: streamed layers come back with the stored ones
 	if (dirty.empty() && pending.empty()) extra_clear_ids.clear();
 	last_batch_snap.reset(); // S2: the next run starts from a fresh snapshot
 	dyn_batch_cells = batch_cells; // and with normal batches
@@ -3332,7 +3350,7 @@ void TerrainScatter::end_recording(const String &p_suffix) {
 		UtilityFunctions::push_warning(String("TerrainScatter: '") + r.title + "' was too large to keep an undo step (limit undo_memory_mb = " + String::num_int64(undo_memory_mb) + " MB). It cannot be undone with Ctrl+Z.");
 		return;
 	}
-	if (r.entries.empty() && r.delta_before.empty() && r.paint_before.empty() && r.color_before.empty()) return;
+	if (r.entries.empty() && r.delta_before.empty() && r.paint_before.empty() && r.color_before.empty() && r.stream_cleared_before == stream_cleared) return;
 	Object *terrain = get_terrain();
 	Object *data = get_data(terrain);
 	ScatterEditorPlugin *plugin = ScatterEditorPlugin::get_singleton();
@@ -3343,6 +3361,8 @@ void TerrainScatter::end_recording(const String &p_suffix) {
 	UndoSnapshot snap;
 	snap.title = r.title + p_suffix;
 	snap.instances = r.instances;
+	snap.stream_cleared_before = r.stream_cleared_before;
+	snap.stream_cleared_after = stream_cleared;
 	for (auto &kv : r.entries) {
 		UndoEntry e = kv.second;
 		const sc::CellKey &k = kv.first;
@@ -3429,6 +3449,9 @@ void TerrainScatter::_apply_undo_snapshot(int64_t p_id, bool p_use_after) {
 		return;
 	}
 	load_record();
+	stream_cleared = p_use_after ? it->second.stream_cleared_after : it->second.stream_cleared_before; // S1
+	stream_dirty = true;
+	if (stream_cleared) stream_clear();
 	for (const auto &kv : it->second.entries) {
 		const sc::CellKey &k = kv.first;
 		const Variant &v = p_use_after ? kv.second.after : kv.second.before;
@@ -4152,6 +4175,8 @@ void TerrainScatter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_preview_active"), &TerrainScatter::is_preview_active);
 	ClassDB::bind_method(D_METHOD("set_clear_on_delete", "enabled"), &TerrainScatter::set_clear_on_delete);
 	ClassDB::bind_method(D_METHOD("get_clear_on_delete"), &TerrainScatter::get_clear_on_delete);
+	ClassDB::bind_method(D_METHOD("set_stream_cleared", "cleared"), &TerrainScatter::set_stream_cleared);
+	ClassDB::bind_method(D_METHOD("get_stream_cleared"), &TerrainScatter::get_stream_cleared);
 	ClassDB::bind_method(D_METHOD("_check_removed"), &TerrainScatter::_check_removed);
 	ClassDB::bind_method(D_METHOD("_restore_after_removal"), &TerrainScatter::_restore_after_removal);
 	ClassDB::bind_method(D_METHOD("set_redraw_after_scatter", "enabled"), &TerrainScatter::set_redraw_after_scatter);
@@ -4233,6 +4258,7 @@ void TerrainScatter::_bind_methods() {
 	ADD_GROUP("Safety", "");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "undo_memory_mb", PROPERTY_HINT_RANGE, "0,4096,16,suffix:MB"), "set_undo_memory_mb", "get_undo_memory_mb");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "clear_on_delete"), "set_clear_on_delete", "get_clear_on_delete");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "stream_cleared", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_stream_cleared", "get_stream_cleared");
 	ADD_GROUP("Actions", "");
 	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "scatter_all_now", PROPERTY_HINT_TOOL_BUTTON, "Scatter all,Play", PROPERTY_USAGE_EDITOR), "", "get_btn_scatter_all");
 	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "clear_all_now", PROPERTY_HINT_TOOL_BUTTON, "Clear all,Clear", PROPERTY_USAGE_EDITOR), "", "get_btn_clear_all");

@@ -200,6 +200,7 @@ private:
 		DeltaCells delta_before, delta_after; // F1
 		PaintCells paint_before, paint_after; // D2
 		PaintCells color_before, color_after; // E1
+		bool stream_cleared_before = false, stream_cleared_after = false; // S1: Clear all hides streamed layers too
 		int64_t instances = 0; // instances held in the before-images (memory estimate)
 	};
 	struct Recorder {
@@ -210,6 +211,7 @@ private:
 		DeltaCells delta_before; // F1: terrain-change cells as they were before the run
 		PaintCells paint_before; // D2
 		PaintCells color_before; // E1
+		bool stream_cleared_before = false; // S1
 		int64_t instances = 0;
 	};
 	Recorder recorder;
@@ -381,7 +383,7 @@ private:
 	void leave_preview();
 	void mark_dirty_all(const char *p_reason);
 	void request_viewport_redraw();
-	bool build_layers(Snapshot &p_snap, Object *p_assets, const Ref<ScatterProfile> &p_profile, VolumeScene &r_vs);
+	bool build_layers(Snapshot &p_snap, Object *p_assets, const Ref<ScatterProfile> &p_profile, VolumeScene &r_vs, TerrainArea *p_area = nullptr);
 	void queue_cell(int cx, int cz);
 	void start_next_batch();
 	void run_job(int p_index);
@@ -447,6 +449,9 @@ private:
 	float stream_radius = 0.f;
 	bool stream_radius_warned = false;
 	int64_t stream_instances = 0;
+	// S1: Clear all also empties the streamed layers; they stay hidden (saved with the scene) until the next scatter run
+	// finishes, like the stored layers stay empty until then.
+	bool stream_cleared = false;
 	float stream_kick = -1.f; // >= 0: s since a change the stream shows without waiting for the normal scatter (-1 = none)
 	// S2: speed. Layer results shared between cells, batches and edits (normal and stream snapshots), keyed by content.
 	std::shared_ptr<sc::LayerCache> layer_cache = std::make_shared<sc::LayerCache>();
@@ -555,6 +560,8 @@ public:
 	bool is_preview_active() const { return use_preview || !preview_cells.empty(); }
 	void set_undo_memory_mb(int v) { undo_memory_mb = v < 0 ? 0 : v; if (undo_memory_mb == 0) { undo_store.clear(); undo_store_instances = 0; } }
 	int get_undo_memory_mb() const { return undo_memory_mb; }
+	void set_stream_cleared(bool v) { stream_cleared = v; stream_dirty = true; }
+	bool get_stream_cleared() const { return stream_cleared; }
 	void set_clear_on_delete(bool v) { clear_on_delete = v; }
 	bool get_clear_on_delete() const { return clear_on_delete; }
 	void set_redraw_after_scatter(bool v) { redraw_after_scatter = v; }
