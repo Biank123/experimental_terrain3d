@@ -2852,6 +2852,90 @@ int main() {
 				"bend: a straight reach doesn't lean");
 	}
 
+	{
+		// Phase 4: path textures as pairs: across the edge of a diagonal river the bed's share changes gradually (the old
+		// paint switched texture at a pixel's border: a staircase), and neighbouring pixels share a texture
+		PathField f;
+		PathDef d;
+		for (int i = 0; i <= 60; i++) {
+			PathSample s;
+			s.x = i * 0.7f;
+			s.z = i * 0.7f; // 45 degrees to the pixel grid
+			s.hw = 1.5f;
+			s.sh = 3.f;
+			d.s.push_back(s);
+		}
+		d.center_tex[0] = 3;
+		d.n_center = 1;
+		d.shoulder_tex[0] = 7;
+		d.n_shoulder = 1;
+		d.side_tex[0] = 5;
+		d.n_side = 1;
+		d.edge_noise = 0.f;
+		d.blend_noise = 0.f;
+		d.center_falloff = 0.5f;
+		f.paths.push_back(d);
+		f.build();
+		std::vector<PathHit> tmp;
+		auto bed_share = [&](float x, float z, float slope) {
+			PathField::PairPaint pp;
+			f.paint_pair(x, z, slope, 1.f, pp, tmp);
+			if (pp.over < 0) return 0.f;
+			return (pp.over == 3 ? pp.blend : 0.f) + (pp.base == 3 ? 1.f - pp.blend : 0.f);
+		};
+		auto old_bed = [&](float x, float z) {
+			int tex;
+			float w;
+			f.paint(x, z, tex, w, tmp);
+			return tex == 3 ? w : 0.f;
+		};
+		float worst_new = 0.f, worst_old = 0.f;
+		int unshared = 0, pairs = 0;
+		for (int j = 5; j < 35; j++)
+			for (int i = 5; i < 35; i++) {
+				const float a = bed_share(i, j, 0.f), b = bed_share(i + 1, j, 0.f);
+				worst_new = std::max(worst_new, std::fabs(a - b));
+				worst_old = std::max(worst_old, std::fabs(old_bed(i, j) - old_bed(i + 1, j)));
+				PathField::PairPaint p, q;
+				f.paint_pair(i, j, 0.f, 1.f, p, tmp);
+				f.paint_pair(i + 1, j, 0.f, 1.f, q, tmp);
+				if (p.over >= 0 && q.over >= 0) {
+					pairs++;
+					const bool share = p.over == q.over || p.over == q.base || p.base == q.over || (p.base == q.base && p.base >= 0);
+					if (!share) unshared++;
+				}
+			}
+		printf("      largest step of the bed's share between neighbouring pixels: old %.2f, pairs %.2f; neighbours sharing no texture %d of %d\n", worst_old, worst_new, unshared, pairs);
+		CHECK(worst_new < 0.45f && worst_new < 0.7f * worst_old, "path paint pairs: the bed's edge is a gradient over several pixels, not a step");
+		CHECK(unshared == 0, "path paint pairs: neighbouring pixels always share a texture");
+		PathField::PairPaint steep, flat;
+		f.paint_pair(20.f + 1.6f, 20.f - 1.6f, 45.f, 1.f, steep, tmp); // at the channel's edge, on a steep bank
+		f.paint_pair(20.f + 1.6f, 20.f - 1.6f, 5.f, 1.f, flat, tmp); // the same place, flat
+		CHECK((steep.over == 5 || steep.base == 5) && flat.over != 5 && flat.base != 5, "path paint: side texture on steep carved ground only");
+		// side_width: the sides reach no further than that beyond the bed's edge
+		f.paths[0].side_width = 1.f;
+		f.paths[0].side_noise = 0.f;
+		f.build();
+		PathField::PairPaint near_, far_;
+		f.paint_pair(20.f + 1.6f, 20.f - 1.6f, 45.f, 1.f, near_, tmp); // 2.3 m from the centre: 0.8 m beyond the bed's edge
+		f.paint_pair(20.f + 3.2f, 20.f - 3.2f, 45.f, 1.f, far_, tmp); // 4.5 m from the centre: 3 m beyond it
+		CHECK((near_.over == 5 || near_.base == 5) && far_.over != 5 && far_.base != 5, "path paint: side_width limits how far out the sides go");
+		PathField::PairPaint wall, bottom;
+		f.paint_pair(20.f + 0.9f, 20.f - 0.9f, 45.f, 1.f, wall, tmp); // inside the channel (1.3 m from the centre), steep
+		f.paint_pair(20.f + 0.9f, 20.f - 0.9f, 2.f, 1.f, bottom, tmp); // the same place, flat
+		const float wall_side = (wall.over == 5 ? wall.blend : 0.f) + (wall.base == 5 ? 1.f - wall.blend : 0.f);
+		const float bottom_bed = (bottom.over == 3 ? bottom.blend : 0.f) + (bottom.base == 3 ? 1.f - bottom.blend : 0.f);
+		CHECK(wall_side > 0.7f && bottom_bed > 0.7f, "path paint: the channel's steep walls get the sides, its flat bottom the bed");
+		// side_height: only up to that height above the bed's bottom (the path's centre is at y 0, depth 1.5 by default)
+		f.paths[0].side_height = 0.8f;
+		f.build();
+		const float bed_y = -(f.paths[0].depth);
+		PathField::PairPaint low, high;
+		f.paint_pair(20.f + 0.9f, 20.f - 0.9f, 45.f, 1.f, low, tmp, bed_y + 0.3f);
+		f.paint_pair(20.f + 0.9f, 20.f - 0.9f, 45.f, 1.f, high, tmp, bed_y + 1.4f);
+		CHECK((low.over == 5 || low.base == 5) && high.over != 5 && high.base != 5, "path paint: side_height keeps the sides below the water's usual height");
+	}
+
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
 	return fails;
 }

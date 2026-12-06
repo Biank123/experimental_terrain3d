@@ -494,7 +494,7 @@ bool ScatterInspectorPlugin::_parse_property(Object *p_object, Variant::Type p_t
 		return true;
 	}
 	if (Object::cast_to<TerrainPath>(p_object)) { // D3: path textures from thumbnails
-		if (p_type != Variant::PACKED_INT32_ARRAY || (p_name != "center_textures" && p_name != "shoulder_textures")) return false;
+		if (p_type != Variant::PACKED_INT32_ARRAY || (p_name != "center_textures" && p_name != "shoulder_textures" && p_name != "side_textures")) return false;
 		ScatterAssetPicker *picker = memnew(ScatterAssetPicker);
 		picker->set_kind(ScatterAssetPicker::KIND_TEXTURE);
 		add_property_editor(p_name, picker);

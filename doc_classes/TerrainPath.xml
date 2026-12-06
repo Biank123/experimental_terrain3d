@@ -166,8 +166,29 @@
 		<member name="center_textures" type="PackedInt32Array" setter="set_center_textures" getter="get_center_textures" default="PackedInt32Array()">
 			Up to 4 Terrain3D texture IDs painted on the flat part (road gravel, river bed), mixed by noise. Empty = no paint there.
 		</member>
+		<member name="side_textures" type="PackedInt32Array" setter="set_side_textures" getter="get_side_textures" default="PackedInt32Array()">
+			Terrain3D texture ids for the path's sides: the sloped ground between the bed and the shoulder (a river's banks, a road's cuttings and embankments). Found by the slope of the carved ground: steeper than [member side_slope], within [member side_width] of the channel's edge, with a ragged edge. Painted over the bed where the channel's walls are steep; the bed keeps its flat bottom. Empty: no side layer. Several textures cross-fade into each other in patches of [member mix_scale].
+		</member>
+		<member name="side_width" type="float" setter="set_side_width" getter="get_side_width" default="1.0">
+			Metres beyond the channel's edge ([member width]) that [member side_textures] may reach; it fades out across that line (over at least 2.5 terrain pixels). The sides lie between the bed and the shoulder: steep ground further out, such as a cliff beside the river, keeps its own texture. 0: inside the channel only.
+		</member>
+		<member name="side_height" type="float" setter="set_side_height" getter="get_side_height" default="0.0">
+			Metres above the bottom of the bed that [member side_textures] reach up to: the band of the banks the water usually covers (wet rocks, mud). Its top line is soft and ragged by [member side_noise]. The sides still need steep ground, so the flat bottom keeps the bed texture. 0: no height limit.
+		</member>
+		<member name="side_noise" type="float" setter="set_side_noise" getter="get_side_noise" default="0.5">
+			How irregular the side layer is (0..1): patches where it thins out, and ragged edges, both at its top (by slope) and at its outer edge ([member side_width]). 0: even.
+		</member>
+		<member name="side_noise_scale" type="float" setter="set_side_noise_scale" getter="get_side_noise_scale" default="2.0">
+			Metres: the size of the side layer's patches and edge wobbles.
+		</member>
+		<member name="side_strength" type="float" setter="set_side_strength" getter="get_side_strength" default="1.0">
+			How strongly the side textures cover the ground (0..1).
+		</member>
+		<member name="side_slope" type="float" setter="set_side_slope" getter="get_side_slope" default="30.0">
+			Degrees: ground steeper than about this is painted with [member side_textures]. The edge is soft (about 7 degrees either side) and ragged.
+		</member>
 		<member name="shoulder_textures" type="PackedInt32Array" setter="set_shoulder_textures" getter="get_shoulder_textures" default="PackedInt32Array()">
-			Up to 4 texture IDs painted on the shoulders (verge, mud), fading out toward your terrain.
+			Up to 4 texture IDs painted on the shoulders (verge, mud), fading out toward your terrain. Listed in order from the channel outward: the first lies by the water (gravel), the last at the shoulder's outer edge (moss), mixed by noise ([member mix_scale]) along the way.
 		</member>
 		<member name="paint_strength" type="float" setter="set_paint_strength" getter="get_paint_strength" default="1.0">
 			0 to 1: overlay blend of the centre paint. Below 1 your ground texture shows through the whole path.

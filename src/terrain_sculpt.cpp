@@ -197,6 +197,8 @@ std::shared_ptr<SculptCache> TerrainScatter::ensure_sculpt(TerrainArea *p_area, 
 					const float gx = (H(x + 1, z, h) - H(x - 1, z, h)) / (2.f * vs), gz = (H(x, z + 1, h) - H(x, z - 1, h)) / (2.f * vs);
 					w = sc::ctl::deauto(w, sc::ctl::auto_dominant(1.f / std::sqrt(1.f + gx * gx + gz * gz), h, as.slope, as.reduction, as.base, as.over));
 				}
+				if (!pc.base.empty() && pc.base[k] >= 0) // Phase 4: the base of the path's texture pair
+					w = (w & ~(sc::ctl::BASE_MASK | sc::ctl::AUTO_BIT)) | ((uint32_t)(pc.base[k] & 0x1F) << 27);
 				f.control_base[q] = sc::ctl::compose(w, pc.tex[k], pc.blend[k]);
 			}
 		}

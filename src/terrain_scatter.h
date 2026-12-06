@@ -72,6 +72,7 @@ private:
 			std::vector<float> delta;
 			std::vector<int> tex;
 			std::vector<float> blend;
+			std::vector<int> base; // Phase 4: the base texture the path sets under its paint (-1 = the pixel keeps its own)
 			bool painted = false;
 		};
 		std::map<std::pair<int, int>, PathCell> path_cells;

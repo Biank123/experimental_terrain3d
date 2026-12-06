@@ -94,6 +94,13 @@ private:
 	mutable PackedFloat32Array step_fall_heights;
 	bool carve = true;
 	PackedInt32Array center_textures, shoulder_textures;
+	PackedInt32Array side_textures; // Phase 4: the sloped sides between the bed and the shoulder
+	float side_strength = 1.f;
+	float side_slope = 30.f; // degrees
+	float side_width = 1.f; // m beyond the channel's edge (0: inside the channel only)
+	float side_noise = 0.5f;
+	float side_noise_scale = 2.f; // m
+	float side_height = 0.f; // m above the bed's bottom (0: no limit)
 	float paint_strength = 1.f;
 	float shoulder_strength = 0.7f;
 	float center_falloff = 1.5f;
@@ -335,6 +342,13 @@ public:
 	SP_PROP(bool, carve)
 	SP_PROP(PackedInt32Array, center_textures)
 	SP_PROP(PackedInt32Array, shoulder_textures)
+	SP_PROP(PackedInt32Array, side_textures)
+	SP_PROP(float, side_strength)
+	SP_PROP(float, side_slope)
+	SP_PROP(float, side_width)
+	SP_PROP(float, side_noise)
+	SP_PROP(float, side_noise_scale)
+	SP_PROP(float, side_height)
 	SP_PROP(float, paint_strength)
 	SP_PROP(float, bank_wetness)
 	SP_PROP(float, wet_band_height)

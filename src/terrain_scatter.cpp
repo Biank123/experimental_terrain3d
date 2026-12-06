@@ -13,6 +13,7 @@
 
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/os.hpp>
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/array_mesh.hpp>
 #include <godot_cpp/classes/mesh.hpp>
@@ -1709,6 +1710,15 @@ bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_terrain,
 	for (int k = 0; k < r_def.n_shoulder; k++) r_def.shoulder_tex[k] = std::min(31, std::max(0, (int)st[k]));
 	r_def.paint_strength = p_path->get_paint_strength();
 	r_def.shoulder_strength = p_path->get_shoulder_strength();
+	const PackedInt32Array sdt = p_path->get_side_textures(); // Phase 4
+	r_def.n_side = std::min(4, (int)sdt.size());
+	for (int k = 0; k < r_def.n_side; k++) r_def.side_tex[k] = std::min(31, std::max(0, (int)sdt[k]));
+	r_def.side_strength = p_path->get_side_strength();
+	r_def.side_slope = p_path->get_side_slope();
+	r_def.side_width = p_path->get_side_width();
+	r_def.side_noise = p_path->get_side_noise();
+	r_def.side_noise_scale = p_path->get_side_noise_scale();
+	r_def.side_height = p_path->get_side_height();
 	r_def.center_falloff = p_path->get_center_falloff();
 	r_def.edge_noise = p_path->get_edge_noise();
 	r_def.noise_scale = p_path->get_edge_noise_scale();
@@ -1801,6 +1811,7 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 	const int per = r_snap.region_size / n;
 	std::vector<sc::PathHit> tmp;
 	sc::TerrainView::Cursor cur;
+	const bool sides = own->any_side(); // Phase 4: the slope of the carved ground is only needed for side textures
 	for (const auto &c : cells) {
 		const int rx = sc::TerrainView::floor_div(c.first, per), rz = sc::TerrainView::floor_div(c.second, per);
 		auto wit = r_heights.find({ rx, rz });
@@ -1809,23 +1820,43 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 		pc.delta.assign(sc::DeltaStore::PIXELS, 0.f);
 		pc.tex.assign(sc::DeltaStore::PIXELS, -1);
 		pc.blend.assign(sc::DeltaStore::PIXELS, 0.f);
+		pc.base.assign(sc::DeltaStore::PIXELS, -1);
 		bool any = false;
-		for (int j = 0; j < n; j++)
-			for (int i = 0; i < n; i++) {
+		// the carved ground over the cell and a pixel around it: the sides are painted by its slope (Phase 4)
+		const int m = n + 2;
+		std::vector<float> carved((size_t)m * m, NAN);
+		for (int j = -1; j <= n; j++)
+			for (int i = -1; i <= n; i++) {
+				const bool inner = i >= 0 && j >= 0 && i < n && j < n;
+				if (!inner && !sides) continue;
 				const int vx = c.first * n + i, vz = c.second * n + j;
 				float base;
 				if (!r_snap.terrain.vertex_height(vx, vz, base, cur)) continue;
 				const float x = vx * vs, z = vz * vs;
 				const float keep = r_snap.protect.empty() ? 1.f : 1.f - r_snap.ground_scene_protect_factor(x, z);
+				const float dl = own->carve(x, z, base, tmp) * keep;
+				carved[(size_t)(j + 1) * m + i + 1] = base + dl;
+				if (inner) pc.delta[j * n + i] = dl;
+			}
+		auto slope_at = [&](int i, int j) { // degrees, central differences (one-sided at a hole)
+			const float c0 = carved[(size_t)(j + 1) * m + i + 1];
+			auto h = [&](int ii, int jj) { const float v = carved[(size_t)(jj + 1) * m + ii + 1]; return std::isnan(v) ? c0 : v; };
+			const float gx = (h(i + 1, j) - h(i - 1, j)) / (2.f * vs), gz = (h(i, j + 1) - h(i, j - 1)) / (2.f * vs);
+			return std::atan(std::sqrt(gx * gx + gz * gz)) * 57.29578f;
+		};
+		for (int j = 0; j < n; j++)
+			for (int i = 0; i < n; i++) {
 				const int k = j * n + i;
-				pc.delta[k] = own->carve(x, z, base, tmp) * keep;
-				int tex;
-				float w;
-				own->paint(x, z, tex, w, tmp);
-				w *= keep;
-				if (tex >= 0 && w >= 1.f / 255.f) {
-					pc.tex[k] = tex;
-					pc.blend[k] = w;
+				if (std::isnan(carved[(size_t)(j + 1) * m + i + 1])) continue;
+				const float x = (c.first * n + i) * vs, z = (c.second * n + j) * vs;
+				const float keep = r_snap.protect.empty() ? 1.f : 1.f - r_snap.ground_scene_protect_factor(x, z);
+				sc::PathField::PairPaint pp;
+				own->paint_pair(x, z, sides ? slope_at(i, j) : 0.f, vs, pp, tmp, carved[(size_t)(j + 1) * m + i + 1]);
+				if (pp.over >= 0 && pp.cover * keep >= 1.f / 255.f) {
+					pc.tex[k] = pp.over;
+					// protected ground keeps what it had: the paint fades out there, and so does the path's base
+					pc.blend[k] = pp.base >= 0 ? (keep >= 0.999f ? pp.blend : pp.blend * keep) : pp.blend * keep;
+					pc.base[k] = keep >= 0.999f ? pp.base : -1;
 					pc.painted = true;
 				}
 				any = any || pc.delta[k] != 0.f || pc.tex[k] >= 0;
@@ -2743,6 +2774,19 @@ void TerrainScatter::run_job(int p_index) {
 			out.color_on = sculptc->color_on;
 			out.color = sculptc->color;
 		}
+		if (pathc && !pathc->base.empty()) { // Phase 4: the base texture of the path's texture pair (and out of the autoshader)
+			constexpr uint32_t FIELDS = sc::ctl::BASE_MASK | sc::ctl::AUTO_BIT;
+			for (int k = 0; k < sc::DeltaStore::PIXELS; k++) {
+				if (pathc->base[k] < 0 || out.tex[k] != pathc->tex[k]) continue; // none, or an object's paint took this pixel
+				if (sculptc && !sculptc->over_path.empty() && sculptc->over_path[k]) continue;
+				if (out.mask.empty()) {
+					out.mask.assign(sc::DeltaStore::PIXELS, 0u);
+					out.bits.assign(sc::DeltaStore::PIXELS, 0u);
+				}
+				out.mask[k] |= FIELDS;
+				out.bits[k] = (out.bits[k] & ~FIELDS) | ((uint32_t)(pathc->base[k] & 0x1F) << 27);
+			}
+		}
 
 		out.has_delta = b->snap->any_influence || b->snap->own_paths || b->snap->own_sculpt;
 		out.has_paint = b->snap->any_paint || b->snap->own_paths;
@@ -3461,7 +3505,10 @@ void TerrainScatter::reconcile_ground() {
 bool TerrainScatter::terrain_changes_active() const {
 	// Editor only: a game uses the terrain as saved. (Recomputing there without the sidecar file, which an export may
 	// not include, would add every change a second time.)
-	return terrain_changes && Engine::get_singleton()->is_editor_hint();
+	// Testing only: the environment variable T3D_SCATTER_TEST_TERRAIN_CHANGES=1 lets a game session make them too (in
+	// memory: nothing is saved), so path paint and carving can be checked from a script.
+	static const bool test_override = OS::get_singleton() && OS::get_singleton()->get_environment("T3D_SCATTER_TEST_TERRAIN_CHANGES") == "1";
+	return terrain_changes && (Engine::get_singleton()->is_editor_hint() || test_override);
 }
 
 String TerrainScatter::get_delta_path() const {

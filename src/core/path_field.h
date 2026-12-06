@@ -69,6 +69,14 @@ struct PathDef {
 	// paint
 	int center_tex[4] = { -1, -1, -1, -1 }, n_center = 0;
 	int shoulder_tex[4] = { -1, -1, -1, -1 }, n_shoulder = 0;
+	// Phase 4: the sides: the sloped ground between the bed and the shoulder (river banks, road cuttings), found by the slope
+	int side_tex[4] = { -1, -1, -1, -1 }, n_side = 0;
+	float side_strength = 1.f;
+	float side_slope = 30.f; // degrees: steeper than about this is a side
+	float side_width = 1.f; // m beyond the channel's edge the sides may reach (0: inside the channel only)
+	float side_noise = 0.5f; // 0..1: patches and ragged edges
+	float side_noise_scale = 2.f; // m: size of the patches
+	float side_height = 0.f; // m above the bed's bottom the sides reach up to (where the water usually is); 0 = no limit
 	float paint_strength = 1.f;
 	float shoulder_strength = 0.7f; // overlay blend of the shoulder textures
 	float center_falloff = 1.5f; // m: the centre paint fades over this width around the path's edge
@@ -537,6 +545,156 @@ struct PathField {
 				r_tex = tex;
 				r_w = w;
 			}
+		}
+	}
+
+	// Phase 4: what the paths paint at (x, z), as Terrain3D's two texture slots of a pixel. The layers, from the inside out:
+	// bed (center_textures), sides (side_textures, where the carved ground is steeper than side_slope), shoulder, and the
+	// ground as it was. Each covers the ones outside it with a soft edge (at least 2.5 pixels wide, ragged by edge_noise),
+	// and a layer's textures cross-fade into each other by mix_scale. A pixel takes its two strongest textures: so
+	// neighbouring pixels share their pair and Terrain3D blends between them (by the textures' heights) instead of
+	// switching texture at a pixel's border, which drew every edge as a staircase of 1 m steps.
+	// r_base -1: the pixel keeps its own base texture (the pair is the ground and r_over). r_cover: how much paint there is.
+	struct PairPaint {
+		int base = -1, over = -1;
+		float blend = 0.f, cover = 0.f;
+	};
+	bool any_side() const {
+		for (const PathDef &P : paths)
+			if (P.n_side > 0) return true;
+		return false;
+	}
+	// p_ground: the carved ground's height here (NaN: unknown; side_height then has no effect)
+	void paint_pair(float x, float z, float p_slope_deg, float p_pixel, PairPaint &r, std::vector<PathHit> &r_tmp, float p_ground = NAN) const {
+		query(x, z, r_tmp);
+		r = PairPaint();
+		for (const PathHit &e : r_tmp) {
+			const PathDef &P = paths[e.path];
+			if (P.n_center == 0 && P.n_shoulder == 0 && P.n_side == 0) continue;
+			const float ns = std::max(0.1f, P.noise_scale);
+			const float nv = value_noise(P.seed ^ 0xED6Eull, x / ns, z / ns);
+			const float n = P.edge_noise > 0.f ? P.edge_noise * (2.f * nv - 1.f) : 0.f;
+			const float d = std::max(0.f, e.d + n);
+			const float soft = 2.5f * std::max(0.05f, p_pixel); // no edge sharper than the control map can draw
+			const float cf = std::max(soft, P.center_falloff);
+			const float c_bed = P.n_center > 0 ? (1.f - smoothstep(e.hw - 0.5f * cf, e.hw + 0.5f * cf, d)) * std::min(1.f, std::max(0.f, P.paint_strength)) : 0.f;
+			float c_side = 0.f;
+			if (P.n_side > 0) {
+				const float sn = std::min(1.f, std::max(0.f, P.side_noise));
+				const float sns = std::max(0.1f, P.side_noise_scale);
+				const float n1 = value_noise(P.seed ^ 0x51DEull, x / sns, z / sns), n2 = value_noise(P.seed ^ 0x5EEDull, x / (0.37f * sns), z / (0.37f * sns));
+				// how far out: side_width beyond the channel's edge, its line ragged by the noise. The sides lie between the bed
+				// and the shoulder: steep ground further out (a cliff beside the river) is not a side.
+				const float lim = e.hw + std::max(0.f, P.side_width);
+				const float out = std::max(0.5f * soft, 0.25f * (lim - e.hw)); // fades across the limit (at least 2.5 pixels in all)
+				const float dd = d + sn * out * 1.6f * (n2 - 0.5f);
+				if (dd < lim + out) {
+					const float wob = 28.f * sn * (n1 - 0.5f); // a ragged top edge (by slope)
+					c_side = smoothstep(P.side_slope - 7.f, P.side_slope + 7.f, p_slope_deg + wob) * (1.f - smoothstep(lim - out, lim + out, dd));
+					c_side *= 1.f - sn * smoothstep(0.35f, 0.75f, 0.6f * n1 + 0.4f * n2); // patches where it thins out
+					if (P.side_height > 0.f && !std::isnan(p_ground)) { // only up to where the water usually reaches
+						const float bed = e.y - (P.depth + e.dd); // the bottom of the bed here
+						const float fade = std::max(0.1f, 0.15f * P.side_height);
+						const float above = p_ground - bed + sn * 2.f * fade * (n2 - 0.5f); // a ragged line
+						c_side *= 1.f - smoothstep(P.side_height - fade, P.side_height + fade, above);
+					}
+					c_side *= std::min(1.f, std::max(0.f, P.side_strength));
+				}
+			}
+			float c_sh = 0.f;
+			if (P.n_shoulder > 0 && d < e.hw + e.sh + soft)
+				c_sh = (d < e.hw ? 1.f : 1.f - smoothstep(e.hw, std::max(e.hw + soft, e.hw + e.sh), d)) * std::min(1.f, std::max(0.f, P.shoulder_strength));
+			// the sides (the channel's steep walls) over the bed (its flat bottom), both over the shoulder
+			float w[3] = { c_sh * (1.f - c_side) * (1.f - c_bed), c_side, c_bed * (1.f - c_side) }; // shoulder, sides, bed
+			if (P.blend_noise > 0.f) { // the paint's strength varies, so the ground shows through in places
+				const float f = 1.f - std::min(1.f, P.blend_noise) * value_noise(P.seed ^ 0xB1E4Dull, x / (0.5f * ns), z / (0.5f * ns));
+				for (float &v : w) v *= f;
+			}
+			const float cover = w[0] + w[1] + w[2];
+			if (cover < 1.f / 255.f) continue;
+			if (!(cover >= r.cover * 0.999f || cover > 0.5f)) continue; // later paths win where they paint with some strength
+			// the textures with their weights; a layer's textures cross-fade by a soft noise partition (mix_scale)
+			struct T {
+				int id;
+				float w;
+				int rank;
+			};
+			T t[13];
+			int nt = 0;
+			auto add = [&](int p_id, float p_w, int p_rank) {
+				if (p_w <= 0.f) return;
+				for (int k = 0; k < nt; k++)
+					if (t[k].id == p_id) {
+						t[k].w += p_w;
+						t[k].rank = std::max(t[k].rank, p_rank);
+						return;
+					}
+				t[nt++] = { p_id, p_w, p_rank };
+			};
+			const float ms = std::max(0.1f, P.mix_scale);
+			const float m = std::min(0.9999f, std::max(0.f, (value_noise(P.seed ^ 0x9A7Cull, x / ms, z / ms) - 0.5f) * 1.8f + 0.5f));
+			// the shoulder's textures lie in order from the channel outward (gravel by the water, mud, then moss), mixed by the
+			// noise along the way; the other layers' textures are mixed by the noise alone
+			const float t_out = e.sh > 0.f ? std::min(1.f, std::max(0.f, (d - e.hw) / e.sh)) : 0.f;
+			const float m_sh = std::min(0.9999f, std::max(0.f, t_out + (m - 0.5f) * 0.7f));
+			auto layer = [&](const int *p_ids, int p_count, float p_w, int p_rank) {
+				if (p_count <= 0 || p_w <= 0.f) return;
+				const float pos = (p_rank == 1 ? m_sh : m) * p_count - 0.5f;
+				const int i0 = std::min(p_count - 1, std::max(0, (int)std::floor(pos))), i1 = std::min(p_count - 1, i0 + 1);
+				const float f = i1 == i0 ? 0.f : smoothstep(0.3f, 0.7f, pos - std::floor(pos));
+				add(p_ids[i0], p_w * (1.f - f), p_rank);
+				add(p_ids[i1], p_w * f, p_rank);
+			};
+			layer(P.shoulder_tex, P.n_shoulder, w[0], 1);
+			layer(P.side_tex, P.n_side, w[1], 2);
+			layer(P.center_tex, P.n_center, w[2], 3);
+			float ground = std::max(0.f, 1.f - cover);
+			// Two slots hold two textures. Where the bed or the sides begin inside a shoulder that lets the ground show through,
+			// the ground fades into the shoulder first, so the pair can hand over from (shoulder, ground) to (shoulder, bed)
+			// with next to nothing left of the ground: no step in either.
+			if (w[0] > 0.f && w[1] + w[2] > 0.f) {
+				const float g = ground * smoothstep(0.f, 0.3f, w[1] + w[2]);
+				w[0] += g;
+				ground -= g;
+			}
+			// the strongest texture, and its partner: the second strongest (the ground counts as one, id -1)
+			int a = 0;
+			for (int k = 1; k < nt; k++)
+				if (t[k].w > t[a].w + 1e-6f || (std::fabs(t[k].w - t[a].w) <= 1e-6f && t[k].rank > t[a].rank)) a = k;
+			int b = -1;
+			float wb = ground;
+			for (int k = 0; k < nt; k++)
+				if (k != a && t[k].w > wb + 1e-6f) {
+					b = k;
+					wb = t[k].w;
+				}
+			if (b < 0 && wb < 1e-3f) { // all one texture: partner with the layer outside it, so a neighbour's pair matches
+				for (int k = 0; k < nt; k++)
+					if (k != a && t[k].rank < t[a].rank && (b < 0 || t[k].rank > t[b].rank)) b = k;
+				if (b < 0) {
+					const int *ids[3] = { P.shoulder_tex, P.side_tex, P.center_tex };
+					const int cnt[3] = { P.n_shoulder, P.n_side, P.n_center };
+					for (int rk = t[a].rank - 1; rk >= 1 && b < 0; rk--)
+						if (cnt[rk - 1] > 0 && !(rk == 2 && c_side <= 0.f)) {
+							t[nt] = { ids[rk - 1][0], 0.f, rk };
+							b = nt++;
+						}
+				}
+			}
+			const T &ta = t[a];
+			if (b < 0) { // the strongest with the ground
+				r.base = -1;
+				r.over = ta.id;
+				r.blend = ta.w / std::max(1e-6f, ta.w + ground);
+			} else {
+				const T &tb = t[b];
+				const bool a_outer = ta.rank < tb.rank || (ta.rank == tb.rank && ta.id < tb.id);
+				const T &lo = a_outer ? ta : tb, &hi = a_outer ? tb : ta;
+				r.base = lo.id;
+				r.over = hi.id;
+				r.blend = hi.w / std::max(1e-6f, hi.w + lo.w);
+			}
+			r.cover = cover;
 		}
 	}
 

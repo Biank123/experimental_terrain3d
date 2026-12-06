@@ -953,6 +953,14 @@ inline void hash_paths(Hasher &r, const PathField *p_paths) {
 		r.i(d.n_center);
 		r.bytes(d.shoulder_tex, sizeof(d.shoulder_tex));
 		r.i(d.n_shoulder);
+		r.bytes(d.side_tex, sizeof(d.side_tex));
+		r.i(d.n_side);
+		r.f(d.side_strength);
+		r.f(d.side_slope);
+		r.f(d.side_width);
+		r.f(d.side_noise);
+		r.f(d.side_noise_scale);
+		r.f(d.side_height);
 		r.f(d.paint_strength);
 		r.f(d.shoulder_strength);
 		r.f(d.center_falloff);
