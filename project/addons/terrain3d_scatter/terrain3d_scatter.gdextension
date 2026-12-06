@@ -1,7 +1,9 @@
 [configuration]
 entry_symbol = "terrain3d_scatter_init"
 compatibility_minimum = 4.7
-reloadable = true
+; No hot reload: the plugin runs worker threads and keeps render objects and caches that a library swapped under the
+; running editor would leave behind (features half working). Updates take effect when Godot is restarted.
+reloadable = false
 
 [libraries]
 linux.debug.x86_64 = "res://addons/terrain3d_scatter/bin/libterrain3d_scatter.linux.template_debug.x86_64.so"

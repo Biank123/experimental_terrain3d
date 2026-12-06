@@ -86,6 +86,10 @@ jobs:
           for f in $(grep -o 'bin/[^"]*' "$ADDON/terrain3d_scatter.gdextension"); do
             test -f "dist/addons/terrain3d_scatter/$f" || { echo "missing $f"; exit 1; }
           done
+          # a release tag must match the addon's VERSION file (the editor compares that file with the library)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            test "v$(tr -d '[:space:]' < "$ADDON/VERSION")" = "$GITHUB_REF_NAME" || { echo "VERSION is $(cat "$ADDON/VERSION") but the tag is $GITHUB_REF_NAME"; exit 1; }
+          fi
 
       - name: Name the zip
         # not "ZIP": the zip tool reads an environment variable of that name as extra arguments

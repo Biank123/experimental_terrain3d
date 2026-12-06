@@ -513,6 +513,17 @@ public:
 	void set_profile(const Ref<ScatterProfile> &p);
 	Ref<ScatterProfile> get_profile() const { return profile; }
 	void migrate_legacy_profile();
+	// Phase 4 F7: versions (plugin_version.h). data_version is saved with the scene; a higher one than this plugin's, or a
+	// sidecar file of a newer format, makes the node read only (refuse_writes) so newer data is never damaged.
+	int data_version = 0;
+	void set_data_version(int v) { data_version = v; }
+	int get_data_version() const { return data_version; }
+	bool newer_files = false;
+	bool read_only_warned = false;
+	bool is_read_only() const;
+	bool refuse_writes();
+	bool note_newer_file(const std::string &p_raw, const char *p_magic, const String &p_path);
+	static String get_plugin_version();
 	// A new Starter profile (Starter layers with meshes guessed from the Terrain3D assets), for a new Scatter area.
 	Ref<ScatterProfile> make_starter_profile(Object *p_terrain) const;
 	Ref<ScatterProfile> make_starter_profile_bound() const;

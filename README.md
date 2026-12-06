@@ -49,6 +49,23 @@ The editor plugin registers itself when the extension loads; there is nothing to
 > **Note:** the GitHub *Code > Download ZIP* archive contains source code only and will not load in Godot. Use a
 > release archive, or build from source (see [Building from source](#building-from-source)).
 
+## Updating
+
+1. Save your work and **close Godot** (every window). A library can't be replaced while Godot uses it: on Windows
+   it stays locked, so copying with Godot open leaves the old library behind the new files.
+2. **Delete** the folder `addons/terrain3d_scatter` in your project, then copy the new one in. Copying over the old
+   folder would keep files the new version removed.
+3. Open the project. The Output panel shows `Terrain3D Scatter <version> (library built ...)`; check that it is the
+   version you downloaded. Read the release notes' **Upgrading** section for anything to do once (for example
+   simulating rivers again).
+
+Your scenes keep working across versions: settings that are renamed or removed are read and converted when a scene is
+opened. If you open a scene in an **older** version than the one that last saved it, the TerrainScatter warns and
+changes nothing (no scattering, clearing or writing) until you update again, so newer data is never damaged.
+
+If the editor says the plugin is **only half updated** (its files and its library are of different versions), the
+addon was copied while Godot was open: repeat the steps above.
+
 ## Quick start
 
 1. Add a `TerrainScatter` node to a scene that contains a Terrain3D node. A new node configures itself in one undoable

@@ -1,4 +1,5 @@
 #include "terrain_scatter.h"
+#include "plugin_version.h"
 #include "core/river_fall.h"
 
 #include "terrain_area.h"
@@ -188,6 +189,10 @@ void TerrainScatter::connect_terrain() {
 void TerrainScatter::_ready() {
 	add_to_group(sc_groups::nodes); // volumes elsewhere in the scene find us through this group
 	migrate_legacy_profile(); // Phase 4 A1: before anything reads the profiles
+	// Phase 4 F7: saved by a newer plugin? Then this one changes nothing (refuse_writes). Otherwise the scene is marked
+	// with this plugin's data version, so an older plugin opening it later knows it may not understand it.
+	if (data_version > T3DS_DATA_VERSION) refuse_writes();
+	else data_version = T3DS_DATA_VERSION;
 	ensure_uid(); // D7
 	set_process(true);
 	connect_terrain();
@@ -293,6 +298,39 @@ void TerrainScatter::set_whole_terrain_without_volumes(bool v) {
 		migrate_legacy_profile();
 		on_settings_changed();
 	}
+}
+
+// ------------------------------------------------------------------ Phase 4 F7: data of a newer plugin version
+String TerrainScatter::get_plugin_version() { return String(t3ds_version()); }
+
+bool TerrainScatter::is_read_only() const { return data_version > T3DS_DATA_VERSION || newer_files; }
+
+// True when this node must not change anything: its scene or files were saved by a newer version of the plugin that may
+// store things this one would misread or overwrite. It still shows what is there (the instances and terrain changes are
+// in Terrain3D's own data), and says so once.
+bool TerrainScatter::refuse_writes() {
+	if (!is_read_only()) return false;
+	if (!read_only_warned) {
+		read_only_warned = true;
+		UtilityFunctions::push_warning("TerrainScatter '", get_name(), "': this scene was saved with a newer version of Terrain3D Scatter (data version ",
+				std::max(data_version, T3DS_DATA_VERSION + (newer_files ? 1 : 0)), ", this plugin understands ", T3DS_DATA_VERSION, " and is version ", t3ds_version(),
+				"). Nothing is scattered, cleared or written until you update the plugin, so the newer data isn't damaged.");
+		refresh_warnings();
+	}
+	return true;
+}
+
+// A sidecar file this plugin couldn't read: written by a newer version (its header has a higher format number)? Then the
+// node goes read only, so the file is never overwritten with less than it holds.
+bool TerrainScatter::note_newer_file(const std::string &p_raw, const char *p_magic, const String &p_path) {
+	if (p_raw.size() < 8 || p_raw.compare(0, 4, p_magic) != 0) return false;
+	uint32_t ver;
+	std::memcpy(&ver, p_raw.data() + 4, 4);
+	if (ver <= T3DS_SIDECAR_VERSION) return false;
+	newer_files = true;
+	UtilityFunctions::push_warning("TerrainScatter '", get_name(), "': '", p_path, "' was written by a newer version of Terrain3D Scatter (format ", (int64_t)ver, "). It is left as it is.");
+	refuse_writes();
+	return true;
 }
 
 // ------------------------------------------------------------------ B1: auto-setup
@@ -831,6 +869,7 @@ PackedStringArray TerrainScatter::_get_configuration_warnings() const {
 	std::vector<TerrainArea *> vols = find_volumes();
 	int positive = 0;
 	int sculpts = 0; // E1
+	if (is_read_only()) w.push_back(String("Saved with a newer version of Terrain3D Scatter (this is ") + t3ds_version() + "). Nothing is scattered, cleared or written until you update the plugin, so the newer data isn't damaged.");
 	int without_profile = 0; // Phase 4 A1
 	for (TerrainArea *v : vols) {
 		if (v->is_sculpt()) sculpts++;
@@ -2267,6 +2306,7 @@ void TerrainScatter::scatter_all() { scatter_all_impl(false); }
 void TerrainScatter::scatter_all_overwriting() { scatter_all_impl(true); }
 
 void TerrainScatter::scatter_all_impl(bool p_confirmed) {
+	if (refuse_writes()) return;
 	Object *terrain = get_terrain();
 	Object *data = get_data(terrain);
 	if (!data) {
@@ -2427,12 +2467,14 @@ void TerrainScatter::count_foreign(const std::set<std::pair<int, int>> &p_cells,
 }
 
 void TerrainScatter::scatter_area(const AABB &p_area) {
+	if (refuse_writes()) return;
 	std::shared_ptr<Snapshot> s = build_snapshot(false);
 	float m = s ? s->dirty_margin : 0.f;
 	queue_rect(p_area.position.x - m, p_area.position.z - m, p_area.position.x + p_area.size.x + m, p_area.position.z + p_area.size.z + m);
 }
 
 void TerrainScatter::clear_all() {
+	if (refuse_writes()) return;
 	Object *terrain = get_terrain();
 	if (!terrain) return;
 	if (is_busy()) cancel_run(); // a running batch would keep writing after the clear
@@ -2554,6 +2596,7 @@ void TerrainScatter::_check_removed() {
 // Clears every mesh id this node owns or ever wrote: ids of its profile and its volumes' profiles, ids of volumes removed earlier,
 // and every id in the scatter record. Same ownership rule as Clear all: hand-painted instances of those ids go too.
 void TerrainScatter::remove_scattered(Object *p_terrain) {
+	if (refuse_writes()) return;
 	// nothing may keep running or writing for a node that is gone
 	wait_for_batch();
 	batch.reset();
@@ -2657,6 +2700,7 @@ void TerrainScatter::_restore_after_removal() {
 }
 
 void TerrainScatter::clear_area(const AABB &p_area) {
+	if (refuse_writes()) return;
 	Object *terrain = get_terrain();
 	Object *data = get_data(terrain);
 	std::shared_ptr<Snapshot> s = build_snapshot(false);
@@ -2816,6 +2860,12 @@ int64_t TerrainScatter::drop_stale_batch_cells(const std::set<std::pair<int, int
 }
 
 void TerrainScatter::start_next_batch() {
+	if (refuse_writes()) { // data of a newer plugin version: nothing is written (see refuse_writes)
+		pending.clear();
+		pending_set.clear();
+		reset_progress();
+		return;
+	}
 	if (Engine::get_singleton()->is_editor_hint()) load_record(); // B6: needed before the first cell of any run (live runs included)
 	if (terrain_changes_active()) // E1
 		for (TerrainArea *v : find_sculpts())
@@ -3222,6 +3272,7 @@ void TerrainScatter::load_record() {
 }
 
 void TerrainScatter::save_record() {
+	if (refuse_writes()) return;
 	if (!record_dirty || !Engine::get_singleton()->is_editor_hint()) return;
 	const String path = get_record_path();
 	if (path.is_empty()) {
@@ -3365,6 +3416,7 @@ void TerrainScatter::end_run_cleanup(const String &p_suffix) {
 }
 
 void TerrainScatter::_apply_undo_snapshot(int64_t p_id, bool p_use_after) {
+	if (refuse_writes()) return;
 	auto it = undo_store.find(p_id);
 	if (it == undo_store.end()) {
 		UtilityFunctions::push_warning("TerrainScatter: this undo step is no longer available (it was dropped to stay within undo_memory_mb or the last 16 steps). Use Scatter all to rebuild.");
@@ -3533,12 +3585,14 @@ void TerrainScatter::load_delta() {
 	const PackedByteArray bytes = FileAccess::get_file_as_bytes(path);
 	const std::string raw(reinterpret_cast<const char *>(bytes.ptr()), (size_t)bytes.size());
 	if (!sc::DeltaStore::parse(raw, delta)) {
-		UtilityFunctions::push_warning(String("TerrainScatter: could not read the terrain-change record '") + path + "'. Changes this node made earlier stay in the terrain but can no longer be moved or removed automatically.");
 		delta = sc::DeltaStore();
+		if (note_newer_file(raw, "SCTD", path)) return; // a newer version wrote it: read only, never overwritten
+		UtilityFunctions::push_warning(String("TerrainScatter: could not read the terrain-change record '") + path + "'. Changes this node made earlier stay in the terrain but can no longer be moved or removed automatically.");
 	}
 }
 
 void TerrainScatter::save_delta() {
+	if (refuse_writes()) return;
 	if (!delta_dirty || !Engine::get_singleton()->is_editor_hint()) return;
 	const String path = get_delta_path();
 	if (path.is_empty()) {
@@ -3710,13 +3764,15 @@ void TerrainScatter::load_paint() {
 	paint_dirty = false;
 	if (path.is_empty() || !FileAccess::file_exists(path)) return;
 	const PackedByteArray bytes = FileAccess::get_file_as_bytes(path);
-	if (!sc::PaintStore::parse(std::string(reinterpret_cast<const char *>(bytes.ptr()), (size_t)bytes.size()), paint)) {
+	if (!sc::PaintStore::parse(std::string(reinterpret_cast<const char *>(bytes.ptr()), (size_t)bytes.size()), paint) &&
+			!note_newer_file(std::string(reinterpret_cast<const char *>(bytes.ptr()), (size_t)bytes.size()), "SCTP", path)) {
 		UtilityFunctions::push_warning(String("TerrainScatter: could not read the ground-paint record '") + path + "'. Paint this node made earlier stays in the terrain but can no longer be moved or removed automatically.");
 		paint = sc::PaintStore();
 	}
 }
 
 void TerrainScatter::save_paint() {
+	if (refuse_writes()) return;
 	if (!paint_dirty || !Engine::get_singleton()->is_editor_hint()) return;
 	const String path = get_paint_path();
 	if (path.is_empty()) return; // the delta's warning covers it
@@ -4030,6 +4086,7 @@ void TerrainScatter::_set_delta_data(const PackedByteArray &p_data) {
 }
 
 void TerrainScatter::bake_terrain_changes() {
+	if (refuse_writes()) return;
 	load_delta();
 	load_paint();
 	load_color();
@@ -4151,6 +4208,12 @@ void TerrainScatter::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "auto_update"), "set_auto_update", "get_auto_update");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "scatter_on_ready"), "set_scatter_on_ready", "get_scatter_on_ready");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "whole_terrain_without_volumes", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_whole_terrain_without_volumes", "get_whole_terrain_without_volumes");
+	// Phase 4 F7: saved with the scene, not shown: the data version this node was last opened with (see plugin_version.h)
+	ClassDB::bind_method(D_METHOD("set_data_version", "version"), &TerrainScatter::set_data_version);
+	ClassDB::bind_method(D_METHOD("get_data_version"), &TerrainScatter::get_data_version);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "data_version", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_data_version", "get_data_version");
+	ClassDB::bind_method(D_METHOD("is_read_only"), &TerrainScatter::is_read_only);
+	ClassDB::bind_static_method("TerrainScatter", D_METHOD("get_plugin_version"), &TerrainScatter::get_plugin_version);
 	ADD_GROUP("Live updates", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "pause_updates"), "set_pause_updates", "get_pause_updates");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "preview_while_dragging"), "set_preview_while_dragging", "get_preview_while_dragging");

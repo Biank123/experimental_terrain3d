@@ -1,4 +1,7 @@
 #include "scatter_editor_plugin.h"
+#include "plugin_version.h"
+#include <godot_cpp/classes/accept_dialog.hpp>
+#include <godot_cpp/classes/file_access.hpp>
 
 #include <godot_cpp/classes/camera3d.hpp>
 #include <godot_cpp/classes/editor_interface.hpp>
@@ -80,8 +83,36 @@ TerrainScatter *ScatterEditorPlugin::get_target() const {
 	return Object::cast_to<TerrainScatter>(o);
 }
 
+// The addon's files and its library must come from the same release. An update copied while Godot was open can leave the
+// old library in place (Windows keeps it locked; elsewhere the running editor keeps using it): the plugin then half works.
+// The addon's VERSION file is compared with the version compiled into the library, and a mismatch is explained.
+void ScatterEditorPlugin::check_install_version() {
+	const String lib = t3ds_version();
+	const String path = "res://addons/terrain3d_scatter/VERSION";
+	const String files = FileAccess::file_exists(path) ? FileAccess::get_file_as_string(path).strip_edges() : String();
+	if (files == lib) return;
+	const String text = files.is_empty()
+			? String("The Terrain3D Scatter library is version ") + lib + ", but the addon folder has no VERSION file: its files come from an older release.\n\nClose Godot, delete the folder addons/terrain3d_scatter, copy the new one in, and open the project again."
+			: String("Terrain3D Scatter is only half updated: its files are version ") + files + ", but the library that is running is version " + lib + ".\n\nThis happens when the addon is copied while Godot is open. Close Godot, delete the folder addons/terrain3d_scatter, copy the new one in, and open the project again. Until then some features may not work.";
+	UtilityFunctions::push_error(text.replace("\n\n", " "));
+	EditorInterface *ei = EditorInterface::get_singleton();
+	Control *base = ei ? ei->get_base_control() : nullptr;
+	if (!base) return;
+	AcceptDialog *d = memnew(AcceptDialog);
+	d->set_title("Terrain3D Scatter: update not finished");
+	d->set_text(text);
+	d->set_autowrap(true);
+	d->set_min_size(Vector2i(520, 0));
+	base->add_child(d);
+	d->connect("confirmed", callable_mp((Node *)d, &Node::queue_free));
+	d->connect("canceled", callable_mp((Node *)d, &Node::queue_free));
+	d->popup_centered();
+}
+
 void ScatterEditorPlugin::_enter_tree() {
 	singleton = this;
+	UtilityFunctions::print("Terrain3D Scatter ", t3ds_version(), " (library ", t3ds_build_stamp(), ").");
+	callable_mp(this, &ScatterEditorPlugin::check_install_version).call_deferred(); // once the editor is up
 
 	toolbar = memnew(HFlowContainer);
 	Label *title = memnew(Label);

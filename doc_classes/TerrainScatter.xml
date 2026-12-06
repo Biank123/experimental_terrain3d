@@ -103,6 +103,18 @@
 			A new Starter profile (Trees, Rocks, Grass layers; meshes guessed from the names in the terrain's Terrain3D assets). New Scatter areas added in the editor get one automatically.
 			</description>
 		</method>
+		<method name="get_plugin_version" qualifiers="static">
+			<return type="String" />
+			<description>
+			The plugin's release version, for example [code]"0.8.0"[/code]. The editor prints it at startup and warns when the addon's files are of another version (an update copied while Godot was open).
+			</description>
+		</method>
+		<method name="is_read_only" qualifiers="const">
+			<return type="bool" />
+			<description>
+			True when this node's scene or files were saved by a newer version of the plugin. The node then scatters, clears and writes nothing, so data it might not understand is never damaged. Update the plugin to edit it again.
+			</description>
+		</method>
 		<method name="get_stream_stats" qualifiers="const">
 			<return type="Dictionary" />
 			<description>
@@ -151,6 +163,9 @@
 	<members>
 		<member name="terrain_path" type="NodePath" setter="set_terrain_path" getter="get_terrain_path" default="NodePath(&quot;&quot;)">
 			The Terrain3D node to scatter on. A node you just added finds the first Terrain3D in the scene by itself; set it by hand if there are several.
+		</member>
+		<member name="data_version" type="int" setter="set_data_version" getter="get_data_version" default="0">
+			Saved with the scene, not shown in the inspector: the version of the data this node was last opened with. An older plugin that finds a higher number than it knows goes read only ([method is_read_only]).
 		</member>
 		<member name="profile" type="ScatterProfile" setter="set_profile" getter="get_profile" default="null" deprecated="Profiles live on the areas ([member TerrainArea.profile]).">
 			Read from older scenes and scripts only; not shown and never saved. As soon as the node is in the tree, a profile set here is given to every Scatter area without one (the same resource, shared) and this goes back to empty, so placement does not change.

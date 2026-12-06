@@ -1,0 +1,18 @@
+// The plugin's version, and the versions of the data it saves.
+#pragma once
+
+#include <cstdint>
+
+// Release version, from project/addons/terrain3d_scatter/VERSION (compiled in by SConstruct). The same file ships with
+// the addon, so the editor can tell when the files and the library come from different releases (an update copied
+// while Godot was open: on Windows the library stays locked and isn't replaced).
+const char *t3ds_version();
+const char *t3ds_build_stamp(); // "built <date time>, commit <hash>[ + uncommitted changes]"
+
+// Version of what a TerrainScatter saves with the scene (TerrainScatter.data_version) and how its sidecar files are
+// read. Raise it when a release changes saved data so that an older plugin would misread it: an older plugin that finds
+// a higher number then refuses to change anything (it can't damage data it doesn't understand). Loading older data in a
+// newer plugin must keep working (migrate it on load).
+constexpr int T3DS_DATA_VERSION = 1;
+// Highest version of the binary sidecar files ("SCTD" terrain delta, "SCTP" paint and colour) this plugin reads.
+constexpr uint32_t T3DS_SIDECAR_VERSION = 1;

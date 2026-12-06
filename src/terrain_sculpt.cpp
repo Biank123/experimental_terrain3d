@@ -417,6 +417,7 @@ void TerrainScatter::mark_dependents(const AABB &p_area) {
 
 // ------------------------------------------------------------------ live painting
 bool TerrainScatter::sculpt_live_begin(TerrainArea *p_area, int p_tool) {
+	if (refuse_writes()) return false;
 	if (sculpt_live_id || !p_area || !p_area->is_sculpt() || !p_area->get_enabled() || !terrain_changes_active()) return false;
 	Object *terrain = get_terrain();
 	if (!terrain || p_area->get_polygon_xz().size() < 3) return false;
@@ -775,13 +776,15 @@ void TerrainScatter::load_color() {
 	color_dirty = false;
 	if (path.is_empty() || !FileAccess::file_exists(path)) return;
 	const PackedByteArray bytes = FileAccess::get_file_as_bytes(path);
-	if (!sc::PaintStore::parse(std::string(reinterpret_cast<const char *>(bytes.ptr()), (size_t)bytes.size()), color)) {
+	if (!sc::PaintStore::parse(std::string(reinterpret_cast<const char *>(bytes.ptr()), (size_t)bytes.size()), color) &&
+			!note_newer_file(std::string(reinterpret_cast<const char *>(bytes.ptr()), (size_t)bytes.size()), "SCTP", path)) {
 		UtilityFunctions::push_warning(String("TerrainScatter: could not read the colour record '") + path + "'. Colour and wetness painted earlier by paint areas stay in the terrain but can no longer be removed automatically.");
 		color = sc::PaintStore();
 	}
 }
 
 void TerrainScatter::save_color() {
+	if (refuse_writes()) return;
 	if (!color_dirty || !Engine::get_singleton()->is_editor_hint()) return;
 	const String path = get_color_path();
 	if (path.is_empty()) return; // the delta's warning covers it
