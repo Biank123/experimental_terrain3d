@@ -2936,6 +2936,48 @@ int main() {
 		CHECK((low.over == 5 || low.base == 5) && high.over != 5 && high.base != 5, "path paint: side_height keeps the sides below the water's usual height");
 	}
 
+	{
+		// soft avoid with a negative hard core: the layer may grow that far inside the target's footprint
+		TerrainView tv;
+		tv.region_size = 64;
+		tv.vertex_spacing = 1.f;
+		std::vector<float> hh(64 * 64, 0.f);
+		tv.add_region(0, 0, hh.data(), nullptr);
+		auto inside_count = [&](float p_core) {
+			Scene sc;
+			sc.terrain = &tv;
+			LayerParams rock;
+			rock.name = "rock";
+			rock.mesh_ids = { 1 };
+			rock.seed = 3;
+			rock.density = 0.01f;
+			rock.footprint = 2.f;
+			rock.scale_min = rock.scale_max = 1.f;
+			LayerParams grass;
+			grass.name = "grass";
+			grass.mesh_ids = { 2 };
+			grass.seed = 4;
+			grass.density = 6.f;
+			AvoidRule a;
+			a.layer = 0;
+			a.soft = true;
+			a.hard_core = p_core;
+			a.falloff = 1.f;
+			grass.avoid.push_back(a);
+			sc.layers = { rock, grass };
+			CellGenerator gen(sc);
+			const CellResult r = gen.generate(0, 0);
+			int inside = 0;
+			for (const Instance &g : r.per_layer[1])
+				for (const Instance &o : r.per_layer[0])
+					if (std::sqrt((g.gx - o.gx) * (g.gx - o.gx) + (g.gz - o.gz) * (g.gz - o.gz)) < o.r - 0.05f) inside++;
+			return std::make_pair(inside, (int)r.per_layer[0].size());
+		};
+		const auto zero = inside_count(0.f), neg = inside_count(-0.8f);
+		printf("      grass inside a rock's footprint: hard core 0 -> %d, -0.8 m -> %d (%d rocks)\n", zero.first, neg.first, neg.second);
+		CHECK(neg.second > 0 && zero.first == 0 && neg.first > 0, "soft avoid: a negative hard core lets the layer grow into the footprint");
+	}
+
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
 	return fails;
 }

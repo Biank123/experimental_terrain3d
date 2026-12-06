@@ -1407,7 +1407,7 @@ bool TerrainScatter::build_layers(Snapshot &snap, Object *assets, const Ref<Scat
 			sc::AvoidRule a;
 			a.distance = r->get_distance(); // B5a: negative offsets are allowed (the core clamps the summed distance)
 			a.soft = r->get_mode() == 1; // D2
-			a.hard_core = std::max(0.f, r->get_hard_core());
+			a.hard_core = r->get_hard_core(); // < 0: may reach that far into the target's footprint
 			a.falloff = std::max(0.f, r->get_falloff_distance());
 			a.scale_at_edge = r->get_scale_at_edge();
 			a.density_at_edge = r->get_density_at_edge();

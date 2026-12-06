@@ -66,7 +66,7 @@ void ScatterAvoidRule::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_mode"), &ScatterAvoidRule::get_mode);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "mode", PROPERTY_HINT_ENUM, "Hard,Soft"), "set_mode", "get_mode");
 	SC_BIND_RANGE(ScatterAvoidRule, distance, Variant::FLOAT, "-50,50,0.01,or_less,or_greater,suffix:m")
-	SC_BIND_RANGE(ScatterAvoidRule, hard_core, Variant::FLOAT, "0,50,0.01,or_greater,suffix:m")
+	SC_BIND_RANGE(ScatterAvoidRule, hard_core, Variant::FLOAT, "-10,50,0.01,or_less,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterAvoidRule, falloff_distance, Variant::FLOAT, "0,100,0.01,or_greater,suffix:m")
 	SC_BIND_RANGE(ScatterAvoidRule, scale_at_edge, Variant::FLOAT, "0,1,0.01")
 	SC_BIND_RANGE(ScatterAvoidRule, density_at_edge, Variant::FLOAT, "0,1,0.01")

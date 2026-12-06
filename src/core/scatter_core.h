@@ -263,7 +263,7 @@ struct AvoidRule {
 	// D2 soft mode: instead of only keeping the footprints apart, the layer shrinks and thins out near the target.
 	// Distances are measured from the edge of the target's footprint to the candidate's position.
 	bool soft = false;
-	float hard_core = 0.f; // nothing closer than this (m)
+	float hard_core = 0.f; // nothing closer than this (m) to the footprint's edge; < 0: up to that far inside it
 	float falloff = 2.f; // the effect fades out over this distance from the edge (m)
 	float scale_at_edge = 0.3f; // scale multiplier right at the edge
 	float density_at_edge = 0.2f; // density multiplier right at the edge

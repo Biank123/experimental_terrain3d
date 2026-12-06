@@ -18,7 +18,7 @@
 			Hard mode. Overlap offset in metres, added to the two footprint radii. 0 = footprints just don't overlap. Above 0 keeps an extra gap (grass stays further from the rock). Below 0 allows that much overlap (grass may creep up to the rock's edge or tuck slightly under it). Going far below zero effectively switches the rule off.
 		</member>
 		<member name="hard_core" type="float" setter="set_hard_core" getter="get_hard_core" default="0.0">
-			Soft mode. Metres from the edge of the target's footprint inside which nothing of this layer is placed. 0 = the layer may grow right up to the edge (and the instance itself may still poke over it).
+			Soft mode. Metres from the edge of the target's footprint inside which nothing of this layer is placed. 0 = the layer may grow right up to the edge (and the instance itself may still poke over it). Negative = it may grow that far inside the footprint (grass under the edge of a rock or around a trunk); there the falloff's full effect applies ([member scale_at_edge], [member density_at_edge]).
 		</member>
 		<member name="falloff_distance" type="float" setter="set_falloff_distance" getter="get_falloff_distance" default="2.0">
 			Soft mode. Metres from the edge of the target's footprint over which the effect fades out. Beyond it the layer is unchanged.
