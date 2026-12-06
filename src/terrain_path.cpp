@@ -1543,6 +1543,7 @@ String TerrainPath::compute_sim_signature() const {
 	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
 	// (only when they differ from the defaults, so simulations made before these settings stay valid)
 	s += String::num(use_max_cut(), 3) + String::num(use_bank_angle(), 3) + String::num(use_smoothing_length(), 3) + String::num(use_steep_narrowing(), 3) + String::num((int)use_downhill() + 2 * (int)keep_cliffs + 4 * (int)seat_low + 8 * use_bed_shape());
+	if (path_mode == 1 && bend_asymmetry > 0.f) s += "bend:" + String::num(bend_asymmetry, 3); // the bed leans in bends
 	if (sim_resolution != 0.f || sim_corridor != 6.f || sim_roughness != 0.f || sim_source_width != 1.f || sim_solver != 0)
 		s += "sim:" + String::num(sim_resolution, 3) + "," + String::num(sim_corridor, 3) + "," + String::num(sim_roughness, 4) + "," + String::num(sim_source_width, 3) + "," + String::num(sim_solver);
 	if (!String(sim_obstacle_group).is_empty()) s += "obs:" + String(sim_obstacle_group) + String::num(sim_obstacle_dilation, 3);
@@ -3375,6 +3376,7 @@ void TerrainPath::_validate_property(PropertyInfo &p_property) const {
 	if ((n == StringName("keep_cliffs") || n == StringName("seat_low")) && (height_mode != 0 || path_mode != 1)) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if (String(n).begins_with("step_") && !uses_bed_steps()) p_property.usage = PROPERTY_USAGE_STORAGE; // stepped bed: its settings when on
 	if (n == StringName("bed_steps") && path_mode != 1) p_property.usage = PROPERTY_USAGE_STORAGE;
+	if (n == StringName("bend_asymmetry") && path_mode != 1) p_property.usage = PROPERTY_USAGE_STORAGE;
 	// E1: the mesh settings that apply to the chosen mesh type only
 	if (n == StringName("surface_mesh")) p_property.usage = PROPERTY_USAGE_STORAGE;
 	const bool none = mesh_type == 0;
@@ -3446,6 +3448,7 @@ void TerrainPath::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_bed_shape", "value"), &TerrainPath::set_bed_shape);
 	ClassDB::bind_method(D_METHOD("get_bed_shape"), &TerrainPath::get_bed_shape);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "bed_shape", PROPERTY_HINT_ENUM, "Bowl,Flat"), "set_bed_shape", "get_bed_shape");
+	SP_BIND_RANGE(bend_asymmetry, Variant::FLOAT, "0,1,0.01")
 	SP_BIND_RANGE(max_cut, Variant::FLOAT, "0,50,0.1,or_greater,suffix:m")
 	SP_BIND_RANGE(bank_angle, Variant::FLOAT, "0,89,0.5,degrees")
 	SP_BIND_RANGE(steep_narrowing, Variant::FLOAT, "0,2,0.01")

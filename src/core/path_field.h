@@ -10,6 +10,8 @@
 //   ... + slope_reach        P5: with bank_slope the shoulder widens where the height difference is large, so the
 //                            ground beside the path is never steeper than the bank angle (a cut laid back, an
 //                            embankment spread out), up to slope_reach metres further
+// Rivers lean in their bends (PathSample::bend): the outer side scours deeper with a steeper bank, the inner side rises
+// into a point bar (PathDef::section_at). The centre line keeps its depth.
 // Paths are applied in order; where they overlap, the later one wins (road over river = a ford).
 #pragma once
 
@@ -25,6 +27,7 @@ namespace sc {
 inline float lut_sample(const std::vector<float> &p_lut, float p_t); // scatter_core.h
 inline float smoothstep(float a, float b, float x);
 inline float value_noise(uint64_t seed, float x, float y);
+inline void smooth_heights(std::vector<float> &r_y, int p_window); // below
 
 struct PathSample {
 	float x = 0.f, z = 0.f;
@@ -32,6 +35,7 @@ struct PathSample {
 	float hw = 2.f; // half width of the flat part
 	float sh = 2.f; // shoulder width
 	float dd = 0.f; // P8: extra depth here (m, a pool > 0, a riffle < 0), added to PathDef::depth
+	float bend = 0.f; // -1..1: how the bed leans in a bend; > 0: the outer bank is on the + side (bend_lean), 0 = symmetric
 	// river wetness (PathDef::wetness > 0): the water surface here (NaN = dry), how high above it the banks stay wet (m)
 	// and how far beyond the channel's edge (hw) the wet ground reaches (m)
 	float wl = NAN, wh = 0.f, wr = 0.f;
@@ -75,7 +79,59 @@ struct PathDef {
 		t = std::min(1.f, std::max(0.f, t));
 		return bank.empty() ? 1.f - t * t : lut_sample(bank, t);
 	}
+	// Depth fraction across the channel at p_t (-1..1, signed: the + side is PathHit::side > 0), leaning p_bend (PathSample):
+	// toward the outer bank the bed scours up to SCOUR deeper and its bank gets steeper; toward the inner bank it rises
+	// into a point bar, losing up to BAR of its depth at the edge. Both start from nothing at the centre, so the centre
+	// line keeps its depth (the water level is taken there) and a straight reach (bend 0) is the plain profile.
+	static constexpr float SCOUR = 0.5f, BAR = 0.75f;
+	float section_at(float p_t, float p_bend) const {
+		const float t = std::min(1.f, std::fabs(p_t));
+		const float f = bank_at(t);
+		const float b = std::min(1.f, std::max(-1.f, p_bend));
+		if (b == 0.f) return f;
+		const float a = std::fabs(b);
+		if ((p_t >= 0.f) == (b > 0.f)) { // outer side
+			const float u = std::min(1.f, t / 0.6f);
+			return f * (1.f + SCOUR * a * u * u * (3.f - 2.f * u));
+		}
+		return f * (1.f - BAR * a * t * t * (3.f - 2.f * t)); // inner side: the point bar
+	}
 };
+
+// Bends (rivers): per sample of a centre line (p_x, p_z, about a metre apart) with the channel's width p_w, how the bed
+// leans (PathSample::bend), times p_strength. A river's bend cuts its outer bank and drops gravel on the inner one; the
+// tighter the bend for the river's width, the more: full at a radius of 2.5 widths (a tight meander), a quarter at 10,
+// nothing on a straight. The curvature is averaged over about a width (a wiggle of the curve isn't a bend) and the lean
+// lags half a width downstream (the deepest scour lies just past the bend's apex).
+inline std::vector<float> bend_lean(const std::vector<float> &p_x, const std::vector<float> &p_z, const std::vector<float> &p_w, float p_strength) {
+	const int n = (int)p_x.size();
+	std::vector<float> out(n, 0.f);
+	if (n < 3 || p_strength <= 0.f || (int)p_z.size() != n || (int)p_w.size() != n) return out;
+	std::vector<float> k(n, 0.f), seg(n - 1, 0.f);
+	float total = 0.f, wsum = 0.f;
+	for (int i = 0; i + 1 < n; i++) {
+		seg[i] = std::sqrt((p_x[i + 1] - p_x[i]) * (p_x[i + 1] - p_x[i]) + (p_z[i + 1] - p_z[i]) * (p_z[i + 1] - p_z[i]));
+		total += seg[i];
+	}
+	for (float w : p_w) wsum += std::max(0.f, w);
+	const float ds = std::max(1e-3f, total / (float)(n - 1)), mean_w = wsum / (float)n;
+	for (int i = 1; i + 1 < n; i++) { // signed curvature: > 0 turns toward the + side
+		if (seg[i - 1] < 1e-5f || seg[i] < 1e-5f) continue;
+		const float ax = (p_x[i] - p_x[i - 1]) / seg[i - 1], az = (p_z[i] - p_z[i - 1]) / seg[i - 1];
+		const float bx = (p_x[i + 1] - p_x[i]) / seg[i], bz = (p_z[i + 1] - p_z[i]) / seg[i];
+		k[i] = std::atan2(ax * bz - az * bx, ax * bx + az * bz) / (0.5f * (seg[i - 1] + seg[i]));
+	}
+	k[0] = k[1];
+	k[n - 1] = k[n - 2];
+	const int half = std::max(1, (int)std::lround(0.5f * mean_w / ds));
+	smooth_heights(k, half);
+	for (int i = 0; i < n; i++) {
+		const float w = std::max(0.f, p_w[i]);
+		const float l = -k[std::max(0, i - half)] * w / 0.4f; // turning toward + puts the outer bank on the - side
+		out[i] = std::min(1.f, std::max(-1.f, l)) * std::min(1.f, p_strength);
+	}
+	return out;
+}
 
 // A flat-bottomed cross-section (a natural river bed): full depth to 70 % of the half width, then a smooth rise to the
 // bank. On a flat bottom even thin water spreads across the whole width; in a bowl it runs down the middle.
@@ -273,6 +329,8 @@ struct PathHit {
 	float d = 0.f; // lateral distance from the centre line (>= 0)
 	float y = 0.f, hw = 0.f, sh = 0.f; // interpolated at the nearest point
 	float dd = 0.f; // P8: extra depth, interpolated
+	float side = 1.f; // which side of the centre line (x, z) is on: +1 or -1 (PathSample::bend)
+	float bend = 0.f; // PathSample::bend, interpolated
 	float along = 0.f; // 0..1 along the path
 	float wl = NAN, wh = 0.f, wr = 0.f; // river wetness, interpolated (PathSample)
 };
@@ -332,6 +390,8 @@ struct PathField {
 			h->hw = hw;
 			h->sh = sh;
 			h->dd = a.dd + (b.dd - a.dd) * u;
+			h->side = vx * (z - pz) - vz * (x - px) >= 0.f ? 1.f : -1.f;
+			h->bend = a.bend + (b.bend - a.bend) * u;
 			h->along = P.s.size() > 1 ? (ps.second + u) / (float)(P.s.size() - 1) : 0.f;
 			h->wl = std::isnan(a.wl) ? b.wl : std::isnan(b.wl) ? a.wl : a.wl + (b.wl - a.wl) * u;
 			h->wh = a.wh + (b.wh - a.wh) * u;
@@ -373,8 +433,8 @@ struct PathField {
 		// one path's cross-section over ground p_h
 		auto one = [&](const PathHit &e, const PathDef &P, float p_h) {
 			if (e.d >= e.hw + e.sh + P.extra_reach()) return p_h;
-			if (e.d <= e.hw) return e.y - (P.depth + e.dd) * P.bank_at(e.hw > 1e-6f ? e.d / e.hw : 0.f); // P8: + this point's depth
-			const float edge = e.y - (P.depth + e.dd) * P.bank_at(1.f); // height at the path's edge
+			if (e.d <= e.hw) return e.y - (P.depth + e.dd) * P.section_at(e.side * (e.hw > 1e-6f ? e.d / e.hw : 0.f), e.bend); // P8: + this point's depth
+			const float edge = e.y - (P.depth + e.dd) * P.section_at(e.side, e.bend); // height at the path's edge
 			float sh = e.sh;
 			if (P.bank_slope > 0.f) {
 				// P5: the shoulder's steepest point (a smoothstep: 1.5 x height / width) no steeper than the bank angle, so

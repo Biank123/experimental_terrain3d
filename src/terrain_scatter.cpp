@@ -1658,6 +1658,15 @@ bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_terrain,
 		for (int i = 0; i < n; i++) deeper[i] += pools[i];
 		p_path->store_step_result(pools, marks, heights);
 	}
+	std::vector<float> lean;
+	if (p_path->get_path_mode() == 1) { // rivers lean in their bends: deep outer bank, point bar inside
+		std::vector<float> xs(n), zs(n);
+		for (int i = 0; i < n; i++) {
+			xs[i] = cl[i].x;
+			zs[i] = cl[i].z;
+		}
+		lean = sc::bend_lean(xs, zs, widths, p_path->get_bend_asymmetry());
+	}
 	for (int i = 0; i < n; i++) {
 		sc::PathSample q;
 		q.x = cl[i].x;
@@ -1665,6 +1674,7 @@ bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_terrain,
 		q.y = ys[i];
 		q.hw = 0.5f * widths[i];
 		q.dd = deeper[i];
+		q.bend = lean.empty() ? 0.f : lean[i];
 		q.sh = std::max(0.f, p_path->get_shoulder_width());
 		r_def.s.push_back(q);
 	}

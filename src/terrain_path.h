@@ -48,6 +48,7 @@ private:
 	int bed_shape = 1; // 0 Bowl (deepest in the middle), 1 Flat (a natural river bed; water spreads across it); bank_curve overrides
 	bool keep_cliffs = true; // rivers, Follow terrain: the smoothing stops at cliffs, so they stay cliffs
 	bool seat_low = true; // rivers, Follow terrain: on a side slope the bed sits as low as the ground at its downhill edge
+	float bend_asymmetry = 1.f; // rivers: in bends the outer bank scours deep and steep, the inner one rises into a point bar
 	float max_cut = 3.f; // P5: the smoothed centre stays within this of the ground below it (Follow terrain)
 	float bank_angle = 40.f; // P5: degrees; the ground beside the path is never steeper (0 = off)
 	float steep_narrowing = 0.f; // P5: narrower on steep stretches (rivers: rapids)
@@ -273,6 +274,8 @@ public:
 	void set_bed_shape(int v) { bed_shape = v; notify_changed(); update_gizmos(); }
 	int get_bed_shape() const { return bed_shape; }
 	int use_bed_shape() const { return bed_shape; }
+	void set_bend_asymmetry(float v) { bend_asymmetry = v; notify_changed(); update_gizmos(); }
+	float get_bend_asymmetry() const { return bend_asymmetry; }
 	void set_max_cut(float v) { max_cut = v; notify_changed(); update_gizmos(); }
 	float get_max_cut() const { return max_cut; }
 	float use_max_cut() const { return max_cut; }

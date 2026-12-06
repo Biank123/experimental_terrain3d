@@ -232,6 +232,9 @@
 		<member name="max_cut" type="float" setter="set_max_cut" getter="get_max_cut" default="3.0">
 			With [member height_mode] Follow terrain smoothed: the smoothed centre height never goes more than this below the ground under it (on top of [member depth]). On steep ground the path then follows the slope (rapids) instead of cutting a trench into the hill. Set it high for no limit.
 		</member>
+		<member name="bend_asymmetry" type="float" setter="set_bend_asymmetry" getter="get_bend_asymmetry" default="1.0">
+			Rivers only. How much the bed leans in bends, as a real river's does: the outer bank is scoured up to 50 % deeper with a steeper bank, the inner bank rises into a shallow point bar (gravel that may stand out of the water). How much a bend leans also depends on how tight it is for the river's width: fully at a radius of 2.5 widths, a quarter at 10 widths, not at all on straight reaches. The centre line keeps its depth, so the water level does not change. [code]0[/code] = the same cross-section all along. Simulate again after changing it.
+		</member>
 		<member name="bank_angle" type="float" setter="set_bank_angle" getter="get_bank_angle" default="40.0">
 			Degrees. The ground beside the path is never steeper than this: where the height difference to your terrain is large, the shoulder widens (a cut is laid back, an embankment spreads out), still with a soft profile. About 35 to 45 degrees is what loose ground holds. 0 = off (the shoulder width alone, which can give near-vertical walls).
 		</member>

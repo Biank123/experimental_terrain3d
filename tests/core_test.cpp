@@ -2784,6 +2784,46 @@ int main() {
 		CHECK(added > strongest && added <= 0.8f + 1e-6f, "ground paint Add up: overlapping crowns fuller, never above strength");
 	}
 
+	// Bend asymmetry: a river leans in its bends (deep outer bank, point bar inside), not on straights
+	{
+		const float R = 20.f, W = 8.f; // radius 2.5 widths: a tight meander, full lean
+		auto arc = [&](float strength, bool flip) {
+			PathDef P;
+			std::vector<float> xs, zs, ws;
+			for (int i = 0; i <= 120; i++) { // half a circle, about 1 m apart, flip: the other way round
+				const float a = 3.14159265f * (float)i / 120.f * (flip ? -1.f : 1.f);
+				xs.push_back(R * std::cos(a)); zs.push_back(R * std::sin(a)); ws.push_back(W);
+			}
+			const std::vector<float> lean = bend_lean(xs, zs, ws, strength);
+			for (size_t i = 0; i < xs.size(); i++) {
+				PathSample q; q.x = xs[i]; q.z = zs[i]; q.y = 0.f; q.hw = 0.5f * W; q.sh = 2.f; q.bend = lean[i];
+				P.s.push_back(q);
+			}
+			P.river = true; P.depth = 2.f; P.bank = flat_bed_profile(); P.edge_noise = 0.f; P.clearance = 0.f; P.center_falloff = 0.f;
+			PathField f; f.paths.push_back(P); f.build();
+			return f;
+		};
+		std::vector<PathHit> tmp;
+		auto at = [&](const PathField &f, float r, float flipz) { return f.carve(0.f, flipz * r, 0.f, tmp); }; // the apex: (0, +-r)
+		bool ok = true;
+		for (int flip = 0; flip < 2; flip++) {
+			const float fz = flip ? -1.f : 1.f;
+			const PathField on = arc(1.f, flip), off = arc(0.f, flip);
+			const float outer = at(on, R + 0.6f * 0.5f * W, fz), inner = at(on, R - 0.6f * 0.5f * W, fz), mid = at(on, R, fz);
+			const float o0 = at(off, R + 0.6f * 0.5f * W, fz), i0 = at(off, R - 0.6f * 0.5f * W, fz), m0 = at(off, R, fz);
+			printf("      bend (%s): outer %.2f inner %.2f centre %.2f | off: %.2f %.2f %.2f, lean at the apex %.2f\n", flip ? "clockwise" : "anticlockwise",
+					outer, inner, mid, o0, i0, m0, on.paths[0].s[60].bend);
+			ok = ok && outer < o0 - 0.8f && inner > i0 + 0.5f && std::fabs(mid - m0) < 0.05f && std::fabs(o0 - i0) < 1e-3f && std::fabs(on.paths[0].s[60].bend) > 0.95f;
+		}
+		CHECK(ok, "bend: the outer bank deeper, the inner a point bar, the centre unchanged; off = symmetric");
+		std::vector<float> xs, zs, ws;
+		for (int i = 0; i < 50; i++) { xs.push_back((float)i); zs.push_back(0.f); ws.push_back(W); }
+		const std::vector<float> st = bend_lean(xs, zs, ws, 1.f);
+		const std::vector<float> wide = bend_lean(std::vector<float>{ 0.f }, std::vector<float>{ 0.f }, std::vector<float>{ W }, 1.f);
+		CHECK(*std::max_element(st.begin(), st.end()) == 0.f && *std::min_element(st.begin(), st.end()) == 0.f && wide.size() == 1 && wide[0] == 0.f,
+				"bend: a straight reach doesn't lean");
+	}
+
 	printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
 	return fails;
 }
