@@ -460,6 +460,7 @@ void ScatterLayer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_wind_slot"), &ScatterLayer::get_wind_slot);
 	SC_BIND_RANGE(ScatterLayer, wind_amount, Variant::FLOAT, "0,3,0.01,or_greater")
 	SC_BIND_RANGE(ScatterLayer, wind_flutter, Variant::FLOAT, "0,3,0.01,or_greater")
+	SC_BIND_RANGE(ScatterLayer, wind_bend_bands, Variant::INT, "1,8,1")
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "wind_slot", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_wind_slot", "get_wind_slot"); // its row of the wind table
 	ClassDB::bind_method(D_METHOD("make_wind_materials", "terrain_assets"), &ScatterLayer::make_wind_materials, DEFVAL(Variant()));
 	ClassDB::bind_method(D_METHOD("remove_wind_materials", "terrain_assets"), &ScatterLayer::remove_wind_materials, DEFVAL(Variant()));

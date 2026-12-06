@@ -321,14 +321,13 @@ Ref<Material> wind_copy(const Ref<Material> &p_src, const RID &p_base_shader, fl
 }
 
 // The bend needs rows of vertices to curve along. A low-poly mesh (grass cards: vertices at the bottom and top only)
-// whose triangles reach over more than a band of its height gets a copy cut into WIND_BANDS bands (sc::slice_by_height);
-// detailed meshes (ferns, trees) already have rows and are kept. Null = keep p_mesh. Its original stays untouched;
-// the copy lives in the wind scene only.
-constexpr int WIND_BANDS = 4;
+// whose triangles reach over more than a band of its height gets a copy cut into p_bands bands (ScatterLayer.
+// wind_bend_bands; sc::slice_by_height); detailed meshes (ferns, trees) already have rows and are kept. Null = keep
+// p_mesh (also for p_bands 1). Its original stays untouched; the copy lives in the wind scene only.
 constexpr int WIND_SLICE_MAX_VERTICES = 2000;
-Ref<ArrayMesh> sliced_for_wind(const Ref<Mesh> &p_mesh, float p_height, int &r_triangles_before, int &r_triangles_after) {
-	if (p_mesh.is_null() || !(p_height > 0.f)) return Ref<ArrayMesh>();
-	const float step = p_height / (float)WIND_BANDS;
+Ref<ArrayMesh> sliced_for_wind(const Ref<Mesh> &p_mesh, float p_height, int p_bands, int &r_triangles_before, int &r_triangles_after) {
+	if (p_mesh.is_null() || !(p_height > 0.f) || p_bands < 2) return Ref<ArrayMesh>();
+	const float step = p_height / (float)p_bands;
 	const ArrayMesh *am = Object::cast_to<ArrayMesh>(p_mesh.ptr());
 	if (am && am->get_blend_shape_count() > 0) return Ref<ArrayMesh>();
 	bool needed = false;
@@ -465,7 +464,7 @@ struct Made {
 // shader of each StandardMaterial3D (by instance id) for new copies; empty when only reusing p_made (rebase).
 // Returns a line for the report; r_missing counts surfaces left without wind.
 String build_asset(const Ref<Resource> &p_asset, const Ref<PackedScene> &p_base, const std::map<int64_t, RID> &p_shaders,
-		Made &p_made, bool p_new, int &r_missing, String &r_err) {
+		Made &p_made, bool p_new, int p_bands, int &r_missing, String &r_err) {
 	const String name = p_asset->call("get_asset_name");
 	Node *src = p_base->instantiate();
 	if (!src) {
@@ -496,7 +495,7 @@ String build_asset(const Ref<Resource> &p_asset, const Ref<PackedScene> &p_base,
 		bool impostor = mesh.is_valid() && mesh->get_surface_count() > 0;
 		for (int s = 0; mesh.is_valid() && s < mesh->get_surface_count(); s++) impostor = impostor && is_impostor(from->get_active_material(s));
 		int tri_before = 0, tri_after = 0;
-		const Ref<ArrayMesh> cut = impostor ? Ref<ArrayMesh>() : sliced_for_wind(mesh, height, tri_before, tri_after);
+		const Ref<ArrayMesh> cut = impostor ? Ref<ArrayMesh>() : sliced_for_wind(mesh, height, p_bands, tri_before, tri_after);
 		m->set_mesh(cut.is_valid() ? Ref<Mesh>(cut) : mesh); // surface materials below are matched by index: same surfaces
 		if (cut.is_valid())
 			cuts.push_back(String("LOD") + String::num_int64((int64_t)k) + " " + String::num_int64(tri_before) + " -> " + String::num_int64(tri_after) + " triangles");
@@ -566,11 +565,12 @@ String build_asset(const Ref<Resource> &p_asset, const Ref<PackedScene> &p_base,
 	meta["scene"] = p_base;
 	meta["keys"] = p_made.keys;
 	meta["materials"] = p_made.materials;
+	meta["bands"] = p_bands; // the same cut again when Generate LODs rebuilds the scene (scatter_wind_rebase)
 	p_asset->set_meta(WMETA, meta);
 	swap_scene(p_asset, packed);
 	String line = name + String(": ") + String::num_int64(converted) + " surface(s) with wind, height " + String::num(height, 2);
 	if (kept_own) line += String(", ") + String::num_int64(kept_own) + " already using scatter_wind (kept)";
-	if (!cuts.is_empty()) line += String(", cut into ") + String::num_int64(WIND_BANDS) + " bands so it can bend (" + String(", ").join(cuts) + ")";
+	if (!cuts.is_empty()) line += String(", cut into ") + String::num_int64(p_bands) + " bands so it can bend (" + String(", ").join(cuts) + ")";
 	for (int i = 0; i < problems.size(); i++) line += String("\n    not moved: ") + problems[i];
 	return line;
 }
@@ -624,7 +624,7 @@ void finish_make() {
 		}
 		int missing = 0;
 		String err;
-		const String line = build_asset(a, base, shaders, made, true, missing, err);
+		const String line = build_asset(a, base, shaders, made, true, layer->get_wind_bend_bands(), missing, err);
 		if (line.is_empty()) skipped.push_back(String(a->call("get_asset_name")) + ": " + err);
 		else done.push_back(line);
 	}
@@ -656,7 +656,8 @@ int scatter_wind_rebase(const Ref<Resource> &p_asset) {
 	made.materials = meta.get("materials", Array());
 	int missing = 0;
 	String err;
-	if (build_asset(p_asset, base, {}, made, false, missing, err).is_empty()) {
+	const int bands = meta.get("bands", 4); // made before the setting existed: 4, as then
+	if (build_asset(p_asset, base, {}, made, false, bands, missing, err).is_empty()) {
 		UtilityFunctions::push_warning("Terrain3D Scatter: wind materials could not be put back on '", p_asset->call("get_asset_name"), "': ", err);
 		p_asset->remove_meta(WMETA);
 		return 1;

@@ -376,6 +376,11 @@ public:
 	float wind_amount = 1.f;
 	float wind_flutter = 1.f;
 	int wind_slot = -1; // saved: this layer's row of the wind table (-1 = none yet)
+	// Make wind materials only (like the lod_ settings): how many bands low-poly cards are cut into so they can bend.
+	// 1 = not cut. Not read while scattering, so changing it re-scatters nothing.
+	int wind_bend_bands = 4;
+	void set_wind_bend_bands(int v) { wind_bend_bands = v < 1 ? 1 : (v > 8 ? 8 : v); }
+	int get_wind_bend_bands() const { return wind_bend_bands; }
 	void push_wind();
 	void set_wind_amount(float v) {
 		wind_amount = v < 0.f ? 0.f : v;
