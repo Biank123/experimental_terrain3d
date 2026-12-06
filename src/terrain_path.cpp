@@ -140,7 +140,7 @@ float TerrainPath::get_bounds_margin() const {
 	}
 	float po = 0.f;
 	for (int i = 0; i < point_width_offsets.size(); i++) po = std::max(po, (float)point_width_offsets[i]);
-	return 0.5f * (width * m + po) + curl_reach() + shoulder_width + clearance + edge_noise + 0.5f * center_falloff + get_slope_reach() + 1.f;
+	return 0.5f * (width * m + po) + curl_reach() + std::max(shoulder_width + clearance + edge_noise + 0.5f * center_falloff + get_slope_reach(), rules_reach()) + 1.f;
 }
 
 float TerrainPath::get_slope_reach() const {
@@ -705,6 +705,99 @@ bool TerrainPath::point_frame(int p_index, Vector3 &r_world, Vector2 &r_normal, 
 		r_world += Vector3(r_normal.x * s, 0.f, r_normal.y * s);
 	}
 	return true;
+}
+
+void ScatterPathRule::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_layer_name", "value"), &ScatterPathRule::set_layer_name);
+	ClassDB::bind_method(D_METHOD("get_layer_name"), &ScatterPathRule::get_layer_name);
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "layer_name"), "set_layer_name", "get_layer_name");
+	ClassDB::bind_method(D_METHOD("set_rule", "value"), &ScatterPathRule::set_rule);
+	ClassDB::bind_method(D_METHOD("get_rule"), &ScatterPathRule::get_rule);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "rule", PROPERTY_HINT_ENUM, "Keep away,Grow near,Only on path,Ignore"), "set_rule", "get_rule");
+	ClassDB::bind_method(D_METHOD("set_range", "value"), &ScatterPathRule::set_range);
+	ClassDB::bind_method(D_METHOD("get_range"), &ScatterPathRule::get_range);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "range", PROPERTY_HINT_RANGE, "0,50,0.1,or_greater,suffix:m"), "set_range", "get_range");
+	ClassDB::bind_method(D_METHOD("set_falloff", "value"), &ScatterPathRule::set_falloff);
+	ClassDB::bind_method(D_METHOD("get_falloff"), &ScatterPathRule::get_falloff);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "falloff", PROPERTY_HINT_RANGE, "0,50,0.1,or_greater,suffix:m"), "set_falloff", "get_falloff");
+}
+
+// layer_name as a dropdown of the layers the path reaches (another name can still be typed); range and falloff only for
+// the rules that use them (hidden values stay in the file)
+void ScatterPathRule::_validate_property(PropertyInfo &p_property) const {
+	const StringName n = p_property.name;
+	if (n == StringName("layer_name") && owner_path_id != 0) {
+		if (const TerrainPath *p = Object::cast_to<TerrainPath>(UtilityFunctions::instance_from_id(owner_path_id))) {
+			p_property.hint = PROPERTY_HINT_ENUM_SUGGESTION;
+			p_property.hint_string = String(",").join(p->get_path_layer_choices());
+		}
+	}
+	if ((n == StringName("range") || n == StringName("falloff")) && rule != 0 && rule != 1) p_property.usage = PROPERTY_USAGE_STORAGE;
+}
+
+void TerrainPath::set_layer_rules(const Array &v) {
+	const Callable cb = callable_mp(this, &TerrainPath::on_rule_changed);
+	for (int i = 0; i < layer_rules.size(); i++) {
+		Ref<ScatterPathRule> r = layer_rules[i];
+		if (r.is_valid() && r->is_connected("changed", cb)) r->disconnect("changed", cb);
+	}
+	layer_rules = v;
+	for (int i = 0; i < layer_rules.size(); i++) {
+		Ref<ScatterPathRule> r = layer_rules[i];
+		if (r.is_null()) continue;
+		r->owner_path_id = (int64_t)get_instance_id();
+		if (!r->is_connected("changed", cb)) r->connect("changed", cb);
+	}
+	rules_updated();
+}
+
+// Notes what changed for the scatter (rules_change): a layer that starts or stops growing only near / on paths changes
+// everywhere, a rule for another node's layer changes that node.
+void TerrainPath::rules_updated() {
+	std::set<String> restricting;
+	bool other = false;
+	for (int i = 0; i < layer_rules.size(); i++) {
+		Ref<ScatterPathRule> r = layer_rules[i];
+		if (r.is_null() || r->get_layer_name().is_empty()) continue;
+		if (r->get_rule() == 1 || r->get_rule() == 2) restricting.insert(r->get_layer_name());
+		if (r->get_layer_name().contains("/")) other = true;
+	}
+	if (is_inside_tree()) {
+		int f = 1;
+		if (restricting != rules_restricting) f |= 2;
+		if (other || rules_other_nodes) f |= 4;
+		rules_change |= f;
+	}
+	rules_restricting = restricting;
+	rules_other_nodes = other;
+	notify_changed();
+}
+
+float TerrainPath::rules_reach() const {
+	float m = 0.f;
+	for (int i = 0; i < layer_rules.size(); i++) {
+		Ref<ScatterPathRule> r = layer_rules[i];
+		if (r.is_valid() && (r->get_rule() == 0 || r->get_rule() == 1)) m = std::max(m, std::max(0.f, r->get_range()) + std::max(0.f, r->get_falloff()));
+	}
+	return m;
+}
+
+PackedStringArray TerrainPath::get_path_layer_choices() const {
+	PackedStringArray out;
+	TerrainScatter *own = get_scatter();
+	if (!own) return out;
+	out = own->get_layer_choices(false);
+	bool after = false; // the path reaches the layers of its own node and the nodes after it in the stack
+	for (TerrainScatter *ts : own->get_stack()) {
+		if (ts == own) {
+			after = true;
+			continue;
+		}
+		if (!after) continue;
+		const PackedStringArray names = ts->get_layer_choices(false);
+		for (int i = 0; i < names.size(); i++) out.push_back(String(ts->get_name()) + "/" + names[i]);
+	}
+	return out;
 }
 
 PackedVector3Array TerrainPath::get_centerline(float p_spacing) const {
@@ -3475,6 +3568,10 @@ void TerrainPath::_bind_methods() {
 	SP_BIND_RANGE(clearance, Variant::FLOAT, "0,50,0.1,or_greater,suffix:m")
 	SP_BIND_RANGE(edge_density, Variant::FLOAT, "0,1,0.01")
 	SP_BIND_RANGE(edge_scale, Variant::FLOAT, "0,1,0.01")
+	ClassDB::bind_method(D_METHOD("set_layer_rules", "rules"), &TerrainPath::set_layer_rules);
+	ClassDB::bind_method(D_METHOD("get_layer_rules"), &TerrainPath::get_layer_rules);
+	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "layer_rules", PROPERTY_HINT_TYPE_STRING, String::num_int64(Variant::OBJECT) + "/" + String::num_int64(PROPERTY_HINT_RESOURCE_TYPE) + ":ScatterPathRule"), "set_layer_rules", "get_layer_rules");
+	ClassDB::bind_method(D_METHOD("get_path_layer_choices"), &TerrainPath::get_path_layer_choices);
 	ADD_GROUP("Curling", "");
 	SP_BIND_RANGE(curl_1_amount, Variant::FLOAT, "0,30,0.1,or_greater,suffix:m")
 	SP_BIND_RANGE(curl_1_tiling, Variant::FLOAT, "1,500,0.5,or_greater,suffix:m")

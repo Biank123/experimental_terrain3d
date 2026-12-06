@@ -1128,6 +1128,14 @@ void TerrainScatter::on_volume_changed(Object *p_volume) {
 			return;
 		}
 	}
+	// a path's layer rules: a layer that starts or stops growing only near / on paths changes everywhere
+	TerrainPath *pth = Object::cast_to<TerrainPath>(v);
+	const int rules = pth ? pth->take_rules_change() : 0;
+	if (rules & 2) {
+		mark_dirty_all("a path's layer rules changed which layers grow only near paths");
+		if (rules & 4)
+			for (TerrainScatter *ts : nodes_on_terrain(terrain, this)) ts->mark_dirty_all("a path's layer rules changed which layers grow only near paths");
+	}
 	const float cs = T3D_CELL * (float)(double)terrain->call("get_vertex_spacing");
 	const bool was_empty = dirty.empty();
 	note_change();
@@ -1149,6 +1157,7 @@ void TerrainScatter::on_volume_changed(Object *p_volume) {
 	// with previews on, a dragged volume keeps updating (throttle, like settings) instead of waiting for the drag to end
 	if (preview_while_dragging) dirty_timer = was_empty ? SETTINGS_THROTTLE_SEC : std::min(dirty_timer, SETTINGS_THROTTLE_SEC);
 	else dirty_timer = debounce_seconds;
+	if ((rules & 4) && !(rules & 2)) dirty_other_nodes(cells_of(all), "a path's layer rules changed"); // rules for later nodes' layers
 	v->set_baked_bounds(nb);
 	mark_dependents(all); // E1
 }
@@ -1714,6 +1723,30 @@ bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_terrain,
 }
 
 
+// TerrainPath.layer_rules as seen by p_for's layers: a bare name is a layer of the path's own node, "<node>/<layer>" one of
+// another node. Rules for other nodes' layers are left out.
+void path_layer_rules(const TerrainPath *p_path, const TerrainScatter *p_for, sc::PathDef &r_def) {
+	r_def.layer_rules.clear();
+	const Array rules = p_path->get_layer_rules();
+	if (rules.is_empty() || !p_for) return;
+	const bool own = p_path->get_scatter() == p_for;
+	const String prefix = String(p_for->get_name()) + "/";
+	for (int i = 0; i < rules.size(); i++) {
+		Ref<ScatterPathRule> r = rules[i];
+		if (r.is_null()) continue;
+		String name = r->get_layer_name();
+		if (name.is_empty()) continue;
+		if (name.begins_with(prefix)) name = name.substr(prefix.length());
+		else if (!own || name.contains("/")) continue;
+		sc::PathLayerRule lr;
+		lr.layer = std::string(name.utf8().get_data());
+		lr.mode = std::min(3, std::max(0, r->get_rule()));
+		lr.range = std::max(0.f, r->get_range());
+		lr.falloff = std::max(0.f, r->get_falloff());
+		r_def.layer_rules.push_back(lr);
+	}
+}
+
 void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath *> &p_own, std::map<std::pair<int, int>, float *> &r_heights) {
 	// paths the layers react to: those of the earlier nodes (already carved into the terrain) and this node's own
 	auto field = std::make_shared<sc::PathField>();
@@ -1721,7 +1754,10 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 		if (ts == this) break;
 		for (TerrainPath *pth : ts->find_paths()) {
 			sc::PathDef d;
-			if (pth->get_enabled() && build_path_def(pth, nullptr, d)) field->paths.push_back(std::move(d));
+			if (pth->get_enabled() && build_path_def(pth, nullptr, d)) {
+				path_layer_rules(pth, this, d);
+				field->paths.push_back(std::move(d));
+			}
 		}
 	}
 	auto own = std::make_shared<sc::PathField>();
@@ -1731,6 +1767,7 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 		const TerrainPath *parent = pth->get_parent_river();
 		const auto it = parent ? built.find(parent) : built.end();
 		if (build_path_def(pth, &r_snap.terrain, d, it != built.end() ? &own->paths[it->second] : nullptr)) {
+			path_layer_rules(pth, this, d);
 			built[pth] = own->paths.size();
 			own->paths.push_back(d);
 		}

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="ScatterPathRule" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		What a [TerrainPath] does to one scatter layer around it: keep it away, grow it near, only on the path, or ignore it.
+	</brief_description>
+	<description>
+		Used in [member TerrainPath.layer_rules]. It overrides the layer's own [member ScatterLayer.path_rule] for this path only. Distances are measured from the path's edge (for a river, the edge of its channel).
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="falloff" type="float" setter="set_falloff" getter="get_falloff" default="3.0">
+			Keep away and Grow near: metres beyond [member range] over which the layer fades in (Keep away) or out (Grow near). 0 = a hard line.
+		</member>
+		<member name="layer_name" type="String" setter="set_layer_name" getter="get_layer_name" default="&quot;&quot;">
+			The layer this rule is for: one of the path's own [TerrainScatter], or of a later node in the stack as [code]"node/layer"[/code]. The inspector lists them.
+		</member>
+		<member name="range" type="float" setter="set_range" getter="get_range" default="2.0">
+			Keep away: nothing within this many metres of the edge. Grow near: full density out to this many metres from the edge.
+		</member>
+		<member name="rule" type="int" setter="set_rule" getter="get_rule" default="0">
+			[b]Keep away[/b] (0): nothing within [member range] of the edge, then back to full density (and full size from [member TerrainPath.edge_scale]) over [member falloff]. Range 0 and falloff 0: grows right up to the edge, never on the path.
+			[b]Grow near[/b] (1): full density from the edge out to [member range], thinning out to none over [member falloff]. The layer then grows only near paths that let it (reeds along this river), wherever its own rule is.
+			[b]Only on path[/b] (2): only on the path itself (pebbles on a river bed). The layer then grows only on paths.
+			[b]Ignore[/b] (3): this path doesn't affect the layer.
+		</member>
+	</members>
+</class>

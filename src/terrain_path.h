@@ -14,6 +14,8 @@
 #include <godot_cpp/variant/packed_vector3_array.hpp>
 #include <functional>
 #include <memory>
+#include <set>
+#include <godot_cpp/classes/resource.hpp>
 #include <godot_cpp/classes/surface_tool.hpp>
 
 #include "terrain_area.h"
@@ -32,6 +34,32 @@ class RiverSoundMarker;
 // child of a TerrainScatter, which carves and paints it through its terrain changes (F1): moving or deleting the path
 // heals the old trench. Paths are applied in scene-tree order; where two overlap, the later one wins (road over river
 // = a ford). Layers react to paths with ScatterLayer.path_rule.
+// What a path does to one scatter layer around it (TerrainPath.layer_rules), like a layer's avoid rules: add one per
+// layer that should behave differently near this path. Distances are from the path's edge (a river's channel edge).
+class ScatterPathRule : public Resource {
+	GDCLASS(ScatterPathRule, Resource);
+
+public:
+	String layer_name;
+	int rule = 0; // 0 Keep away, 1 Grow near, 2 Only on path, 3 Ignore
+	float range = 2.f; // m from the edge
+	float falloff = 3.f; // m beyond range
+	int64_t owner_path_id = 0; // weak link to the path holding it: layer_name becomes a dropdown of the layers it reaches
+
+	void set_layer_name(const String &v) { layer_name = v; emit_changed(); }
+	String get_layer_name() const { return layer_name; }
+	void set_rule(int v) { rule = v; emit_changed(); notify_property_list_changed(); }
+	int get_rule() const { return rule; }
+	void set_range(float v) { range = v; emit_changed(); }
+	float get_range() const { return range; }
+	void set_falloff(float v) { falloff = v; emit_changed(); }
+	float get_falloff() const { return falloff; }
+
+protected:
+	static void _bind_methods();
+	void _validate_property(PropertyInfo &p_property) const;
+};
+
 class TerrainPath : public TerrainArea {
 	GDCLASS(TerrainPath, TerrainArea);
 	friend class RiverSound;
@@ -80,6 +108,13 @@ private:
 	float clearance = 1.f;
 	float edge_density = 0.f;
 	float edge_scale = 0.5f;
+	// ScatterPathRule per layer that behaves differently near this path; the others follow their own path_rule
+	Array layer_rules;
+	int rules_change = 0; // (in the tree) 1 changed, 2 which layers grow only near / on paths changed, 4 names other nodes' layers
+	std::set<String> rules_restricting; // the layers the rules make grow only near / on paths, as last seen
+	bool rules_other_nodes = false;
+	void rules_updated();
+	void on_rule_changed() { rules_updated(); }
 	// width per point (adds to width x width_curve, in metres)
 	PackedFloat32Array point_width_offsets; // one per curve point; missing = 0
 	PackedInt32Array point_handle_modes; // P2: one per curve point (HandleMode); missing = from the point's tangents
@@ -313,6 +348,15 @@ public:
 	SP_PROP(float, clearance)
 	SP_PROP(float, edge_density)
 	SP_PROP(float, edge_scale)
+	void set_layer_rules(const Array &v);
+	Array get_layer_rules() const { return layer_rules; }
+	int take_rules_change() {
+		const int f = rules_change;
+		rules_change = 0;
+		return f;
+	}
+	float rules_reach() const; // m beyond the edge the layer rules reach
+	PackedStringArray get_path_layer_choices() const; // the layers layer_rules can name: this node's, and later nodes' as "<node>/<layer>"
 #undef SP_PROP
 	void set_curl_1_amount(float v);
 	float get_curl_1_amount() const { return curl_1_amount; }

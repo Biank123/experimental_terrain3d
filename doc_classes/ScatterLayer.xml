@@ -139,7 +139,7 @@
 			Changes the terrain around each instance: a small mound under a rock, a dip under a crater. Empty = the terrain is not changed. The change is kept apart from your terrain (see [member TerrainScatter.terrain_changes]), so removing the layer, emptying this field or moving the volume puts your terrain back. Layers placed after this one stand on the mounds; the instance itself is placed on the terrain without its own mound, so it looks slightly bedded in.
 		</member>
 		<member name="path_rule" type="int" setter="set_path_rule" getter="get_path_rule" default="0">
-			What this layer does near [TerrainPath]s. [b]Avoid paths[/b] (0): nothing on the path, thinner and smaller toward it (see the path's clearance, edge_density, edge_scale). [b]Ignore paths[/b] (1). [b]Only on paths[/b] (2): only on the flat part (pebbles on a river bed). [b]Near paths[/b] (3): only within [member path_distance] of the path's edge, densest close to it (reeds along a river).
+			What this layer does near [TerrainPath]s. [b]Avoid paths[/b] (0): nothing on the path, thinner and smaller toward it (see the path's clearance, edge_density, edge_scale). [b]Ignore paths[/b] (1). [b]Only on paths[/b] (2): only on the flat part (pebbles on a river bed). [b]Near paths[/b] (3): only within [member path_distance] of the path's edge, densest close to it (reeds along a river). A path can set its own rule for this layer, with its own range and falloff ([member TerrainPath.layer_rules]); it then overrides this one for that path.
 		</member>
 		<member name="path_distance" type="float" setter="set_path_distance" getter="get_path_distance" default="3.0">
 			Near paths only: metres from the edge of the path's flat part.

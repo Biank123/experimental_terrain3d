@@ -966,6 +966,14 @@ inline void hash_paths(Hasher &r, const PathField *p_paths) {
 		r.f(d.wetness);
 		r.f(d.wet_reach);
 		r.word(d.seed);
+		r.word(d.layer_rules.size());
+		for (const PathLayerRule &lr : d.layer_rules) {
+			r.word(lr.layer.size());
+			r.bytes(lr.layer.data(), lr.layer.size());
+			r.i(lr.mode);
+			r.f(lr.range);
+			r.f(lr.falloff);
+		}
 	}
 }
 
@@ -1307,33 +1315,81 @@ private:
 		return scene.protect.empty() ? h : h * (1.f - scene.protect_factor(x, z));
 	}
 
-	// D3: what a layer does near paths. Avoid: nothing on the path, thinner and smaller toward it. Only on: on the path
-	// itself. Near: within path_distance of its edge, denser close to it.
+	// D3: what a layer does near paths. Each path uses its own rule for the layer (PathDef::layer_rules), or else the
+	// layer's path_rule. Avoid: nothing on the path, thinner and smaller toward it (the path's clearance, edge_density,
+	// edge_scale). Keep away: nothing within range of the edge, back to full over falloff. Near / Grow near: only close
+	// to the edge, densest there. Only on: on the path itself. A layer some path grows near or only on (or whose own rule
+	// is Near or Only on) is "restricted": it grows only where a path wants it, less wherever another keeps it away.
+	struct LayerPaths {
+		bool restricted = false, any_rule = false;
+		std::vector<int> rule; // per path: index into its layer_rules, -1 = the layer's own rule
+	};
 	std::vector<PathHit> path_tmp;
+	std::unordered_map<const LayerParams *, LayerPaths> path_layers;
+	const LayerParams *last_layer = nullptr; // candidates come layer by layer: skip the map lookup for the same one
+	const LayerPaths *last_paths = nullptr;
+	const LayerPaths &layer_paths(const LayerParams &L) {
+		if (&L == last_layer) return *last_paths;
+		last_layer = &L;
+		auto it = path_layers.find(&L);
+		if (it != path_layers.end()) return *(last_paths = &it->second);
+		LayerPaths &lp = path_layers[&L];
+		last_paths = &lp;
+		lp.restricted = L.path_rule == 2 || L.path_rule == 3;
+		for (const PathDef &P : scene.paths->paths) {
+			const int k = P.rule_for(L.name);
+			lp.rule.push_back(k);
+			if (k < 0) continue;
+			lp.any_rule = true;
+			const int m = P.layer_rules[k].mode;
+			if (m == PATH_GROW_NEAR || m == PATH_ONLY_ON) lp.restricted = true;
+		}
+		return lp;
+	}
 	bool path_ok(const LayerParams &L, float x, float z, uint64_t h, float &r_scale) {
+		const LayerPaths &lp = layer_paths(L);
+		if (L.path_rule == 1 && !lp.any_rule) return true;
 		scene.paths->query(x, z, path_tmp);
-		if (L.path_rule == 2) {
-			for (const PathHit &e : path_tmp)
-				if (e.d < e.hw) return true;
-			return false;
-		}
-		if (L.path_rule == 3) {
-			float best = 0.f;
-			for (const PathHit &e : path_tmp) {
-				const float edge = e.d - e.hw;
-				if (edge < 0.f || edge >= L.path_distance) continue;
-				best = std::max(best, 1.f - smoothstep(0.f, std::max(1e-3f, L.path_distance), edge));
-			}
-			return best > 0.f && u01(h, 14) < best;
-		}
-		float dens = 1.f;
+		float dens = 1.f, want = 0.f; // want: the most any path wants a restricted layer here
 		for (const PathHit &e : path_tmp) {
 			const PathDef &P = scene.paths->paths[e.path];
 			const float edge = e.d - e.hw;
-			if (edge < 0.f) return false;
-			const float t = smoothstep(0.f, std::max(1e-3f, e.sh + P.clearance), edge);
-			dens = std::min(dens, P.edge_density + (1.f - P.edge_density) * t);
-			r_scale = std::min(r_scale, P.edge_scale + (1.f - P.edge_scale) * t);
+			const int k = e.path < (int)lp.rule.size() ? lp.rule[e.path] : -1;
+			if (k >= 0) {
+				const PathLayerRule &R = P.layer_rules[k];
+				const float a = std::max(0.f, R.range), b = a + std::max(0.f, R.falloff);
+				switch (R.mode) {
+					case PATH_KEEP_AWAY: {
+						if (edge < 0.f) return false;
+						const float t = smoothstep(a, b, edge);
+						if (t <= 0.f) return false;
+						dens = std::min(dens, t);
+						r_scale = std::min(r_scale, P.edge_scale + (1.f - P.edge_scale) * t);
+					} break;
+					case PATH_GROW_NEAR:
+						if (edge >= 0.f) want = std::max(want, 1.f - smoothstep(a, b, edge));
+						break;
+					case PATH_ONLY_ON:
+						if (edge < 0.f) want = 1.f;
+						break;
+					default: break; // ignore
+				}
+				continue;
+			}
+			if (L.path_rule == 2) {
+				if (edge < 0.f) want = 1.f;
+			} else if (L.path_rule == 3) {
+				if (edge >= 0.f && edge < L.path_distance) want = std::max(want, 1.f - smoothstep(0.f, std::max(1e-3f, L.path_distance), edge));
+			} else if (L.path_rule == 0) {
+				if (edge < 0.f) return false;
+				const float t = smoothstep(0.f, std::max(1e-3f, e.sh + P.clearance), edge);
+				dens = std::min(dens, P.edge_density + (1.f - P.edge_density) * t);
+				r_scale = std::min(r_scale, P.edge_scale + (1.f - P.edge_scale) * t);
+			}
+		}
+		if (lp.restricted) {
+			if (want <= 0.f) return false;
+			dens *= want;
 		}
 		return dens >= 1.f || u01(h, 14) < dens;
 	}
@@ -1357,7 +1413,7 @@ private:
 		}
 		if (f < 1.f && u01(h, 11) >= f) return false; // soft edge: thin out density
 		float path_scale = 1.f;
-		if (scene.paths && L.path_rule != 1 && !path_ok(L, x, z, h, path_scale)) return false; // D3
+		if (scene.paths && !path_ok(L, x, z, h, path_scale)) return false; // D3 (and the paths' own layer rules)
 		if (!sample_terrain(*scene.terrain, x, z, ts, cursor)) return false;
 		ts.env_mul = path_scale;
 		if (p_infl && !p_infl->empty()) { // F1: stands on the mounds of earlier layers, D6: and leans with them

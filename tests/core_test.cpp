@@ -1121,6 +1121,34 @@ int main() {
 		CHECK(av_ok && av_edge < ig_edge, "D3 avoid: nothing on the path, thinner and smaller toward it");
 		CHECK(on_ok, "D3 only on paths: everything stands on the path");
 		CHECK(nr_ok, "D3 near paths: everything within path_distance of the edge");
+		// per-path layer rules (TerrainPath.layer_rules): this path's own rule for a layer, with its own range and falloff
+		auto run_rules = [&](int layer_rule, std::vector<PathLayerRule> rules, std::vector<Instance> &out) {
+			LayerParams L = g; L.path_rule = layer_rule; L.path_distance = 4.f;
+			Scene s2 = sp;
+			PathField fr = f2; fr.paths[0].layer_rules = rules; fr.build();
+			s2.paths = std::make_shared<PathField>(fr);
+			s2.layers = { L };
+			CellGenerator gen(s2);
+			for (int cz = 3; cz < 5; cz++) for (int cx = 1; cx < 6; cx++) { auto r = gen.generate(cx, cz); out.insert(out.end(), r.per_layer[0].begin(), r.per_layer[0].end()); }
+		};
+		auto rule = [](const char *n, int m, float r, float fo) { PathLayerRule x; x.layer = n; x.mode = m; x.range = r; x.falloff = fo; return x; };
+		auto edge_of = [](const Instance &in) { return std::fabs(in.gz - 128.f) - 3.f; };
+		auto count = [&](const std::vector<Instance> &v, float a, float b) { size_t c = 0; for (auto &in : v) if (edge_of(in) >= a && edge_of(in) < b) c++; return c; };
+		std::vector<Instance> ka, ka0, gn, other, ign, far;
+		run_rules(0, { rule("g", PATH_KEEP_AWAY, 6.f, 0.f) }, ka);
+		run_rules(0, { rule("g", PATH_KEEP_AWAY, 0.f, 0.f) }, ka0);
+		run_rules(0, { rule("g", PATH_GROW_NEAR, 2.f, 3.f) }, gn);
+		run_rules(0, { rule("other", PATH_KEEP_AWAY, 6.f, 0.f) }, other);
+		run_rules(0, { rule("g", PATH_IGNORE, 0.f, 0.f) }, ign);
+		run_rules(1, { rule("g", PATH_GROW_NEAR, 10.f, 0.f) }, far); // beyond the path's own reach (shoulder 2 + clearance 2)
+		printf("      layer rules: keep away 6 m: %zu inside, %zu at 6-8 m | 0 m: %zu at 0-2 m (ignore %zu) | grow near 2+3 m: %zu at 0-2, %zu at 2-5, %zu beyond | other layer's rule: %zu (avoid %zu) | far 10 m: %zu at 6-10, %zu beyond\n",
+				count(ka, -1e9f, 6.f), count(ka, 6.f, 8.f), count(ka0, 0.f, 2.f), ig_edge, count(gn, 0.f, 2.f), count(gn, 2.f, 5.f), count(gn, 5.f, 1e9f), other.size(), av.size(), count(far, 6.f, 10.f), count(far, 10.f, 1e9f));
+		CHECK(count(ka, -1e9f, 6.f) == 0 && count(ka, 6.f, 8.f) > 0, "layer rules: keep away clears its range, full density right after it");
+		CHECK(count(ka0, -1e9f, 0.f) == 0 && count(ka0, 0.f, 2.f) == ig_edge, "layer rules: keep away 0 m grows right up to the edge, never on the path");
+		CHECK(count(gn, -1e9f, 0.f) == 0 && count(gn, 5.f, 1e9f) == 0 && count(gn, 0.f, 2.f) > count(gn, 2.f, 4.f) && count(gn, 2.f, 5.f) > 0,
+				"layer rules: grow near: full up to range, thinning over falloff, nothing beyond");
+		CHECK(other.size() == av.size() && ign.size() == ig.size(), "layer rules: another layer's rule changes nothing, ignore = the layer ignoring paths");
+		CHECK(count(far, 6.f, 10.f) > 0 && count(far, 10.f, 1e9f) == 0, "layer rules: a range beyond the path's own reach still applies (grow near on an ignoring layer)");
 		std::vector<float> hy = { 0, 10, 0, 10, 0, 10, 0, 10, 0 };
 		smooth_heights(hy, 2);
 		std::vector<float> dh = { 5, 6, 4, 4.5f, 3, 3.5f };

@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -39,6 +40,22 @@ struct PathSample {
 	// river wetness (PathDef::wetness > 0): the water surface here (NaN = dry), how high above it the banks stay wet (m)
 	// and how far beyond the channel's edge (hw) the wet ground reaches (m)
 	float wl = NAN, wh = 0.f, wr = 0.f;
+};
+
+// What one path does to one scatter layer around it (TerrainPath.layer_rules); layers without one follow their own
+// ScatterLayer.path_rule. Distances are from the path's edge (the flat part, a river's channel).
+enum PathLayerMode {
+	PATH_KEEP_AWAY = 0, // nothing within range, then back to full density over falloff (and full size)
+	PATH_GROW_NEAR = 1, // full density up to range, thinning out to none over falloff; the layer then grows only near paths
+	PATH_ONLY_ON = 2, // only on the path itself; the layer then grows only on paths
+	PATH_IGNORE = 3, // this path doesn't affect the layer
+};
+struct PathLayerRule {
+	std::string layer; // the layer's name (resolved for the TerrainScatter node that scatters)
+	int mode = PATH_KEEP_AWAY;
+	float range = 0.f, falloff = 0.f; // m
+	// how far beyond the edge it reaches
+	float reach() const { return mode == PATH_KEEP_AWAY || mode == PATH_GROW_NEAR ? std::max(0.f, range) + std::max(0.f, falloff) : 0.f; }
 };
 
 struct PathDef {
@@ -67,6 +84,18 @@ struct PathDef {
 	float wetness = 0.f;
 	float wet_reach = 0.f; // m beyond hw it may reach (the largest PathSample::wr)
 	uint64_t seed = 0;
+	std::vector<PathLayerRule> layer_rules; // per layer (PathLayerRule)
+
+	float rules_reach() const {
+		float m = 0.f;
+		for (const PathLayerRule &r : layer_rules) m = std::max(m, r.reach());
+		return m;
+	}
+	int rule_for(const std::string &p_layer) const {
+		for (size_t k = 0; k < layer_rules.size(); k++)
+			if (layer_rules[k].layer == p_layer) return (int)k;
+		return -1;
+	}
 
 	float reach() const {
 		float m = 0.f;
@@ -347,7 +376,9 @@ struct PathField {
 		grid.clear();
 		for (int p = 0; p < (int)paths.size(); p++) {
 			const PathDef &P = paths[p];
-			const float r = P.reach();
+			float hw = 0.f;
+			for (const PathSample &q : P.s) hw = std::max(hw, q.hw);
+			const float r = std::max(P.reach(), hw + P.rules_reach()); // (the layer rules may reach further than the carve)
 			for (int i = 0; i + 1 < (int)P.s.size(); i++) {
 				const PathSample &a = P.s[i], &b = P.s[i + 1];
 				const int bx0 = (int)std::floor((std::min(a.x, b.x) - r) / bucket), bx1 = (int)std::floor((std::max(a.x, b.x) + r) / bucket);
@@ -375,7 +406,7 @@ struct PathField {
 			const float px = a.x + vx * u, pz = a.z + vz * u;
 			const float d = std::sqrt((x - px) * (x - px) + (z - pz) * (z - pz));
 			const float hw = a.hw + (b.hw - a.hw) * u, sh = a.sh + (b.sh - a.sh) * u;
-			if (d > hw + sh + std::max(P.clearance + P.edge_noise + P.extra_reach(), p_wet && P.wetness > 0.f ? P.wet_reach : 0.f)) continue;
+			if (d > hw + std::max(sh + std::max(P.clearance + P.edge_noise + P.extra_reach(), p_wet && P.wetness > 0.f ? P.wet_reach : 0.f), P.rules_reach())) continue;
 			PathHit *h = nullptr;
 			for (PathHit &e : r_out)
 				if (e.path == ps.first) h = &e;

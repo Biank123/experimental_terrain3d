@@ -31,6 +31,7 @@
 using namespace godot;
 
 bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_terrain, sc::PathDef &r_def, const sc::PathDef *p_parent);
+void path_layer_rules(const TerrainPath *p_path, const TerrainScatter *p_for, sc::PathDef &r_def);
 
 namespace {
 constexpr int CELL = 32; // Terrain3DInstancer::CELL_SIZE (pixels)
@@ -118,7 +119,10 @@ void TerrainScatter::build_stream_terrain(Snapshot &r_snap, Object *p_data) {
 	auto add_paths = [&](TerrainScatter *p_node) {
 		for (TerrainPath *pth : p_node->find_paths()) {
 			sc::PathDef d;
-			if (pth->get_enabled() && build_path_def(pth, nullptr, d, nullptr)) field->paths.push_back(std::move(d));
+			if (pth->get_enabled() && build_path_def(pth, nullptr, d, nullptr)) {
+				path_layer_rules(pth, this, d);
+				field->paths.push_back(std::move(d));
+			}
 		}
 	};
 	bool own_done = false;
