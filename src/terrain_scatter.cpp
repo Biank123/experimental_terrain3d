@@ -1582,7 +1582,7 @@ static sc::EdgeShape edge_shape_of(const TerrainArea *v, bool p_hole) {
 	e.noise = v->get_perimeter_noise();
 	e.noise_scale = v->get_perimeter_noise_scale();
 	if (p_hole) {
-		e.width = v->get_perimeter_width();
+		e.width = v->get_perimeter_falloff();
 		e.cut = 1.f - v->get_perimeter_inside_density();
 		e.scale_in = v->get_perimeter_scale();
 	} else {

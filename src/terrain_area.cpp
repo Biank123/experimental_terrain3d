@@ -525,7 +525,7 @@ void TerrainArea::_validate_property(PropertyInfo &p_property) const {
 	// P1: the band's place and shape apply to a hole and to protect's feather; its width and what it does to scatter
 	// only where the area blocks scatter
 	else if (n == StringName("perimeter_position") || n == StringName("perimeter_curve") || n == StringName("perimeter_noise") || n == StringName("perimeter_noise_scale")) hide = (mode != 1 && mode != 2) || path_node;
-	else if (n == StringName("perimeter_width") || n == StringName("perimeter_inside_density") || n == StringName("perimeter_scale")) hide = !is_hole();
+	else if (n == StringName("perimeter_falloff") || n == StringName("perimeter_inside_density") || n == StringName("perimeter_scale")) hide = !is_hole();
 	else if (n == StringName("protect_strength")) hide = !is_protect();
 	else if (n == StringName("Perimeter") && p_property.usage == PROPERTY_USAGE_GROUP) {
 		if ((mode != 1 && mode != 2) || path_node) p_property.usage = PROPERTY_USAGE_NONE;
@@ -709,7 +709,7 @@ void TerrainArea::_bind_methods() {
 #define TA_BIND(name) \
 	ClassDB::bind_method(D_METHOD("set_" #name, "value"), &TerrainArea::set_##name); \
 	ClassDB::bind_method(D_METHOD("get_" #name), &TerrainArea::get_##name);
-	TA_BIND(perimeter_width)
+	TA_BIND(perimeter_falloff)
 	TA_BIND(perimeter_position)
 	TA_BIND(perimeter_curve)
 	TA_BIND(perimeter_inside_density)
@@ -820,7 +820,7 @@ void TerrainArea::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_gust_size", PROPERTY_HINT_RANGE, "4,250,1,or_greater,suffix:m"), "set_wind_gust_size", "get_wind_gust_size");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "wind_slot", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_wind_slot", "get_wind_slot"); // the area's row of the wind table
 	ADD_GROUP("Perimeter", "perimeter_"); // P1
-	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "perimeter_width", PROPERTY_HINT_RANGE, "0,50,0.1,or_greater,suffix:m"), "set_perimeter_width", "get_perimeter_width");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "perimeter_falloff", PROPERTY_HINT_RANGE, "0,50,0.1,or_greater,suffix:m"), "set_perimeter_falloff", "get_perimeter_falloff");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "perimeter_position", PROPERTY_HINT_ENUM, "Inside,Centered,Outside"), "set_perimeter_position", "get_perimeter_position");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "perimeter_curve", PROPERTY_HINT_EXP_EASING), "set_perimeter_curve", "get_perimeter_curve");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "perimeter_inside_density", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_perimeter_inside_density", "get_perimeter_inside_density");

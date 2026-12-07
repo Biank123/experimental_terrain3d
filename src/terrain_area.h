@@ -59,7 +59,7 @@ private:
 	float feather = 4.f; // D5: protect fades out over this many metres inside the edge
 	bool also_block_scatter = false; // D5: a protect area that is also a hole
 	// P1: the perimeter of a hole (and of a protect area's fade). Defaults = a hard hole, protect as before.
-	float perimeter_width = 0.f; // m: scatter thins out across this band (hole)
+	float perimeter_falloff = 0.f; // m: scatter thins out across this band (hole)
 	int perimeter_position = 0; // the band (and protect's feather) lies 0 inside the outline, 1 centred on it, 2 outside it
 	float perimeter_curve = 1.f; // ease() over the band
 	float perimeter_inside_density = 0.f; // 0..1: what stays inside the hole
@@ -144,7 +144,7 @@ public:
 	// P1: how far a hole's or protect area's perimeter reaches past the outline (Outside / Centered band, noise)
 	float perimeter_reach() const {
 		if (mode != 1 && mode != 2) return 0.f;
-		const float w = std::max(is_hole() ? perimeter_width : 0.f, mode == 2 ? feather : 0.f);
+		const float w = std::max(is_hole() ? perimeter_falloff : 0.f, mode == 2 ? feather : 0.f);
 		return (perimeter_position == 2 ? w : perimeter_position == 1 ? 0.5f * w : 0.f) + perimeter_noise;
 	}
 	virtual float get_bounds_margin() const { return perimeter_reach(); }
@@ -159,7 +159,7 @@ public:
 #define TA_PERIM(name, lo, hi) \
 	void set_##name(float v) { name = v < lo ? lo : (v > hi ? hi : v); notify_changed(); } \
 	float get_##name() const { return name; }
-	TA_PERIM(perimeter_width, 0.f, 1e5f)
+	TA_PERIM(perimeter_falloff, 0.f, 1e5f)
 	TA_PERIM(perimeter_curve, -1e3f, 1e3f)
 	TA_PERIM(perimeter_inside_density, 0.f, 1.f)
 	TA_PERIM(perimeter_scale, 0.f, 1.f)

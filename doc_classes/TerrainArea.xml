@@ -143,11 +143,11 @@
 		<member name="protect_strength" type="float" setter="set_protect_strength" getter="get_protect_strength" default="1.0">
 			Protect terrain only. How much of the terrain changes (mounds, dips, paths, ground paint) the area holds back: 1 = all of them, 0.5 = they come through at half strength, 0 = none. Lower it to let a road or a mound soften the sculpted ground a little instead of stopping at it.
 		</member>
-		<member name="perimeter_width" type="float" setter="set_perimeter_width" getter="get_perimeter_width" default="0.0">
-			Hole (and Protect terrain with [member also_block_scatter]). The width of the band along the outline over which the scatter thins out, so a clearing ends in a natural fringe instead of a sharp line. 0 = a hard edge. Where the band lies is [member perimeter_position]; its shape is [member perimeter_curve].
+		<member name="perimeter_falloff" type="float" setter="set_perimeter_falloff" getter="get_perimeter_falloff" default="0.0">
+			Hole (and Protect terrain with [member also_block_scatter]). Metres along the outline over which the scatter fades out, so a clearing ends in a natural fringe instead of a sharp line. 0 = a hard edge. Where the band lies is [member perimeter_position]; its shape is [member perimeter_curve].
 		</member>
 		<member name="perimeter_position" type="int" setter="set_perimeter_position" getter="get_perimeter_position" default="0">
-			Hole and Protect terrain. Where the perimeter band ([member perimeter_width] for a hole, [member feather] for protect) lies: [b]Inside[/b] the outline (the outline is where the thinning starts), [b]Centered[/b] on it, or [b]Outside[/b] it (the area stays fully clear as drawn and the scatter thins out on its way in).
+			Hole and Protect terrain. Where the perimeter band ([member perimeter_falloff] for a hole, [member feather] for protect) lies: [b]Inside[/b] the outline (the outline is where the thinning starts), [b]Centered[/b] on it, or [b]Outside[/b] it (the area stays fully clear as drawn and the scatter thins out on its way in).
 		</member>
 		<member name="perimeter_curve" type="float" setter="set_perimeter_curve" getter="get_perimeter_curve" default="1.0">
 			Hole and Protect terrain. The shape of the fade across the perimeter band. 1 = an even fade; higher = the scatter (or the protection) stays almost unchanged into the band and drops near its far side; between 0 and 1 = it drops right at the start of the band; negative = an S-shaped fade.
