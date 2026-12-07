@@ -81,9 +81,9 @@ private:
 	uint64_t outline_panel_volume_id = 0; // the volume that panel was built for
 	VBoxContainer *outline_panel = nullptr;
 	Button *outline_collapse = nullptr;
-	// whether the tools under the header are hidden, kept while the editor runs: paths (roads, rivers) start closed, the
-	// viewport handles are enough for most edits; areas start open
-	bool outline_collapsed = false;
+	// whether the tools under the header are hidden, kept while the editor runs, separately for areas and paths (roads,
+	// rivers). Both start closed: the viewport handles are enough for most edits
+	bool outline_collapsed = true;
 	bool path_tools_collapsed = true;
 	bool &tools_collapsed();
 	VBoxContainer *outline_box = nullptr; // the sections below, one per row
