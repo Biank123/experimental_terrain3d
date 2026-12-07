@@ -188,6 +188,89 @@ int main() {
 		CHECK(dens_edge < dens_core * 0.8, "edge falloff reduces density near the border");
 		printf("      cells with work: %zu of 256 (rest skipped)\n", cells_with_work);
 	}
+	// P1: hole / protect perimeter: default shapes give the old masks; band, inside density, size, noise
+	{
+		std::vector<std::pair<float, float>> circle, hole;
+		for (int i = 0; i < 48; i++) {
+			float a = i * 6.2831853f / 48;
+			circle.push_back({ 200.f + 100.f * std::cos(a), 200.f + 100.f * std::sin(a) });
+			hole.push_back({ 200.f + 30.f * std::cos(a), 200.f + 30.f * std::sin(a) });
+		}
+		auto same_mask = [](const Mask &a, const Mask &b) {
+			Hasher ha, hb;
+			hash_mask(ha, &a);
+			hash_mask(hb, &b);
+			return a.v == b.v && a.w == b.w && a.h == b.h && a.x0 == b.x0 && a.z0 == b.z0 && ha.h == hb.h;
+		};
+		EdgeShape hard; // a hole as before
+		EdgeShape prot;
+		prot.width = 4.f; // a protect area's default feather
+		CHECK(same_mask(*build_edge_mask(hole, hard), *build_mask(hole, 0.f)) && same_mask(*build_edge_mask(hole, prot), *build_mask(hole, 4.f)),
+				"perimeter: default settings give the old hole and protect masks texel for texel (same cache key)");
+		EdgeShape half = prot;
+		half.strength = 0.5f;
+		auto hm = build_edge_mask(hole, half);
+		CHECK(std::abs(hm->sample(200.f, 200.f) - 0.5f) < 0.01f, "perimeter: protect strength 0.5 blocks half inside");
+
+		// density and size per ring around the hole's centre
+		auto rings = [&](const EdgeShape &e, double *dens, double *scl) {
+			Scene vs = scene;
+			vs.region = build_mask(circle, 0.f);
+			vs.holes.push_back(build_edge_mask(hole, e));
+			const int R = 10; // rings of 10 m: 0-10, 10-20, ... 90-100
+			std::vector<double> n(R, 0.0), s(R, 0.0);
+			for (int cz = 0; cz < 16; cz++)
+				for (int cx = 0; cx < 16; cx++) {
+					CellGenerator g(vs);
+					CellResult r = g.generate(cx, cz);
+					for (auto &in : r.per_layer[2]) { // grass: dense, no spacing between layers in the way
+						float dx = in.gx - 200.f, dz = in.gz - 200.f;
+						int k = (int)(std::sqrt(dx * dx + dz * dz) / 10.f);
+						if (k >= R) continue;
+						n[k] += 1.0;
+						s[k] += std::sqrt(in.b[0] * in.b[0] + in.b[1] * in.b[1] + in.b[2] * in.b[2]);
+					}
+				}
+			for (int k = 0; k < R; k++) {
+				dens[k] = n[k] / (3.14159 * (100.0 * (k + 1) * (k + 1) - 100.0 * k * k));
+				scl[k] = n[k] > 0 ? s[k] / n[k] : 0.0;
+			}
+		};
+		double d0[10], s0[10], d1[10], s1[10], d2[10], s2[10];
+		rings(hard, d0, s0);
+		EdgeShape out;
+		out.width = 20.f;
+		out.position = 2; // the band lies at 30-50 m
+		rings(out, d1, s1);
+		printf("      hard hole: density 0-30 m %.3f %.3f %.3f, 30-60 m %.3f %.3f %.3f\n", d0[0], d0[1], d0[2], d0[3], d0[4], d0[5]);
+		printf("      outside band 20 m: 0-30 m %.3f %.3f %.3f, 30-60 m %.3f %.3f %.3f\n", d1[0], d1[1], d1[2], d1[3], d1[4], d1[5]);
+		CHECK(d1[0] + d1[1] == 0.0 && d1[2] < d0[3] * 0.05, "perimeter outside: the hole stays clear as drawn");
+		CHECK(d1[3] < d1[4] && d1[4] < d1[5] * 0.9 && d1[3] < d0[3] * 0.6, "perimeter outside: density rises across the band (30-50 m)");
+		CHECK(std::abs(d1[7] - d0[7]) < d0[7] * 0.05, "perimeter: no change beyond the band");
+		EdgeShape thin = out;
+		thin.cut = 1.f - 0.3f; // inside density 0.3
+		rings(thin, d2, s2);
+		printf("      inside density 0.3: density 0-20 m %.3f (outside %.3f)\n", (d2[0] + d2[1]) / 2, d2[7]);
+		// thinned before the spacing test, so fewer candidates clash with neighbours: a little more than 30% stays
+		const double kept = (d2[0] + d2[1]) / 2 / d2[7];
+		CHECK(kept > 0.25 && kept < 0.45, "perimeter: inside density 0.3 keeps 30-45% inside the hole (spacing lets a few more through)");
+		thin.scale_in = 0.5f; // (smaller grass also packs closer: spacing follows size)
+		rings(thin, d2, s2);
+		printf("      + size 0.5: size inside %.2f vs %.2f\n", (s2[0] + s2[1]) / 2, s2[7]);
+		CHECK(std::abs((s2[0] + s2[1]) / 2 - 0.5 * s2[7]) < 0.08 * s2[7] && s2[3] < s2[6] && s2[3] > s2[1], "perimeter: instances are half size inside, growing back across the band");
+
+		EdgeShape wob;
+		wob.noise = 3.f;
+		auto wm = build_edge_mask(hole, wob);
+		int differ = 0, bad = 0;
+		for (float a = 0.f; a < 6.283f; a += 0.01f) {
+			float r = 30.f;
+			if ((wm->sample(200.f + r * std::cos(a), 200.f + r * std::sin(a)) > 0.5f) != (hm->sample(200.f + r * std::cos(a), 200.f + r * std::sin(a)) > 0.f)) differ++;
+			if (wm->sample(200.f + 20.f * std::cos(a), 200.f + 20.f * std::sin(a)) < 1.f || wm->sample(200.f + 40.f * std::cos(a), 200.f + 40.f * std::sin(a)) > 0.f) bad++;
+		}
+		CHECK(differ > 50 && bad == 0, "perimeter noise: the edge wobbles near the outline, within the noise distance");
+		CHECK(std::abs(ease_curve(0.25f, 1.f) - 0.25f) < 1e-6f && ease_curve(0.25f, 2.f) < 0.25f && ease_curve(0.25f, 0.5f) > 0.25f, "perimeter curve: ease like Godot's");
+	}
 	// B6: write record (what the scatter wrote, hand-painted detection, leftovers, sidecar text format)
 	{
 		WriteRecord r;

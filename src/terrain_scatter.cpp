@@ -1545,7 +1545,8 @@ static std::set<std::string> names_set(const PackedStringArray &p_names, const S
 
 // S2: the same outline, falloff and options give the same mask, so one built for an earlier snapshot is reused while any
 // snapshot still holds it (rasterising a large area with its distance field took about 70 ms). Main thread only.
-std::shared_ptr<const sc::Mask> mask_from_volume(const TerrainArea *v, float p_falloff, bool p_distance = false) {
+// p_shape (P1): a hole's or protect area's perimeter (p_falloff and p_distance are then unused)
+std::shared_ptr<const sc::Mask> mask_from_volume(const TerrainArea *v, float p_falloff, bool p_distance = false, const sc::EdgeShape *p_shape = nullptr) {
 	static std::unordered_map<uint64_t, std::weak_ptr<const sc::Mask>> built;
 	PackedVector2Array poly = v->get_polygon_xz();
 	std::vector<std::pair<float, float>> pts;
@@ -1555,16 +1556,40 @@ std::shared_ptr<const sc::Mask> mask_from_volume(const TerrainArea *v, float p_f
 	h.vec(pts);
 	h.f(p_falloff);
 	h.i(p_distance ? 1 : 0);
+	if (p_shape) {
+		for (float f : { p_shape->width, p_shape->curve, p_shape->noise, p_shape->noise_scale, p_shape->strength, p_shape->cut, p_shape->scale_in }) h.f(f);
+		h.i(p_shape->position);
+		h.word(p_shape->seed);
+	}
 	auto it = built.find(h.h);
 	if (it != built.end()) {
 		if (std::shared_ptr<const sc::Mask> m = it->second.lock()) return m;
 	}
-	std::shared_ptr<const sc::Mask> m = sc::build_mask(pts, p_falloff, 0.5f, p_distance);
+	std::shared_ptr<const sc::Mask> m = p_shape ? sc::build_edge_mask(pts, *p_shape, 0.5f) : sc::build_mask(pts, p_falloff, 0.5f, p_distance);
 	if (built.size() > 256) { // forget masks nothing holds any more
 		for (auto e = built.begin(); e != built.end();) e = e->second.expired() ? built.erase(e) : std::next(e);
 	}
 	built[h.h] = m;
 	return m;
+}
+
+// P1: the perimeter of a hole (what it does to scatter) or of a protect area (its feather). The defaults give the
+// masks of before: a hard hole, protect fading over `feather` inside the outline.
+static sc::EdgeShape edge_shape_of(const TerrainArea *v, bool p_hole) {
+	sc::EdgeShape e;
+	e.position = v->get_perimeter_position();
+	e.curve = v->get_perimeter_curve();
+	e.noise = v->get_perimeter_noise();
+	e.noise_scale = v->get_perimeter_noise_scale();
+	if (p_hole) {
+		e.width = v->get_perimeter_width();
+		e.cut = 1.f - v->get_perimeter_inside_density();
+		e.scale_in = v->get_perimeter_scale();
+	} else {
+		e.width = v->get_feather();
+		e.strength = v->get_protect_strength();
+	}
+	return e;
 }
 
 // D3: a path's centre line as the core needs it. With p_terrain the target heights are worked out on it (the terrain
@@ -1982,7 +2007,8 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 	}
 	std::vector<std::shared_ptr<const sc::Mask>> holes;
 	for (TerrainArea *v : neg) {
-		auto m = mask_from_volume(v, 0.f);
+		const sc::EdgeShape es = edge_shape_of(v, true);
+		auto m = mask_from_volume(v, 0.f, false, &es);
 		if (!m) continue;
 		if (v->get_affect_all_layers()) holes.push_back(m);
 		else snap->layer_holes.push_back({ m, names_set(v->get_affected_layers(), String()) });
@@ -4080,7 +4106,8 @@ std::vector<std::shared_ptr<const sc::Mask>> TerrainScatter::collect_protect_mas
 	for (TerrainScatter *ts : nodes) {
 		for (TerrainArea *v : ts->find_volumes()) {
 			if (!v->get_enabled() || !v->is_protect() || !seen.insert(v->get_instance_id()).second) continue;
-			auto m = mask_from_volume(v, v->get_feather());
+			const sc::EdgeShape es = edge_shape_of(v, false);
+			auto m = mask_from_volume(v, v->get_feather(), false, &es);
 			if (!m) continue;
 			out.push_back(m);
 			if (v->get_affect_all_layers()) {

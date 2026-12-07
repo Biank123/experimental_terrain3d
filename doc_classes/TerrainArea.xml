@@ -140,6 +140,30 @@
 		<member name="also_block_scatter" type="bool" setter="set_also_block_scatter" getter="get_also_block_scatter" default="false">
 			Protect terrain only. Also acts as a Hole: nothing is scattered inside.
 		</member>
+		<member name="protect_strength" type="float" setter="set_protect_strength" getter="get_protect_strength" default="1.0">
+			Protect terrain only. How much of the terrain changes (mounds, dips, paths, ground paint) the area holds back: 1 = all of them, 0.5 = they come through at half strength, 0 = none. Lower it to let a road or a mound soften the sculpted ground a little instead of stopping at it.
+		</member>
+		<member name="perimeter_width" type="float" setter="set_perimeter_width" getter="get_perimeter_width" default="0.0">
+			Hole (and Protect terrain with [member also_block_scatter]). The width of the band along the outline over which the scatter thins out, so a clearing ends in a natural fringe instead of a sharp line. 0 = a hard edge. Where the band lies is [member perimeter_position]; its shape is [member perimeter_curve].
+		</member>
+		<member name="perimeter_position" type="int" setter="set_perimeter_position" getter="get_perimeter_position" default="0">
+			Hole and Protect terrain. Where the perimeter band ([member perimeter_width] for a hole, [member feather] for protect) lies: [b]Inside[/b] the outline (the outline is where the thinning starts), [b]Centered[/b] on it, or [b]Outside[/b] it (the area stays fully clear as drawn and the scatter thins out on its way in).
+		</member>
+		<member name="perimeter_curve" type="float" setter="set_perimeter_curve" getter="get_perimeter_curve" default="1.0">
+			Hole and Protect terrain. The shape of the fade across the perimeter band. 1 = an even fade; higher = the scatter (or the protection) stays almost unchanged into the band and drops near its far side; between 0 and 1 = it drops right at the start of the band; negative = an S-shaped fade.
+		</member>
+		<member name="perimeter_inside_density" type="float" setter="set_perimeter_inside_density" getter="get_perimeter_inside_density" default="0.0">
+			Hole (and Protect terrain with [member also_block_scatter]). How much of the scatter stays inside the hole: 0 = nothing (a clearing), 0.25 = a quarter of it (a thinned stand). The band fades from full density to this.
+		</member>
+		<member name="perimeter_scale" type="float" setter="set_perimeter_scale" getter="get_perimeter_scale" default="1.0">
+			Hole (and Protect terrain with [member also_block_scatter]). The size of the instances at the inner side of the perimeter band and inside the hole, as a multiple of their normal size: 0.5 = half as big. The size changes gradually across the band, so trees get smaller toward a clearing. 1 = no change.
+		</member>
+		<member name="perimeter_noise" type="float" setter="set_perimeter_noise" getter="get_perimeter_noise" default="0.0">
+			Hole and Protect terrain. Metres the perimeter wobbles in and out, so the edge of a clearing (or of the protection) follows a natural line instead of the drawn one. Works with a hard edge too.
+		</member>
+		<member name="perimeter_noise_scale" type="float" setter="set_perimeter_noise_scale" getter="get_perimeter_noise_scale" default="8.0">
+			Hole and Protect terrain. The size of the wobbles of [member perimeter_noise], in metres: small = a ragged edge, large = broad bays and points.
+		</member>
 		<member name="affect_all_layers" type="bool" setter="set_affect_all_layers" getter="get_affect_all_layers" default="true">
 			Hole, Protect terrain and Patch. On: the area affects every layer. Off: only the layers ticked in [member affected_layers].
 		</member>

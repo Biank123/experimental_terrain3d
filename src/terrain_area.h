@@ -9,6 +9,7 @@
 #include <godot_cpp/variant/packed_vector3_array.hpp>
 #include <godot_cpp/variant/string.hpp>
 
+#include <algorithm>
 #include <memory>
 #include <vector>
 
@@ -57,6 +58,15 @@ private:
 	int mode = 0; // D5: 0 Scatter, 1 Hole, 2 Protect terrain, 3 Sculpt (E1), 4 Patch (a hole for the picked layers + its profile)
 	float feather = 4.f; // D5: protect fades out over this many metres inside the edge
 	bool also_block_scatter = false; // D5: a protect area that is also a hole
+	// P1: the perimeter of a hole (and of a protect area's fade). Defaults = a hard hole, protect as before.
+	float perimeter_width = 0.f; // m: scatter thins out across this band (hole)
+	int perimeter_position = 0; // the band (and protect's feather) lies 0 inside the outline, 1 centred on it, 2 outside it
+	float perimeter_curve = 1.f; // ease() over the band
+	float perimeter_inside_density = 0.f; // 0..1: what stays inside the hole
+	float perimeter_scale = 1.f; // 0..1: size of what still grows at the inner side of the band and inside
+	float perimeter_noise = 0.f; // m: the band wobbles in and out
+	float perimeter_noise_scale = 8.f; // m
+	float protect_strength = 1.f; // 0..1: how much of the terrain changes a protect area blocks
 	// hole and protect: for every layer, or only for the ones in affected_layers (names, "<node>/<layer>" for other nodes)
 	bool affect_all_layers = true;
 	PackedStringArray affected_layers;
@@ -131,15 +141,34 @@ public:
 	// D3: a TerrainPath (open centre line) rather than an area
 	bool is_path() const { return path_node; }
 	// D3: extra metres around the curve that its footprint covers (a path's width and shoulders)
-	virtual float get_bounds_margin() const { return 0.f; }
+	// P1: how far a hole's or protect area's perimeter reaches past the outline (Outside / Centered band, noise)
+	float perimeter_reach() const {
+		if (mode != 1 && mode != 2) return 0.f;
+		const float w = std::max(is_hole() ? perimeter_width : 0.f, mode == 2 ? feather : 0.f);
+		return (perimeter_position == 2 ? w : perimeter_position == 1 ? 0.5f * w : 0.f) + perimeter_noise;
+	}
+	virtual float get_bounds_margin() const { return perimeter_reach(); }
 	// D3: whether the points follow the terrain (a path with "follow curve" heights keeps its own Y)
 	virtual bool auto_drape() const { return true; }
 	// P2: called by reset_to_circle after the new points are in, before draping (a path makes them smooth)
 	virtual void on_shape_reset() {}
 	void set_feather(float v) { feather = v < 0.f ? 0.f : v; notify_changed(); }
 	float get_feather() const { return feather; }
-	void set_also_block_scatter(bool v) { also_block_scatter = v; update_gizmos(); notify_changed(); }
+	void set_also_block_scatter(bool v) { also_block_scatter = v; update_gizmos(); notify_property_list_changed(); notify_changed(); }
 	bool get_also_block_scatter() const { return also_block_scatter; }
+#define TA_PERIM(name, lo, hi) \
+	void set_##name(float v) { name = v < lo ? lo : (v > hi ? hi : v); notify_changed(); } \
+	float get_##name() const { return name; }
+	TA_PERIM(perimeter_width, 0.f, 1e5f)
+	TA_PERIM(perimeter_curve, -1e3f, 1e3f)
+	TA_PERIM(perimeter_inside_density, 0.f, 1.f)
+	TA_PERIM(perimeter_scale, 0.f, 1.f)
+	TA_PERIM(perimeter_noise, 0.f, 1e4f)
+	TA_PERIM(perimeter_noise_scale, 0.1f, 1e5f)
+	TA_PERIM(protect_strength, 0.f, 1.f)
+#undef TA_PERIM
+	void set_perimeter_position(int v) { perimeter_position = v < 0 ? 0 : (v > 2 ? 2 : v); notify_changed(); }
+	int get_perimeter_position() const { return perimeter_position; }
 	void set_affect_all_layers(bool v);
 	bool get_affect_all_layers() const { return affect_all_layers; }
 	void set_affected_layers(const PackedStringArray &v) { affected_layers = v; notify_changed(); refresh_warnings(); }

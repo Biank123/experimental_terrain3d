@@ -522,6 +522,15 @@ void TerrainArea::_validate_property(PropertyInfo &p_property) const {
 	else if (n == StringName("profile")) hide = mode != 0 && mode != 4;
 	else if (n == StringName("feather")) hide = mode != 2 && mode != 3;
 	else if (n == StringName("also_block_scatter")) hide = mode != 2;
+	// P1: the band's place and shape apply to a hole and to protect's feather; its width and what it does to scatter
+	// only where the area blocks scatter
+	else if (n == StringName("perimeter_position") || n == StringName("perimeter_curve") || n == StringName("perimeter_noise") || n == StringName("perimeter_noise_scale")) hide = (mode != 1 && mode != 2) || path_node;
+	else if (n == StringName("perimeter_width") || n == StringName("perimeter_inside_density") || n == StringName("perimeter_scale")) hide = !is_hole();
+	else if (n == StringName("protect_strength")) hide = !is_protect();
+	else if (n == StringName("Perimeter") && p_property.usage == PROPERTY_USAGE_GROUP) {
+		if ((mode != 1 && mode != 2) || path_node) p_property.usage = PROPERTY_USAGE_NONE;
+		return;
+	}
 	else if (n == StringName("affect_all_layers")) hide = mode != 1 && mode != 2 && mode != 4;
 	else if (n == StringName("affected_layers")) hide = !picks_layers();
 	else if (n == StringName("amount") || n == StringName("apply_order") || n == StringName("clip_to_outline") || n == StringName("respect_protect") || n == StringName("add_regions") || n == StringName("fill_tool")) hide = mode != 3 || path_node;
@@ -697,6 +706,18 @@ void TerrainArea::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_feather"), &TerrainArea::get_feather);
 	ClassDB::bind_method(D_METHOD("set_also_block_scatter", "enabled"), &TerrainArea::set_also_block_scatter);
 	ClassDB::bind_method(D_METHOD("get_also_block_scatter"), &TerrainArea::get_also_block_scatter);
+#define TA_BIND(name) \
+	ClassDB::bind_method(D_METHOD("set_" #name, "value"), &TerrainArea::set_##name); \
+	ClassDB::bind_method(D_METHOD("get_" #name), &TerrainArea::get_##name);
+	TA_BIND(perimeter_width)
+	TA_BIND(perimeter_position)
+	TA_BIND(perimeter_curve)
+	TA_BIND(perimeter_inside_density)
+	TA_BIND(perimeter_scale)
+	TA_BIND(perimeter_noise)
+	TA_BIND(perimeter_noise_scale)
+	TA_BIND(protect_strength)
+#undef TA_BIND
 	ClassDB::bind_method(D_METHOD("set_negative", "negative"), &TerrainArea::set_negative);
 	ClassDB::bind_method(D_METHOD("get_negative"), &TerrainArea::get_negative);
 	ClassDB::bind_method(D_METHOD("set_edge_falloff", "metres"), &TerrainArea::set_edge_falloff);
@@ -723,6 +744,7 @@ void TerrainArea::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "negative", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_negative", "get_negative"); // pre-D5 scenes
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "feather", PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"), "set_feather", "get_feather");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "also_block_scatter"), "set_also_block_scatter", "get_also_block_scatter");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "protect_strength", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_protect_strength", "get_protect_strength");
 	ClassDB::bind_method(D_METHOD("set_affect_all_layers", "enabled"), &TerrainArea::set_affect_all_layers);
 	ClassDB::bind_method(D_METHOD("get_affect_all_layers"), &TerrainArea::get_affect_all_layers);
 	ClassDB::bind_method(D_METHOD("set_affected_layers", "names"), &TerrainArea::set_affected_layers);
@@ -797,6 +819,14 @@ void TerrainArea::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_gust_strength", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_wind_gust_strength", "get_wind_gust_strength");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "wind_gust_size", PROPERTY_HINT_RANGE, "4,250,1,or_greater,suffix:m"), "set_wind_gust_size", "get_wind_gust_size");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "wind_slot", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_wind_slot", "get_wind_slot"); // the area's row of the wind table
+	ADD_GROUP("Perimeter", "perimeter_"); // P1
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "perimeter_width", PROPERTY_HINT_RANGE, "0,50,0.1,or_greater,suffix:m"), "set_perimeter_width", "get_perimeter_width");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "perimeter_position", PROPERTY_HINT_ENUM, "Inside,Centered,Outside"), "set_perimeter_position", "get_perimeter_position");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "perimeter_curve", PROPERTY_HINT_EXP_EASING), "set_perimeter_curve", "get_perimeter_curve");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "perimeter_inside_density", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_perimeter_inside_density", "get_perimeter_inside_density");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "perimeter_scale", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_perimeter_scale", "get_perimeter_scale");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "perimeter_noise", PROPERTY_HINT_RANGE, "0,10,0.05,or_greater,suffix:m"), "set_perimeter_noise", "get_perimeter_noise");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "perimeter_noise_scale", PROPERTY_HINT_RANGE, "0.5,100,0.5,or_greater,suffix:m"), "set_perimeter_noise_scale", "get_perimeter_noise_scale");
 	ADD_GROUP("Fill", "");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "fill_tool", PROPERTY_HINT_ENUM, "None,Raise,Height,Smooth,Slope"), "set_fill_tool", "get_fill_tool");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "fill_height", PROPERTY_HINT_RANGE, "-500,500,0.01,or_greater,or_less,suffix:m"), "set_fill_height", "get_fill_height");
