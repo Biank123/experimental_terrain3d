@@ -186,10 +186,13 @@
 			Hold all automatic re-scattering. Edits are remembered; when you turn this off, everything that changed is re-scattered once at full density. Work already queued finishes, and [code]scatter_all_now[/code] still works while paused. The node shows a warning icon while this is on so it is not forgotten.
 		</member>
 		<member name="preview_while_dragging" type="bool" setter="set_preview_while_dragging" getter="get_preview_while_dragging" default="true">
-			While you drag a slider or a volume handle (changes arriving less than about 0.35 s apart), scatter at [member preview_density] so the view stays responsive. When you stop for [member preview_settle_seconds], the affected cells are scattered again at full density. A single edit is never previewed. Preview placement differs from the final one because the candidate grid changes with density.
+			While you drag a slider (or an area, with [member area_preview_while_dragging] on; changes arriving less than about 0.35 s apart), scatter at [member preview_density] so the view stays responsive. When you stop for [member preview_settle_seconds], the affected cells are scattered again at full density. A single edit is never previewed. Preview placement differs from the final one because the candidate grid changes with density.
+		</member>
+		<member name="area_preview_while_dragging" type="bool" setter="set_area_preview_while_dragging" getter="get_area_preview_while_dragging" default="false">
+			Update an area or path live while you move, resize or reshape it (its handles, the move gizmo, its sliders). Off: what it scatters, cuts or paints is redone once, when you stop for [member debounce_seconds], so the drag stays smooth. On: it keeps updating while you drag, at [member preview_density] when [member preview_while_dragging] is on. A paint area's update rebuilds a copy of the whole terrain (all regions, with every path carved again), which takes a few hundred milliseconds on a large terrain.
 		</member>
 		<member name="paint_preview_while_dragging" type="bool" setter="set_paint_preview_while_dragging" getter="get_paint_preview_while_dragging" default="false">
-			Redo a paint area's terrain changes (sculpting, texture, colour) while you drag, move or scale it. Off: they are redone once you stop for [member debounce_seconds], so the drag stays smooth. Every update rebuilds a copy of the whole terrain (all regions, with every path carved again), which takes a few hundred milliseconds on a large terrain.
+			Deprecated, use [member area_preview_while_dragging] (this was its first name, for paint areas only).
 		</member>
 		<member name="preview_density" type="float" setter="set_preview_density" getter="get_preview_density" default="0.25">
 			Fraction of every layer's [code]density[/code] used for previews. 0.25 means a quarter of the candidates. Spacing, slope, texture and avoid rules still apply.

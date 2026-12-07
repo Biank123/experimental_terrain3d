@@ -1216,11 +1216,11 @@ void TerrainScatter::on_volume_changed(Object *p_volume) {
 		if (v->is_protect() || was_protect) dirty_other_nodes(cells_of(all), "a protect-terrain area changed");
 		if (rit != volume_records.end()) rit->second.mode = v->get_mode();
 	}
-	// with previews on, a dragged volume keeps updating (throttle, like settings) instead of waiting for the drag to end
-	// A paint area is not redone while it is dragged unless asked: every run starts from a copy of the whole terrain
-	// (heights, paint, every path carved again), about 330 ms on a 126-region terrain, so the drag would stutter. It is
-	// redone once the changes stop for debounce_seconds.
-	if (v->is_sculpt() && !paint_preview_while_dragging) dirty_timer = debounce_seconds;
+	// An area or path is not redone while it is moved or resized unless asked (area_preview_while_dragging): it is redone
+	// once the changes stop for debounce_seconds, so the drag stays smooth. A paint area's run starts from a copy of the
+	// whole terrain (heights, paint, every path carved again), about 330 ms on a 126-region terrain. With it on, a dragged
+	// area keeps updating (throttled, at preview density with preview_while_dragging).
+	if (!area_preview_while_dragging) dirty_timer = debounce_seconds;
 	else if (preview_while_dragging) dirty_timer = was_empty ? SETTINGS_THROTTLE_SEC : std::min(dirty_timer, SETTINGS_THROTTLE_SEC);
 	else dirty_timer = debounce_seconds;
 	if ((rules & 4) && !(rules & 2)) dirty_other_nodes(cells_of(all), "a path's layer rules changed"); // rules for later nodes' layers
@@ -4293,8 +4293,11 @@ void TerrainScatter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_pause_updates"), &TerrainScatter::get_pause_updates);
 	ClassDB::bind_method(D_METHOD("set_preview_while_dragging", "enabled"), &TerrainScatter::set_preview_while_dragging);
 	ClassDB::bind_method(D_METHOD("get_preview_while_dragging"), &TerrainScatter::get_preview_while_dragging);
-	ClassDB::bind_method(D_METHOD("set_paint_preview_while_dragging", "enabled"), &TerrainScatter::set_paint_preview_while_dragging);
-	ClassDB::bind_method(D_METHOD("get_paint_preview_while_dragging"), &TerrainScatter::get_paint_preview_while_dragging);
+	ClassDB::bind_method(D_METHOD("set_area_preview_while_dragging", "enabled"), &TerrainScatter::set_area_preview_while_dragging);
+	ClassDB::bind_method(D_METHOD("get_area_preview_while_dragging"), &TerrainScatter::get_area_preview_while_dragging);
+	// the same setting under its first name (paint areas only, never in a release): scenes that saved it still load
+	ClassDB::bind_method(D_METHOD("set_paint_preview_while_dragging", "enabled"), &TerrainScatter::set_area_preview_while_dragging);
+	ClassDB::bind_method(D_METHOD("get_paint_preview_while_dragging"), &TerrainScatter::get_area_preview_while_dragging);
 	ClassDB::bind_method(D_METHOD("set_preview_density", "fraction"), &TerrainScatter::set_preview_density);
 	ClassDB::bind_method(D_METHOD("get_preview_density"), &TerrainScatter::get_preview_density);
 	ClassDB::bind_method(D_METHOD("set_preview_settle_seconds", "seconds"), &TerrainScatter::set_preview_settle_seconds);
@@ -4372,7 +4375,8 @@ void TerrainScatter::_bind_methods() {
 	ADD_GROUP("Live updates", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "pause_updates"), "set_pause_updates", "get_pause_updates");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "preview_while_dragging"), "set_preview_while_dragging", "get_preview_while_dragging");
-	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "paint_preview_while_dragging"), "set_paint_preview_while_dragging", "get_paint_preview_while_dragging");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "area_preview_while_dragging"), "set_area_preview_while_dragging", "get_area_preview_while_dragging");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "paint_preview_while_dragging", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "set_paint_preview_while_dragging", "get_paint_preview_while_dragging");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "preview_density", PROPERTY_HINT_RANGE, "0.02,1,0.01"), "set_preview_density", "get_preview_density");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "preview_settle_seconds", PROPERTY_HINT_RANGE, "0.1,3,0.05,suffix:s"), "set_preview_settle_seconds", "get_preview_settle_seconds");
 	ADD_GROUP("Performance", "");

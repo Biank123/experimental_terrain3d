@@ -140,7 +140,7 @@ private:
 	// B3: pause + low-density preview while a value is being dragged.
 	bool paused = false; // pause_updates: changes are remembered (dirty) but nothing is re-scattered until unpaused
 	bool preview_while_dragging = true;
-	bool paint_preview_while_dragging = false; // paint areas: recomputed while dragged (each run copies the whole terrain)
+	bool area_preview_while_dragging = false; // areas and paths: re-scattered while moved or resized (paint areas copy the whole terrain each run)
 	float preview_density = 0.25f; // fraction of the normal density used for previews
 	float preview_settle_seconds = 0.6f; // quiet time after the last change before the full-density pass
 	bool use_preview = false; // the next batches are generated at preview density
@@ -563,8 +563,8 @@ public:
 	bool get_pause_updates() const { return paused; }
 	void set_preview_while_dragging(bool v) { preview_while_dragging = v; if (!v && !preview_cells.empty() && !paused) leave_preview(); }
 	bool get_preview_while_dragging() const { return preview_while_dragging; }
-	void set_paint_preview_while_dragging(bool v) { paint_preview_while_dragging = v; }
-	bool get_paint_preview_while_dragging() const { return paint_preview_while_dragging; }
+	void set_area_preview_while_dragging(bool v) { area_preview_while_dragging = v; }
+	bool get_area_preview_while_dragging() const { return area_preview_while_dragging; }
 	void set_preview_density(float v) { preview_density = v < 0.02f ? 0.02f : (v > 1.f ? 1.f : v); }
 	float get_preview_density() const { return preview_density; }
 	void set_preview_settle_seconds(float v) { preview_settle_seconds = v < 0.1f ? 0.1f : v; }
