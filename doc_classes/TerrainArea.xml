@@ -171,7 +171,7 @@
 			Internal. The footprint this volume last scattered, so moving or shrinking it can clear what it left behind.
 		</member>
 		<member name="amount" type="float" setter="set_amount" getter="get_amount" default="1.0">
-			Scales what this area does to the heights: 1 as painted, 0.5 half, 0 off, -1 upside down (hills become pits), up to 2. Paint strokes are not scaled.
+			Scales what this area does to the heights: 1 as painted, 0.5 half, 0 off, -1 upside down (hills become pits). The slider goes from -10 to 10; type a larger value to go further (up to 1000): a stroke that raises the ground 5 m becomes a 150 m mountain at 30, steeper in the same proportion. Paint strokes are not scaled.
 		</member>
 		<member name="apply_order" type="int" setter="set_apply_order" getter="get_apply_order" default="0">
 			[b]Before paths[/b]: roads and rivers are carved into the area's ground and their textures cover its paint. [b]After paths[/b]: the area works on top of what the paths carved, and its textures cover theirs.

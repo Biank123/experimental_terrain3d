@@ -756,7 +756,9 @@ void SculptPanel::setup(TerrainArea *p_area) {
 	add_child(memnew(HSeparator));
 	HFlowContainer *g = memnew(HFlowContainer);
 	add_child(g);
-	amount = add_slider(g, "Amount", "", -2.0, 2.0, 0.01, "Scales everything this area does to the heights: 1 as painted, 0.5 half, 0 off, -1 upside down.");
+	amount = add_slider(g, "Amount", "", -10.0, 10.0, 0.01, "Scales everything this area does to the heights: 1 as painted, 0.5 half, 0 off, -1 upside down. Type a value for more (up to 1000): a stroke painted once can be raised into a mountain.");
+	amount->set_allow_greater(true); // as the inspector's (TerrainArea.amount): the slider's range, typed values beyond
+	amount->set_allow_lesser(true);
 	amount->connect("value_changed", callable_mp(this, &SculptPanel::on_amount));
 	order = memnew(OptionButton);
 	order->add_item("Before paths");

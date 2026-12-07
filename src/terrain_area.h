@@ -150,7 +150,8 @@ public:
 	std::shared_ptr<SculptCache> sculpt_cache;
 	sc::SculptRect sculpt_reserve; // vertices the field must also cover (a stroke being painted)
 	bool sculpt_reserve_control = false, sculpt_reserve_color = false;
-	void set_amount(float v) { amount = v < -2.f ? -2.f : (v > 2.f ? 2.f : v); notify_changed(); }
+	// typed values may go past the slider (a stroke scaled up into a mountain); the bound only stops a typo going to infinity
+	void set_amount(float v) { amount = v < -1000.f ? -1000.f : (v > 1000.f ? 1000.f : v); notify_changed(); }
 	float get_amount() const { return amount; }
 	void set_apply_order(int v) { apply_order = v == 1 ? 1 : 0; notify_changed(); }
 	int get_apply_order() const { return apply_order; }

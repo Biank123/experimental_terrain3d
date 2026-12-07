@@ -763,7 +763,7 @@ void TerrainArea::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("add_stroke", "tool", "points", "settings"), &TerrainArea::add_stroke, DEFVAL(Dictionary()));
 	ClassDB::bind_method(D_METHOD("clear_strokes"), &TerrainArea::clear_strokes);
 	ClassDB::bind_method(D_METHOD("outline_from_strokes"), &TerrainArea::outline_from_strokes);
-	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "amount", PROPERTY_HINT_RANGE, "-2,2,0.01"), "set_amount", "get_amount");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "amount", PROPERTY_HINT_RANGE, "-10,10,0.01,or_less,or_greater"), "set_amount", "get_amount");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "apply_order", PROPERTY_HINT_ENUM, "Before paths,After paths"), "set_apply_order", "get_apply_order");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "clip_to_outline"), "set_clip_to_outline", "get_clip_to_outline");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "respect_protect"), "set_respect_protect", "get_respect_protect");
