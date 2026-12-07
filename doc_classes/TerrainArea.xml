@@ -231,7 +231,13 @@
 			How far the strokes were moved with the outline's centre handle (local X and Z).
 		</member>
 		<member name="strokes" type="Array" setter="set_strokes" getter="get_strokes" default="[]">
-			The strokes, one [PackedByteArray] each. Edit them by painting or with [method add_stroke].
+			The strokes, one [PackedByteArray] each. Edit them by painting or with [method add_stroke]. When the TerrainScatter has a data folder ([member TerrainScatter.data_directory], or the Terrain3D data directory), they are saved in [code]scatter_strokes_&lt;area_uid&gt;.dat[/code] there when the scene is saved, not in the scene: collapsed strokes can be hundreds of megabytes as scene text.
+		</member>
+		<member name="area_uid" type="String" setter="set_area_uid" getter="get_area_uid" default="&quot;&quot;">
+			Names this area's strokes file. Set when the strokes are first saved; a copy of the area gets its own.
+		</member>
+		<member name="strokes_in_file" type="bool" setter="set_strokes_in_file" getter="get_strokes_in_file" default="false">
+			Whether the saved scene keeps this area's strokes in its strokes file (see [member strokes]).
 		</member>
 		<member name="wind_direction" type="float" setter="set_wind_direction" getter="get_wind_direction" default="0.0">
 			Scatter and Patch. The compass direction the wind comes from, in degrees: 0 from the north (-Z), 90 from the east (+X), 180 from the south, -90 from the west (the same as Sky3D's [code]wind_direction[/code]). Moves this area's layers with [member ScatterLayer.wind_enabled]; a change shows at once, without re-scattering. Read only while [member wind_follow_sky3d] is on.

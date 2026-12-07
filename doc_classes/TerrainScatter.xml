@@ -161,6 +161,9 @@
 		</method>
 	</methods>
 	<members>
+		<member name="data_directory" type="String" setter="set_data_directory" getter="get_data_directory" default="&quot;&quot;">
+			The folder for this node's own data files: the scatter record, the terrain changes, the ground paint and colour, and the paint strokes of its Paint areas (written when the scene is saved, so the scene file stays small). Empty = the Terrain3D data directory, where they always were. Changing it moves the existing files to the new folder.
+		</member>
 		<member name="terrain_path" type="NodePath" setter="set_terrain_path" getter="get_terrain_path" default="NodePath(&quot;&quot;)">
 			The Terrain3D node to scatter on. A node you just added finds the first Terrain3D in the scene by itself; set it by hand if there are several.
 		</member>

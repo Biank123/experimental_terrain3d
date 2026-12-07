@@ -516,6 +516,14 @@ public:
 
 	void set_terrain_path(const NodePath &p) { terrain_path = p; record_loaded = false; connect_terrain(); refresh_warnings(); }
 	NodePath get_terrain_path() const { return terrain_path; }
+	// P2: the folder of this node's own files (scatter record, terrain changes, ground paint and colour, the paint
+	// areas' strokes). Empty = the Terrain3D data directory, where they always were. Changing it moves the files.
+	String data_directory;
+	void set_data_directory(const String &p);
+	String get_data_directory() const { return data_directory; }
+	String get_data_dir() const; // the folder in use ("" = nowhere yet: terrain data not saved, no data_directory)
+	String get_strokes_path(const String &p_area_uid) const;
+	bool strokes_missing_warned = false;
 	// Phase 4 A1: legacy. Profiles live on the TerrainAreas; a profile set here (old scene, script) is moved onto the
 	// Scatter areas without one as soon as the node is in the tree, then this is empty again.
 	void set_profile(const Ref<ScatterProfile> &p);

@@ -107,6 +107,15 @@ private:
 	Array strokes; // one PackedByteArray per stroke (sc::SculptStroke::serialize); values, so a duplicated node is independent
 	std::vector<std::shared_ptr<const sc::SculptStroke>> parsed; // the same, decoded
 	std::vector<uint64_t> parsed_hash;
+	// P2: the strokes can be saved in <data folder>/scatter_strokes_<area_uid>.dat instead of in the scene (a collapsed
+	// layer is a grid of heights: hundreds of MB as scene text). Written when the scene is saved, read when it loads.
+	String area_uid;
+	bool strokes_in_file = false; // the saved scene's strokes are in the file
+	bool strokes_pending = false; // ... and haven't been read yet
+	bool strokes_dirty = false; // changed since read or written
+	bool saving_external = false; // during a scene save: `strokes` is left out of the scene
+	void write_strokes_file();
+	void check_uid_clash();
 	int64_t stamp_count = 0;
 	void append_parsed(const PackedByteArray &p_bytes);
 
@@ -205,6 +214,13 @@ public:
 	void set_stroke_offset(const Vector2 &v) { stroke_offset = v; notify_changed(); }
 	Vector2 get_stroke_offset() const { return stroke_offset; }
 	void set_strokes(const Array &p_strokes);
+	void set_area_uid(const String &v) { area_uid = v; }
+	String get_area_uid() const { return area_uid; }
+	void set_strokes_in_file(bool v) { strokes_in_file = v; strokes_pending = v && strokes.is_empty(); }
+	bool get_strokes_in_file() const { return strokes_in_file; }
+	String get_strokes_file_path() const;
+	// Reads the strokes file if the scene left them there. false: they should be in a file that can't be read (yet).
+	bool load_strokes_file();
 	Array get_strokes() const { return strokes; }
 	void push_stroke(const PackedByteArray &p_bytes); // undo/redo of one stroke
 	void pop_stroke();

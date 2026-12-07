@@ -1985,6 +1985,17 @@ std::shared_ptr<TerrainScatter::Snapshot> TerrainScatter::build_snapshot(bool p_
 		UtilityFunctions::push_error("TerrainScatter: terrain_path must point to a Terrain3D node with data.");
 		return nullptr;
 	}
+	if (terrain_changes_active()) { // P2: paint strokes kept in a file that isn't there: change nothing rather than undo them
+		for (TerrainArea *v : find_volumes()) {
+			if (v->load_strokes_file()) continue;
+			if (!strokes_missing_warned) {
+				strokes_missing_warned = true;
+				UtilityFunctions::push_warning(String("TerrainScatter: the paint strokes of '") + String(v->get_name()) + "' are kept in '" + get_strokes_path(v->get_area_uid()) +
+						"', which could not be read. Nothing is scattered or changed until it is back (or data_directory points at the folder that has it).");
+			}
+			return nullptr;
+		}
+	}
 	auto snap = std::make_shared<Snapshot>();
 	snap->density_scale = use_preview && !stream_build ? preview_density : 1.f;
 	snap->region_size = (int)(int64_t)terrain->call("get_region_size");
@@ -3313,12 +3324,64 @@ void TerrainScatter::cancel_run() {
 
 // ------------------------------------------------------------------ B6: record, undo
 // The record lives next to the terrain data (one text file per TerrainScatter node, named after the node).
-String TerrainScatter::get_record_path() const {
+String TerrainScatter::get_data_dir() const {
+	if (!data_directory.is_empty()) return data_directory.trim_suffix("/");
 	Object *terrain = get_terrain();
 	Object *data = get_data(terrain);
 	String dir;
 	if (data && data->has_method("get_directory")) dir = data->call("get_directory");
 	if (dir.is_empty() && terrain && terrain->has_method("get_data_directory")) dir = terrain->call("get_data_directory");
+	return dir;
+}
+
+String TerrainScatter::get_strokes_path(const String &p_area_uid) const {
+	const String dir = get_data_dir();
+	if (dir.is_empty() || p_area_uid.is_empty()) return String();
+	return dir.path_join(String("scatter_strokes_") + p_area_uid + ".dat");
+}
+
+// P2: a new folder takes this node's files along (saved first, so nothing waiting in memory is lost); a file already
+// in the new folder is replaced. Areas' strokes files are named after the area, so they move as they are.
+void TerrainScatter::set_data_directory(const String &p) {
+	const String nd = p.strip_edges();
+	if (nd == data_directory) return;
+	const bool move = is_inside_tree() && Engine::get_singleton()->is_editor_hint() && !is_read_only();
+	std::vector<String> before;
+	auto files = [&](std::vector<String> &r) {
+		r.clear();
+		r.push_back(get_record_path());
+		r.push_back(get_delta_path());
+		r.push_back(get_paint_path());
+		r.push_back(get_color_path());
+		for (TerrainArea *v : find_volumes()) r.push_back(get_strokes_path(v->get_area_uid()));
+	};
+	if (move) {
+		save_record();
+		save_delta();
+		save_paint();
+		save_color();
+		files(before);
+	}
+	data_directory = nd;
+	if (!move) return;
+	std::vector<String> after;
+	files(after);
+	const String dir = get_data_dir();
+	if (!dir.is_empty()) DirAccess::make_dir_recursive_absolute(dir);
+	int moved = 0;
+	for (size_t i = 0; i < before.size() && i < after.size(); i++) {
+		if (before[i].is_empty() || after[i].is_empty() || before[i] == after[i] || !FileAccess::file_exists(before[i])) continue;
+		if (FileAccess::file_exists(after[i])) DirAccess::remove_absolute(after[i]);
+		Error e = DirAccess::rename_absolute(before[i], after[i]);
+		if (e != OK && DirAccess::copy_absolute(before[i], after[i]) == OK) e = DirAccess::remove_absolute(before[i]);
+		if (e == OK) moved++;
+		else UtilityFunctions::push_warning(String("TerrainScatter: could not move '") + before[i] + "' to '" + after[i] + "'.");
+	}
+	if (moved) UtilityFunctions::print(String("TerrainScatter '") + String(get_name()) + "': moved " + String::num_int64(moved) + " data file(s) to " + dir + ".");
+}
+
+String TerrainScatter::get_record_path() const {
+	const String dir = get_data_dir();
 	if (dir.is_empty()) return String(); // terrain data not saved yet
 	if (scatter_uid.is_empty()) return dir.path_join(String("scatter_record_") + String(get_name()) + ".txt"); // game without an id
 	return dir.path_join(String("scatter_record_") + scatter_uid + ".txt"); // D7: stable id, survives renames
@@ -4292,6 +4355,9 @@ void TerrainScatter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_stream_stats"), &TerrainScatter::get_stream_stats); // S1
 
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "terrain_path", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Terrain3D"), "set_terrain_path", "get_terrain_path");
+	ClassDB::bind_method(D_METHOD("set_data_directory", "path"), &TerrainScatter::set_data_directory);
+	ClassDB::bind_method(D_METHOD("get_data_directory"), &TerrainScatter::get_data_directory);
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "data_directory", PROPERTY_HINT_DIR), "set_data_directory", "get_data_directory");
 	// Phase 4 A1: read from scenes saved before profiles moved to the areas (and from scripts), moved there at once
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "profile", PROPERTY_HINT_RESOURCE_TYPE, "ScatterProfile", PROPERTY_USAGE_NONE), "set_profile", "get_profile");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "auto_update"), "set_auto_update", "get_auto_update");

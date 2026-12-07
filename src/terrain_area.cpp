@@ -3,7 +3,11 @@
 
 #include <cmath>
 
+#include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/file_access.hpp>
+#include <godot_cpp/classes/os.hpp>
+#include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/typed_array.hpp>
@@ -305,6 +309,16 @@ void TerrainArea::_notification(int p_what) {
 			push_wind();
 		}
 	}
+	if (p_what == NOTIFICATION_ENTER_TREE && !area_uid.is_empty()) {
+		// P2: the strokes the scene keeps in a file, before anything reads them (a game needs them only to test terrain changes)
+		static const bool test_override = OS::get_singleton() && OS::get_singleton()->get_environment("T3D_SCATTER_TEST_TERRAIN_CHANGES") == "1";
+		if (Engine::get_singleton()->is_editor_hint() || test_override) {
+			load_strokes_file();
+			if (Engine::get_singleton()->is_editor_hint()) callable_mp(this, &TerrainArea::check_uid_clash).call_deferred();
+		}
+	}
+	if (p_what == NOTIFICATION_EDITOR_PRE_SAVE) write_strokes_file();
+	if (p_what == NOTIFICATION_EDITOR_POST_SAVE) saving_external = false;
 	if (p_what == NOTIFICATION_PROCESS && wind_follow_sky3d && !path_node) {
 		sky3d_poll -= (float)get_process_delta_time();
 		if (sky3d_poll <= 0.f) {
@@ -517,6 +531,10 @@ PackedStringArray TerrainArea::get_layer_choices() const {
 // D5: only the settings of the chosen mode are shown (hidden ones stay saved).
 void TerrainArea::_validate_property(PropertyInfo &p_property) const {
 	const StringName n = p_property.name;
+	if (n == StringName("strokes")) { // P2: in their file while the scene is being saved
+		if (saving_external) p_property.usage = PROPERTY_USAGE_NONE;
+		return;
+	}
 	bool hide = false;
 	if (n == StringName("edge_falloff")) hide = mode != 0 && mode != 4;
 	else if (n == StringName("profile")) hide = mode != 0 && mode != 4;
@@ -565,6 +583,8 @@ void TerrainArea::append_parsed(const PackedByteArray &p_bytes) {
 }
 
 void TerrainArea::set_strokes(const Array &p_strokes) {
+	if (!p_strokes.is_empty()) strokes_pending = false; // known now (an undo, a script, an older scene)
+	strokes_dirty = true;
 	strokes = Array();
 	parsed.clear();
 	parsed_hash.clear();
@@ -579,6 +599,7 @@ void TerrainArea::set_strokes(const Array &p_strokes) {
 }
 
 void TerrainArea::push_stroke(const PackedByteArray &p_bytes) {
+	strokes_dirty = true;
 	strokes.push_back(p_bytes);
 	append_parsed(p_bytes);
 	notify_changed();
@@ -586,11 +607,134 @@ void TerrainArea::push_stroke(const PackedByteArray &p_bytes) {
 
 void TerrainArea::pop_stroke() {
 	if (strokes.is_empty()) return;
+	strokes_dirty = true;
 	stamp_count -= (int64_t)parsed.back()->stamps.size();
 	strokes.remove_at(strokes.size() - 1);
 	parsed.pop_back();
 	parsed_hash.pop_back();
 	notify_changed();
+}
+
+// ------------------------------------------------------------------ P2: strokes file
+// "SCSK", format version, stroke count, then per stroke its byte count and bytes (sc::SculptStroke::serialize), all in
+// one zstd-compressed Godot file: a collapsed layer is mostly zeros and shrinks to a few MB.
+static const uint32_t STROKES_FILE_VERSION = 1;
+
+String TerrainArea::get_strokes_file_path() const {
+	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
+	return ts ? ts->get_strokes_path(area_uid) : String();
+}
+
+bool TerrainArea::load_strokes_file() {
+	if (!strokes_pending) return true;
+	const String path = get_strokes_file_path();
+	if (path.is_empty() || !FileAccess::file_exists(path)) return false;
+	Ref<FileAccess> f = FileAccess::open_compressed(path, FileAccess::READ, FileAccess::COMPRESSION_ZSTD);
+	if (f.is_null()) return false;
+	const PackedByteArray head = f->get_buffer(8);
+	const std::string raw(reinterpret_cast<const char *>(head.ptr()), (size_t)head.size());
+	if (raw.size() < 8 || raw.compare(0, 4, "SCSK") != 0) {
+		UtilityFunctions::push_warning(String("TerrainArea '") + String(get_name()) + "': '" + path + "' is not a strokes file.");
+		return false;
+	}
+	uint32_t ver;
+	std::memcpy(&ver, raw.data() + 4, 4);
+	if (ver > STROKES_FILE_VERSION) {
+		if (TerrainScatter *ts = get_scatter()) ts->note_newer_file(raw, "SCSK", path); // read only from now on
+		return false;
+	}
+	const uint32_t n = f->get_32();
+	Array out;
+	for (uint32_t i = 0; i < n && !f->eof_reached(); i++) {
+		const uint32_t len = f->get_32();
+		out.push_back(f->get_buffer(len));
+	}
+	if ((uint32_t)out.size() != n || (f->get_error() != OK && f->get_error() != ERR_FILE_EOF)) {
+		UtilityFunctions::push_warning(String("TerrainArea '") + String(get_name()) + "': could not read '" + path + "'.");
+		return false;
+	}
+	set_strokes(out);
+	strokes_pending = false;
+	strokes_dirty = false;
+	return true;
+}
+
+// Before the scene is saved: the strokes go to their file, and the scene keeps only the id. Without a data folder
+// (terrain data not saved, no data_directory) they stay in the scene as before.
+void TerrainArea::write_strokes_file() {
+	saving_external = false;
+	if (strokes_pending && !load_strokes_file()) {
+		saving_external = true; // not read: leave the file and the scene's reference to it as they are
+		return;
+	}
+	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
+	if (strokes.is_empty()) {
+		if (strokes_in_file && ts && !ts->is_read_only()) {
+			const String old = get_strokes_file_path();
+			if (!old.is_empty() && FileAccess::file_exists(old)) DirAccess::remove_absolute(old);
+		}
+		strokes_in_file = false;
+		return;
+	}
+	if (!ts || ts->is_read_only() || ts->get_data_dir().is_empty()) {
+		strokes_in_file = false; // in the scene
+		return;
+	}
+	if (area_uid.is_empty()) {
+		const uint64_t a = Time::get_singleton()->get_ticks_usec() ^ ((uint64_t)UtilityFunctions::randi() << 20) ^ (uint64_t)get_instance_id();
+		area_uid = String::num_uint64(sc::splitmix64(a), 16).lpad(16, "0");
+		strokes_dirty = true;
+	}
+	const String path = get_strokes_file_path();
+	if (strokes_dirty || !FileAccess::file_exists(path)) {
+		DirAccess::make_dir_recursive_absolute(path.get_base_dir());
+		const String tmp = path + String(".tmp");
+		{
+			Ref<FileAccess> f = FileAccess::open_compressed(tmp, FileAccess::WRITE, FileAccess::COMPRESSION_ZSTD);
+			if (f.is_null()) {
+				UtilityFunctions::push_warning(String("TerrainArea '") + String(get_name()) + "': could not write '" + tmp + "'; the strokes are saved in the scene.");
+				strokes_in_file = false;
+				return;
+			}
+			PackedByteArray head;
+			head.resize(4);
+			memcpy(head.ptrw(), "SCSK", 4);
+			f->store_buffer(head);
+			f->store_32(STROKES_FILE_VERSION);
+			f->store_32((uint32_t)strokes.size());
+			for (int i = 0; i < strokes.size(); i++) {
+				const PackedByteArray b = strokes[i];
+				f->store_32((uint32_t)b.size());
+				f->store_buffer(b);
+			}
+			f->close();
+		}
+		if (FileAccess::file_exists(path)) DirAccess::remove_absolute(path);
+		if (DirAccess::rename_absolute(tmp, path) != OK) {
+			UtilityFunctions::push_warning(String("TerrainArea '") + String(get_name()) + "': could not write '" + path + "'; the strokes are saved in the scene.");
+			strokes_in_file = false;
+			return;
+		}
+		strokes_dirty = false;
+	}
+	strokes_in_file = true;
+	saving_external = true;
+}
+
+// Ctrl+D or copy and paste copies the id: the copy (later in the tree) takes a new one and writes its own file.
+void TerrainArea::check_uid_clash() {
+	if (area_uid.is_empty() || !is_inside_tree()) return;
+	load_strokes_file(); // still under the shared id: the copy starts with the original's strokes
+	TypedArray<Node> nodes = get_tree()->get_nodes_in_group(sc_groups::volumes);
+	for (int i = 0; i < nodes.size(); i++) {
+		TerrainArea *a = Object::cast_to<TerrainArea>((Object *)nodes[i]);
+		if (a == this) break;
+		if (a && a->area_uid == area_uid) {
+			area_uid = String();
+			strokes_dirty = true;
+			return;
+		}
+	}
 }
 
 sc::SculptXform TerrainArea::get_sculpt_xform() const {
@@ -841,6 +985,12 @@ void TerrainArea::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "reset_shape_now", PROPERTY_HINT_TOOL_BUTTON, "Reset to circle,Reload", PROPERTY_USAGE_EDITOR), "", "get_btn_reset_shape");
 	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "drape_now", PROPERTY_HINT_TOOL_BUTTON, "Drape on terrain,Terrain", PROPERTY_USAGE_EDITOR), "", "get_btn_drape");
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2, "stroke_offset", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_stroke_offset", "get_stroke_offset");
+	ClassDB::bind_method(D_METHOD("set_area_uid", "uid"), &TerrainArea::set_area_uid);
+	ClassDB::bind_method(D_METHOD("get_area_uid"), &TerrainArea::get_area_uid);
+	ClassDB::bind_method(D_METHOD("set_strokes_in_file", "enabled"), &TerrainArea::set_strokes_in_file);
+	ClassDB::bind_method(D_METHOD("get_strokes_in_file"), &TerrainArea::get_strokes_in_file);
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "area_uid", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_area_uid", "get_area_uid"); // P2
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "strokes_in_file", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_strokes_in_file", "get_strokes_in_file");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "strokes", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_strokes", "get_strokes");
 	ADD_PROPERTY(PropertyInfo(Variant::AABB, "baked_bounds", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_baked_bounds", "get_baked_bounds");
 

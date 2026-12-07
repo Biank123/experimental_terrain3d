@@ -668,6 +668,27 @@ PackedByteArray TerrainScatter::sculpt_collapse(TerrainArea *p_area) {
 				s.raster[(size_t)j * s.rw + i] = (diff(x, z) * (1.f - fx) + diff(x + 1, z) * fx) * (1.f - fz) + (diff(x, z + 1) * (1.f - fx) + diff(x + 1, z + 1) * fx) * fz;
 			}
 	}
+	{ // P2: keep only the part that changes anything: outside the grid counts as 0, so the result is the same
+		int i0 = s.rw, i1 = -1, j0 = s.rh, j1 = -1;
+		for (int j = 0; j < s.rh; j++)
+			for (int i = 0; i < s.rw; i++)
+				if (s.raster[(size_t)j * s.rw + i] != 0.f) {
+					i0 = std::min(i0, i); i1 = std::max(i1, i);
+					j0 = std::min(j0, j); j1 = std::max(j1, j);
+				}
+		if (i1 < 0) return out; // nothing changed
+		if (i0 > 0 || j0 > 0 || i1 < s.rw - 1 || j1 < s.rh - 1) {
+			const int w = i1 - i0 + 1, h = j1 - j0 + 1;
+			std::vector<float> r((size_t)w * h);
+			for (int j = 0; j < h; j++)
+				std::copy_n(s.raster.begin() + (size_t)(j + j0) * s.rw + i0, w, r.begin() + (size_t)j * w);
+			s.raster.swap(r);
+			s.rx += i0 * s.rstep;
+			s.rz += j0 * s.rstep;
+			s.rw = w;
+			s.rh = h;
+		}
+	}
 	const std::string raw = s.serialize();
 	out.resize((int64_t)raw.size());
 	memcpy(out.ptrw(), raw.data(), raw.size());
