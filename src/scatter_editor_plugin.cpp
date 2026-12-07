@@ -891,8 +891,12 @@ void ScatterEditorPlugin::refresh_outline_sections() {
 	}
 }
 
+bool &ScatterEditorPlugin::tools_collapsed() {
+	return outline && outline->is_path() ? path_tools_collapsed : outline_collapsed;
+}
+
 void ScatterEditorPlugin::on_outline_collapse_pressed() {
-	outline_collapsed = !outline_collapsed;
+	tools_collapsed() = !tools_collapsed();
 	refresh_outline_toolbar();
 }
 
@@ -901,8 +905,9 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 	const bool has_volume = edited_volume_id != 0 && edited_volume_id == outline_panel_volume_id && outline && outline->get_volume();
 	outline_panel->set_visible(has_volume);
 	if (!has_volume) return;
-	outline_box->set_visible(!outline_collapsed);
-	outline_collapse->set_text(String::utf8(outline_collapsed ? "▸  " : "▾  ") + (outline->is_path() ? "Path tools" : "Outline tools"));
+	const bool collapsed = tools_collapsed();
+	outline_box->set_visible(!collapsed);
+	outline_collapse->set_text(String::utf8(collapsed ? "▸  " : "▾  ") + (outline->is_path() ? "Path tools" : "Outline tools"));
 	// the mouse help is the header's tip (hover "Path tools" to read it)
 	outline_collapse->set_tooltip_text(String("Click to hide or show these tools (the outline stays editable in the viewport).\nIn the viewport: ") + (outline->is_path() ?
 			String("drag a point, the centre or a handle (Shift: up/down, Ctrl: onto the ground). Arrow knob or Alt+wheel: height. Edge knob or Ctrl+wheel: width. Shift+click: add a point. Alt+drag a point: extend the path from an end, or branch from any other point. Delete / Backspace: delete the selected point. Double-click: smooth/sharp.") :
