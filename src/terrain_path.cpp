@@ -967,7 +967,7 @@ struct WaterPreset {
 };
 const WaterPreset WATER_PRESETS[] = {
 	{ Vector3(0.42f, 0.11f, 0.075f), Color(0.035f, 0.11f, 0.095f), 0.8f }, // 0 (material: not used)
-	{ Vector3(0.45f, 0.06f, 0.035f), Color(0.02f, 0.08f, 0.075f), 0.15f }, // 1 Clear stream: only red goes, you see far
+	{ Vector3(0.08f, 0.08f, 0.08f), Color(0.02f, 0.02f, 0.02f), 0.15f }, // 1 Clear stream: no tint, a little darker with depth
 	{ Vector3(0.6f, 0.12f, 0.08f), Color(0.07f, 0.28f, 0.3f), 1.3f }, // 2 Turquoise: glacial rock flour scatters blue-green
 	{ Vector3(0.45f, 0.14f, 0.2f), Color(0.04f, 0.13f, 0.06f), 0.9f }, // 3 Green river: algae take some blue
 	{ Vector3(0.35f, 0.65f, 1.3f), Color(0.06f, 0.035f, 0.012f), 0.5f }, // 4 Dark forest creek: tannins take the blue (tea-brown)
@@ -976,6 +976,11 @@ const WaterPreset WATER_PRESETS[] = {
 } // namespace
 
 void TerrainPath::push_water_params() {
+	if (water_preset >= 1 && water_preset <= 5) { // a preset is its values: ones saved with the scene don't override it
+		water_absorption = WATER_PRESETS[water_preset].absorption;
+		water_scatter_color = WATER_PRESETS[water_preset].scatter;
+		water_turbidity = WATER_PRESETS[water_preset].turbidity;
+	}
 	if (!mesh_instance.is_valid() || mesh_type != 2) return;
 	// only for a material that uses this addon's water shader (its instance uniforms); other materials are left alone
 	const Ref<ArrayMesh> shown = live_mesh.is_valid() ? live_mesh : surface_mesh;

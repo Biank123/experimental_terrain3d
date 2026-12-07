@@ -272,7 +272,7 @@
 			Narrower on steep stretches: width x 1 / (1 + steep_narrowing x 2 x grade). At 1, a 25 % grade gives two thirds of the width. Choosing River sets 0.5.
 		</member>
 		<member name="water_preset" type="int" setter="set_water_preset" getter="get_water_preset" default="0">
-			Colour of this river (Water surface with the addon's river shader). [b]Material[/b]: the material's own colour. [b]Clear stream[/b], [b]Turquoise (glacial)[/b], [b]Green river[/b], [b]Dark forest creek[/b] (tea-brown), [b]Muddy[/b]: presets of absorption, scatter colour and turbidity. [b]Custom[/b]: [member water_absorption], [member water_scatter_color] and [member water_turbidity] (choosing a preset first fills them in).
+			Colour of this river (Water surface with the addon's river shader). [b]Material[/b]: the material's own colour. [b]Clear stream[/b] (no tint: the bed in its own colours, a little darker with depth), [b]Turquoise (glacial)[/b], [b]Green river[/b], [b]Dark forest creek[/b] (tea-brown), [b]Muddy[/b]: presets of absorption, scatter colour and turbidity. [b]Custom[/b]: [member water_absorption], [member water_scatter_color] and [member water_turbidity] (choosing a preset first fills them in).
 		</member>
 		<member name="water_absorption" type="Vector3" setter="set_water_absorption" getter="get_water_absorption" default="Vector3(0.42, 0.11, 0.075)">
 			Custom preset: how fast red, green and blue are absorbed per metre of water.
