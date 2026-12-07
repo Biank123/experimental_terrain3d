@@ -183,7 +183,7 @@
 			Protect terrain areas also hold back this area. Off by default: sculpting is deliberate.
 		</member>
 		<member name="add_regions" type="bool" setter="set_add_regions" getter="get_add_regions" default="false">
-			Adds the Terrain3D regions that strokes and fills need. Use Remove empty added regions on the [TerrainScatter] to take unused ones away.
+			Adds the Terrain3D regions the outline touches (and, when strokes are not clipped to the outline, those the strokes reach past it), also while you move, scale or reshape the area: new regions start flat. Use Remove empty added regions on the [TerrainScatter] to take unused ones away. At most 256 missing regions are added at once (a 4 km square with 256 m regions); beyond that a warning says how many would be needed.
 		</member>
 		<member name="fill_tool" type="int" setter="set_fill_tool" getter="get_fill_tool" default="0">
 			One operation over the whole outline, before the strokes.

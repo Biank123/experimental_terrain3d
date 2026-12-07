@@ -315,6 +315,8 @@ private:
 	std::set<std::pair<int, int>> sculpt_live_cells; // cells the running stroke changed
 	std::set<std::pair<int, int>> sculpt_live_regions; // regions it changed (collision and height range follow at its end)
 	Array added_regions; // regions sculpt areas added (Vector2i)
+	static constexpr int MAX_ADD_REGIONS = 256; // missing regions one area adds at once (see sculpt_add_regions)
+	int64_t add_regions_warned = 0; // the size last warned about
 	std::vector<TerrainArea *> find_sculpts() const; // enabled, in scene-tree order
 	std::shared_ptr<SculptCache> ensure_sculpt(TerrainArea *p_area, Snapshot &r_snap, Object *p_data);
 	float sculpt_weight(const TerrainArea *p_area, const SculptCache &p_cache, size_t p_index, float p_x, float p_z, const std::vector<std::shared_ptr<const sc::Mask>> &p_protect) const;
@@ -641,7 +643,7 @@ public:
 	// The strokes (and fill) of an area as one stored height stroke, for Collapse strokes. Empty when there is nothing.
 	PackedByteArray sculpt_collapse(TerrainArea *p_area);
 	// Adds the regions missing under p_area (world X/Z). Returns how many.
-	int sculpt_add_regions(const AABB &p_area);
+	int sculpt_add_regions(const AABB &p_area, const PackedVector2Array &p_outline = PackedVector2Array());
 	void sculpt_add_regions_for(const TerrainArea *p_area);
 	void set_added_regions(const Array &v) { added_regions = v; }
 	Array get_added_regions() const { return added_regions; }

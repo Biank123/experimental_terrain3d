@@ -10,6 +10,7 @@
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/file_access.hpp>
+#include <godot_cpp/classes/geometry2d.hpp>
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
@@ -674,39 +675,62 @@ PackedByteArray TerrainScatter::sculpt_collapse(TerrainArea *p_area) {
 }
 
 // ------------------------------------------------------------------ regions
-int TerrainScatter::sculpt_add_regions(const AABB &p_area) {
+// The missing regions in p_area, and with p_outline (world X/Z) only those whose square it touches: a rotated or bent
+// outline doesn't fill its whole bounding box with terrain.
+int TerrainScatter::sculpt_add_regions(const AABB &p_area, const PackedVector2Array &p_outline) {
 	Object *terrain = get_terrain();
 	Object *data = get_data(terrain);
 	if (!data || p_area.size == Vector3()) return 0;
 	const float size = (float)(int64_t)terrain->call("get_region_size") * (float)(double)terrain->call("get_vertex_spacing");
-	const int x0 = (int)std::floor(p_area.position.x / size), x1 = (int)std::floor((p_area.position.x + p_area.size.x) / size);
-	const int z0 = (int)std::floor(p_area.position.z / size), z1 = (int)std::floor((p_area.position.z + p_area.size.z) / size);
-	if ((int64_t)(x1 - x0 + 1) * (z1 - z0 + 1) > 64) return 0; // never a surprise: an area this large wants its regions made by hand
-	int added = 0;
+	// within Terrain3D's limits (-16..15 regions each way)
+	const int x0 = std::max(-16, (int)std::floor(p_area.position.x / size)), x1 = std::min(15, (int)std::floor((p_area.position.x + p_area.size.x) / size));
+	const int z0 = std::max(-16, (int)std::floor(p_area.position.z / size)), z1 = std::min(15, (int)std::floor((p_area.position.z + p_area.size.z) / size));
+	if (x1 < x0 || z1 < z0) return 0;
+	// Only the missing ones count: an area scaled up over terrain that is mostly there needs just its edge. Past
+	// MAX_ADD_REGIONS (a 4 km square of 256 m regions, about 0.75 MB each in memory and on disk) it is a mistake more
+	// often than a wish: say so instead of quietly doing nothing.
+	std::vector<Vector2i> missing;
 	for (int z = z0; z <= z1; z++)
-		for (int x = x0; x <= x1; x++) {
-			if (x < -16 || z < -16 || x > 15 || z > 15) continue; // Terrain3D's limits
-			const Vector2i loc(x, z);
-			if ((bool)data->call("has_region", loc)) continue;
-			data->call("add_region_blank", loc, true); // without the update has_region does not know it yet
-			if (!(bool)data->call("has_region", loc)) continue;
-			if (!added_regions.has(loc)) added_regions.push_back(loc);
-			added++;
+		for (int x = x0; x <= x1; x++)
+			if (!(bool)data->call("has_region", Vector2i(x, z))) {
+				if (p_outline.size() >= 3) {
+					PackedVector2Array sq;
+					sq.push_back(Vector2(x * size, z * size));
+					sq.push_back(Vector2((x + 1) * size, z * size));
+					sq.push_back(Vector2((x + 1) * size, (z + 1) * size));
+					sq.push_back(Vector2(x * size, (z + 1) * size));
+					if (Geometry2D::get_singleton()->intersect_polygons(sq, p_outline).is_empty()) continue;
+				}
+				missing.push_back(Vector2i(x, z));
+			}
+	if ((int)missing.size() > MAX_ADD_REGIONS) {
+		const int64_t key = ((int64_t)x0 * 73856093) ^ ((int64_t)z0 * 19349663) ^ ((int64_t)x1 * 83492791) ^ ((int64_t)z1 * 2654435761LL);
+		if (key != add_regions_warned) { // once per size, not on every step of a drag
+			add_regions_warned = key;
+			UtilityFunctions::push_warning(String("TerrainScatter: a paint area would need ") + itos((int64_t)missing.size()) + " new Terrain3D regions (" + itos(x1 - x0 + 1) + " x " + itos(z1 - z0 + 1) + " regions of " + rtos(size) + " m); at most " + itos(MAX_ADD_REGIONS) + " are added at once. Make the area or its strokes smaller, or add the regions with Terrain3D's region tool. Outside the regions the strokes have no effect.");
 		}
+		return 0;
+	}
+	int added = 0;
+	for (const Vector2i &loc : missing) {
+		data->call("add_region_blank", loc, true); // without the update has_region does not know it yet
+		if (!(bool)data->call("has_region", loc)) continue;
+		if (!added_regions.has(loc)) added_regions.push_back(loc);
+		added++;
+	}
 	return added;
 }
 
-// What an area with add_regions needs: its outline for a fill, otherwise only what its strokes reach.
+// What an area with add_regions needs: every region its outline touches (moved, scaled or reshaped, the terrain follows),
+// and where strokes reach past the outline (not clipped to it), those too.
 void TerrainScatter::sculpt_add_regions_for(const TerrainArea *p_area) {
-	if (p_area->get_fill_tool() > 0) sculpt_add_regions(p_area->get_bounds());
+	sculpt_add_regions(p_area->get_bounds(), p_area->get_polygon_xz());
+	if (p_area->get_clip_to_outline()) return; // the strokes stay inside the outline
 	const sc::SculptXform xf = p_area->get_sculpt_xform();
-	const AABB b = p_area->get_bounds();
 	for (const auto &s : p_area->get_parsed_strokes()) {
 		const sc::SculptRect r = sc::sculpt_stroke_rect(*s, xf, 1.f);
 		if (r.empty()) continue;
-		AABB need(Vector3(r.x0, 0, r.z0), Vector3(r.x1 - r.x0, 1, r.z1 - r.z0));
-		if (p_area->get_clip_to_outline()) need = need.intersection(b);
-		sculpt_add_regions(need);
+		sculpt_add_regions(AABB(Vector3(r.x0, 0, r.z0), Vector3(r.x1 - r.x0, 1, r.z1 - r.z0)));
 	}
 }
 
