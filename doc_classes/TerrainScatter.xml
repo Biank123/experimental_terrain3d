@@ -185,6 +185,9 @@
 		<member name="preview_while_dragging" type="bool" setter="set_preview_while_dragging" getter="get_preview_while_dragging" default="true">
 			While you drag a slider or a volume handle (changes arriving less than about 0.35 s apart), scatter at [member preview_density] so the view stays responsive. When you stop for [member preview_settle_seconds], the affected cells are scattered again at full density. A single edit is never previewed. Preview placement differs from the final one because the candidate grid changes with density.
 		</member>
+		<member name="paint_preview_while_dragging" type="bool" setter="set_paint_preview_while_dragging" getter="get_paint_preview_while_dragging" default="false">
+			Redo a paint area's terrain changes (sculpting, texture, colour) while you drag, move or scale it. Off: they are redone once you stop for [member debounce_seconds], so the drag stays smooth. Every update rebuilds a copy of the whole terrain (all regions, with every path carved again), which takes a few hundred milliseconds on a large terrain.
+		</member>
 		<member name="preview_density" type="float" setter="set_preview_density" getter="get_preview_density" default="0.25">
 			Fraction of every layer's [code]density[/code] used for previews. 0.25 means a quarter of the candidates. Spacing, slope, texture and avoid rules still apply.
 		</member>
