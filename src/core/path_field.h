@@ -36,6 +36,7 @@ struct PathSample {
 	float hw = 2.f; // half width of the flat part
 	float sh = 2.f; // shoulder width
 	float dd = 0.f; // P8: extra depth here (m, a pool > 0, a riffle < 0), added to PathDef::depth
+	float ys = NAN; // stepped bed: the centre line's height before stepping (NaN = not stepped, as y)
 	float bend = 0.f; // -1..1: how the bed leans in a bend; > 0: the outer bank is on the + side (bend_lean), 0 = symmetric
 	// river wetness (PathDef::wetness > 0): the water surface here (NaN = dry), how high above it the banks stay wet (m)
 	// and how far beyond the channel's edge (hw) the wet ground reaches (m)
@@ -65,6 +66,9 @@ struct PathDef {
 	float depth = 0.f; // m below the centre height at the middle (rivers); 0 = flat (roads)
 	std::vector<float> bank; // cross profile: depth fraction from the centre (t = 0) to the edge (t = 1); empty = bowl
 	float bank_slope = 0.f; // P5: tan(bank angle); 0 = off (the shoulder blend alone)
+	// stepped bed: metres beyond the channel's edge that its steps reach, fading out over them; beyond, the shoulder
+	// blends from the unstepped slope (PathSample::ys) instead of carrying every step out as a terrace. < 0 = all of it
+	float step_reach = -1.f;
 	float slope_reach = 0.f; // P5: metres beyond the shoulder the laid-back bank may reach
 	// paint
 	int center_tex[4] = { -1, -1, -1, -1 }, n_center = 0;
@@ -365,6 +369,7 @@ struct PathHit {
 	int path = -1;
 	float d = 0.f; // lateral distance from the centre line (>= 0)
 	float y = 0.f, hw = 0.f, sh = 0.f; // interpolated at the nearest point
+	float ys = NAN; // PathSample::ys, interpolated
 	float dd = 0.f; // P8: extra depth, interpolated
 	float side = 1.f; // which side of the centre line (x, z) is on: +1 or -1 (PathSample::bend)
 	float bend = 0.f; // PathSample::bend, interpolated
@@ -426,6 +431,7 @@ struct PathField {
 			}
 			h->d = d;
 			h->y = a.y + (b.y - a.y) * u;
+			h->ys = a.ys + (b.ys - a.ys) * u; // NaN when not stepped
 			h->hw = hw;
 			h->sh = sh;
 			h->dd = a.dd + (b.dd - a.dd) * u;
@@ -473,7 +479,12 @@ struct PathField {
 		auto one = [&](const PathHit &e, const PathDef &P, float p_h) {
 			if (e.d >= e.hw + e.sh + P.extra_reach()) return p_h;
 			if (e.d <= e.hw) return e.y - (P.depth + e.dd) * P.section_at(e.side * (e.hw > 1e-6f ? e.d / e.hw : 0.f), e.bend); // P8: + this point's depth
-			const float edge = e.y - (P.depth + e.dd) * P.section_at(e.side, e.bend); // height at the path's edge
+			float edge = e.y - (P.depth + e.dd) * P.section_at(e.side, e.bend); // height at the path's edge
+			if (P.step_reach >= 0.f && !std::isnan(e.ys)) {
+				// the steps reach step_reach out (at least half a metre: no cliff at the bank), then the unstepped slope
+				const float t = smoothstep(e.hw, e.hw + std::max(0.5f, P.step_reach), e.d);
+				edge += (e.ys - e.y) * t;
+			}
 			float sh = e.sh;
 			if (P.bank_slope > 0.f) {
 				// P5: the shoulder's steepest point (a smoothstep: 1.5 x height / width) no steeper than the bank angle, so

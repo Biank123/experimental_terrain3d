@@ -88,6 +88,7 @@ private:
 	float step_min_height = 0.3f; // m: smaller drops stay in the reach (a riffle)
 	float step_spacing = 0.f; // m between falls at the least; 0 = 3 x the width
 	float step_pool_depth = 0.5f; // plunge pool below a fall: this x the fall's height deeper
+	float step_width = -1.f; // m beyond the channel's edge the steps reach (then the shoulder follows the slope); < 0 = all
 	// the carve's last stepped bed (main thread, from build_path_def): pools per 1 m sample, and the falls for the viewport
 	mutable std::vector<float> step_pools;
 	mutable PackedVector3Array step_fall_marks; // world position of each fall's lip
@@ -339,6 +340,7 @@ public:
 	SP_PROP(float, step_min_height)
 	SP_PROP(float, step_spacing)
 	SP_PROP(float, step_pool_depth)
+	SP_PROP(float, step_width)
 	SP_PROP(bool, carve)
 	SP_PROP(PackedInt32Array, center_textures)
 	SP_PROP(PackedInt32Array, shoulder_textures)

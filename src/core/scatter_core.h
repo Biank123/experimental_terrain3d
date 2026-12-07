@@ -973,6 +973,7 @@ inline void hash_paths(Hasher &r, const PathField *p_paths) {
 		r.vec(d.bank);
 		r.f(d.bank_slope);
 		r.f(d.slope_reach);
+		r.f(d.step_reach);
 		r.bytes(d.center_tex, sizeof(d.center_tex));
 		r.i(d.n_center);
 		r.bytes(d.shoulder_tex, sizeof(d.shoulder_tex));

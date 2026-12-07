@@ -1698,7 +1698,9 @@ bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_terrain,
 	}
 	const std::vector<float> widths = p_path->widths_along(n); // width curve, per-point offsets and random variation
 	std::vector<float> deeper = p_path->depth_offsets_along(n); // P8: pools and riffles
+	std::vector<float> unstepped; // stepped bed: the profile before stepping (the shoulder beyond step_width follows it)
 	if (p_terrain && p_path->uses_bed_steps()) {
+		if (p_path->get_step_width() >= 0.f) unstepped = ys;
 		// stepped bed: almost flat reaches, the drop in falls with a plunge pool below each (the profile it steps is the
 		// one worked out above: the smoothed, downhill terrain, or the curve's own heights)
 		float len = 0.f, wsum = 0.f;
@@ -1733,6 +1735,7 @@ bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_terrain,
 		q.y = ys[i];
 		q.hw = 0.5f * widths[i];
 		q.dd = deeper[i];
+		if (!unstepped.empty()) q.ys = unstepped[i];
 		q.bend = lean.empty() ? 0.f : lean[i];
 		q.sh = std::max(0.f, p_path->get_shoulder_width());
 		r_def.s.push_back(q);
@@ -1740,6 +1743,7 @@ bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_terrain,
 	r_def.carve = p_path->get_carve();
 	r_def.river = p_path->get_path_mode() == 1; // rivers that meet merge their channels
 	r_def.depth = p_path->get_depth();
+	r_def.step_reach = unstepped.empty() ? -1.f : p_path->get_step_width();
 	if (p_path->use_bank_angle() > 0.f) { // P5: banks no steeper than this
 		r_def.bank_slope = std::tan(std::min(89.f, p_path->use_bank_angle()) * 0.017453293f);
 		r_def.slope_reach = p_path->get_slope_reach();

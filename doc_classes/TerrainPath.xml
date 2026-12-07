@@ -151,6 +151,9 @@
 		<member name="step_pool_depth" type="float" setter="set_step_pool_depth" getter="get_step_pool_depth" default="0.5">
 			Stepped bed: the plunge pool below each fall is this x the fall's height deeper, rising back over about the channel's width. The water level stays the same over it (deeper water, not lower water). 0 = no pools.
 		</member>
+		<member name="step_width" type="float" setter="set_step_width" getter="get_step_width" default="-1.0">
+			Stepped bed: how far (metres) beyond the channel's edge the steps reach, fading out over that distance. Beyond it the shoulder blends from the river's unstepped slope back to your terrain, so a wide shoulder is not cut into terraces at every fall. The banks there stay at or above the stepped water (the steps only ever cut down). -1 = the whole shoulder steps (as before this setting); 0 = only the channel (half a metre at the least, so the bank has no cliff).
+		</member>
 		<member name="point_steps" type="PackedInt32Array" setter="set_point_steps" getter="get_point_steps" default="PackedInt32Array()">
 			Per curve point, what the stepped bed ([member bed_steps]) does there: 0 Auto (falls where the drop needs them), 1 Fall here (a waterfall at this point of exactly its own height, [member point_fall_heights], with its own plunge pool; only the stretch just below it changes), 2 No fall (no fall half way to the neighbours on either side; the bed follows the slope, a rapid). Set it with [b]Step[/b] in the Path tools panel.
 		</member>

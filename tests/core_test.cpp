@@ -1074,6 +1074,38 @@ int main() {
 		printf("      river: centre %.2f, near the edge %.2f, shoulder %.2f, beyond %.2f (terrain at 5 m)\n", mid, bank, sh1, out);
 		CHECK(std::fabs(mid - (2.f - 1.5f - 5.f)) < 1e-4f && bank > mid && bank < -2.9f && sh1 > bank && sh1 < 0.f && out == 0.f,
 				"D3 carve: channel at centre height minus depth, bowl-shaped banks, shoulder blends back, untouched beyond");
+		{
+			// stepped bed with a wide shoulder: a 1 m fall at x = 100 (bed 2 m above it, 1 m below), the unstepped slope at
+			// 3 m. With step_reach -1 the fall is carried out across the 20 m shoulder as a terrace (as before); with 3 m the
+			// bank next to the channel still steps, but 12 m out both sides of the fall get the same height (no terrace)
+			PathDef st = line(0.f, 50.f, 200.f, 50.f, 2.f, 3.f, 20.f);
+			st.depth = 1.5f;
+			for (PathSample &q : st.s) {
+				q.y = q.x < 100.f ? 2.f : 1.f;
+				q.ys = 3.f;
+			}
+			PathField fs;
+			fs.paths.push_back(st);
+			fs.build();
+			PathDef plain = st;
+			for (PathSample &q : plain.s) q.ys = NAN;
+			PathField fp;
+			fp.paths.push_back(plain);
+			fp.build();
+			const float ground = 6.f;
+			const float far_up = fs.carve(50.f, 65.f, ground, tmp), far_down = fs.carve(150.f, 65.f, ground, tmp);
+			const bool same_as_before = far_up == fp.carve(50.f, 65.f, ground, tmp) && far_down == fp.carve(150.f, 65.f, ground, tmp) &&
+					fs.carve(150.f, 53.2f, ground, tmp) == fp.carve(150.f, 53.2f, ground, tmp);
+			fs.paths[0].step_reach = 3.f;
+			fs.build();
+			const float r_up = fs.carve(50.f, 65.f, ground, tmp), r_down = fs.carve(150.f, 65.f, ground, tmp);
+			const float bank_up = fs.carve(50.f, 53.1f, ground, tmp), bank_down = fs.carve(150.f, 53.1f, ground, tmp);
+			const bool channel_same = fs.carve(150.f, 50.f, ground, tmp) == fp.carve(150.f, 50.f, ground, tmp);
+			printf("      stepped shoulder 12 m out: terrace %.3f m (all of it) -> %.3f m (3 m); at the bank %.3f m\n", far_up - far_down, r_up - r_down, bank_up - bank_down);
+			CHECK(same_as_before && far_up - far_down > 0.2f, "step width -1: the whole shoulder steps, exactly as before the setting");
+			CHECK(std::fabs(r_up - r_down) < 1e-4f && bank_up - bank_down > 0.9f && channel_same,
+					"step width 3 m: the channel and the bank beside it step, the shoulder beyond follows the unstepped slope");
+		}
 		// a road crossing later wins (ford)
 		PathDef road = line(100.f, 0.f, 100.f, 200.f, 4.f, 2.f, 1.f);
 		f.paths.push_back(road);

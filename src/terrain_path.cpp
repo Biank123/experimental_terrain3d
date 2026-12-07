@@ -1637,6 +1637,7 @@ String TerrainPath::compute_sim_signature() const {
 		const float sv[] = { step_reach_slope, step_max_height, step_min_height, step_spacing, step_pool_depth };
 		s += "steps:";
 		for (float v : sv) s += String::num(v, 4) + ",";
+		if (step_width >= 0.f) s += "sw:" + String::num(step_width, 3); // (only when set: simulations made before stay valid)
 	}
 	TerrainScatter *ts = is_inside_tree() ? get_scatter() : nullptr;
 	// (only when they differ from the defaults, so simulations made before these settings stay valid)
@@ -3557,6 +3558,7 @@ void TerrainPath::_bind_methods() {
 	SP_BIND_RANGE(step_min_height, Variant::FLOAT, "0,5,0.01,or_greater,suffix:m")
 	SP_BIND_RANGE(step_spacing, Variant::FLOAT, "0,200,0.5,or_greater,suffix:m")
 	SP_BIND_RANGE(step_pool_depth, Variant::FLOAT, "0,2,0.01,or_greater")
+	SP_BIND_RANGE(step_width, Variant::FLOAT, "-1,100,0.5,or_greater,suffix:m")
 	ADD_GROUP("Paint", "");
 	SP_BIND(center_textures, Variant::PACKED_INT32_ARRAY)
 	SP_BIND(side_textures, Variant::PACKED_INT32_ARRAY)
