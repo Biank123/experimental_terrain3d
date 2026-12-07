@@ -16,6 +16,7 @@
 #include <godot_cpp/classes/editor_interface.hpp>
 #include <godot_cpp/classes/editor_toaster.hpp>
 #include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/environment.hpp>
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/image_texture.hpp>
 #include <godot_cpp/classes/importer_mesh.hpp>
@@ -47,7 +48,10 @@
 using namespace godot;
 
 static const char *META = "scatter_lod_original"; // on the Terrain3D mesh asset: what to put back
-static const char *SHADER_PATH = "res://addons/terrain3d_scatter/materials/impostor.gdshader";
+// impostors baked since 0.9 (depth, averaged normals; cut-out or alpha hash as the leaves); those baked before keep
+// impostor.gdshader, which stays as it was
+static const char *SHADER_PATH = "res://addons/terrain3d_scatter/materials/impostor_v2.gdshader";
+static const char *SHADER_HASH_PATH = "res://addons/terrain3d_scatter/materials/impostor_v2_hash.gdshader";
 
 namespace {
 
@@ -205,10 +209,9 @@ struct Impostor {
 	Ref<Image> albedo, normal;
 	Vector3 center;
 	float radius = 1.f;
+	bool depth = false; // I1: the normal atlas' alpha holds each view's depth
 };
 
-// Renders p_views x p_views views of the mesh (each p_res pixels): albedo with Godot's unshaded debug view, object
-// space normals from the normal buffer debug view (view-space normals, rgb * 2 - 1).
 // p_inner_shade 0..1: the albedo darkens by up to this much deep inside the silhouette (a crown shades itself; a flat
 // card can't).
 void inner_shade(const Ref<Image> &p_albedo, int p_views, int p_res, float p_inner_shade) {
@@ -245,6 +248,9 @@ void inner_shade(const Ref<Image> &p_albedo, int p_views, int p_res, float p_inn
 	p_albedo->set_data(W, W, false, Image::FORMAT_RGBA8, px);
 }
 
+// Renders p_views x p_views views of the mesh (each p_res pixels, rendered up to 4x larger): albedo with Godot's
+// unshaded debug view, normals from the normal buffer debug view (view-space normals, rgb * 2 - 1; their average kept
+// to object space with its length), and the depth of what each view shows (normal atlas alpha, see I1 below).
 String bake_impostor(const Ref<Mesh> &p_mesh, const Ref<Material> &p_override, int p_views, int p_res, bool p_hemi, Impostor &r) {
 	SceneTree *tree = Object::cast_to<SceneTree>(Engine::get_singleton()->get_main_loop());
 	if (!tree || !tree->get_root()) return "no scene tree to render in";
@@ -258,7 +264,38 @@ String bake_impostor(const Ref<Mesh> &p_mesh, const Ref<Material> &p_override, i
 		for (int64_t i = 0; i < v.size(); i++) far2 = std::max(far2, (v[i] - r.center).length_squared());
 	}
 	r.radius = std::max(0.01f, far2 > 0.f ? std::sqrt(far2) * 1.01f : 0.5f * ab.size.length());
-	const int N = p_views, F = p_res, total = N * N, batch = std::min(total, 36);
+	const float R = r.radius;
+	const int N = p_views, F = p_res, total = N * N;
+	// I2: each view is rendered up to 4 times as large and averaged down (sc::downsample_view): leaves that cover part
+	// of a texel give partial alpha instead of all or nothing, which is what made the crown blotchy (and alpha-hash
+	// foliage noisy), and the normals' spread within a texel is measured (below). Very large atlases render at their
+	// own size.
+	const int S = std::min(4, std::max(1, 6144 / (N * F))), H = F * S;
+	const int batch = std::max(1, std::min(total, (int)(36LL * 256 * 256 / ((int64_t)H * H)))); // about 2.4 Mpx of viewports at once
+
+	// I1: the depth pass. A black object in depth fog shows the fog, a smoothstep of the distance to the camera
+	// (sc::fog_to_distance): the depth of what each material really draws, its own cut-outs and alpha hash included.
+	Ref<Environment> env;
+	env.instantiate();
+	env->set_background(Environment::BG_CLEAR_COLOR);
+	env->set_ambient_source(Environment::AMBIENT_SOURCE_COLOR);
+	env->set_ambient_light_color(Color(0, 0, 0));
+	env->set_ambient_light_energy(0.f);
+	env->set_reflection_source(Environment::REFLECTION_SOURCE_DISABLED);
+	env->set_tonemapper(Environment::TONE_MAPPER_LINEAR);
+	env->set_fog_enabled(true);
+	env->set_fog_mode(Environment::FOG_MODE_DEPTH);
+	env->set_fog_light_color(Color(1, 1, 1));
+	env->set_fog_light_energy(1.f);
+	env->set_fog_density(1.f);
+	env->set_fog_sun_scatter(0.f);
+	env->set_fog_aerial_perspective(0.f);
+	env->set_fog_sky_affect(0.f);
+	env->set_fog_height_density(0.f);
+	env->set_fog_depth_curve(1.f);
+	const float fog_begin = 0.5f * R, fog_end = 3.5f * R; // the object is 1..3.3 radii from the camera
+	env->set_fog_depth_begin(fog_begin);
+	env->set_fog_depth_end(fog_end);
 
 	Node *holder = memnew(Node);
 	tree->get_root()->add_child(holder);
@@ -268,7 +305,7 @@ String bake_impostor(const Ref<Mesh> &p_mesh, const Ref<Material> &p_override, i
 	std::vector<Camera3D *> cams;
 	for (int b = 0; b < batch; b++) {
 		SubViewport *vp = memnew(SubViewport);
-		vp->set_size(Vector2i(F, F));
+		vp->set_size(Vector2i(H, H));
 		vp->set_world_3d(world);
 		vp->set_transparent_background(true);
 		vp->set_update_mode(SubViewport::UPDATE_ALWAYS);
@@ -285,9 +322,9 @@ String bake_impostor(const Ref<Mesh> &p_mesh, const Ref<Material> &p_override, i
 		holder->add_child(vp);
 		Camera3D *cam = memnew(Camera3D);
 		cam->set_projection(Camera3D::PROJECTION_ORTHOGONAL);
-		cam->set_size(2.f * r.radius);
-		cam->set_near(0.01f * r.radius);
-		cam->set_far(4.f * r.radius);
+		cam->set_size(2.f * R);
+		cam->set_near(0.01f * R);
+		cam->set_far(4.f * R);
 		vp->add_child(cam);
 		cam->set_current(true);
 		vps.push_back(vp);
@@ -299,16 +336,22 @@ String bake_impostor(const Ref<Mesh> &p_mesh, const Ref<Material> &p_override, i
 	vps[0]->add_child(mi);
 
 	RenderingServer *rs = RenderingServer::get_singleton();
-	r.albedo = Image::create_empty(N * F, N * F, false, Image::FORMAT_RGBA8);
-	PackedByteArray nbytes;
-	nbytes.resize((int64_t)N * F * N * F * 4);
+	const int W = N * F;
+	PackedByteArray abytes, nbytes;
+	abytes.resize((int64_t)W * W * 4);
+	abytes.fill(0);
+	nbytes.resize((int64_t)W * W * 4);
 	nbytes.fill(0);
-	bool warmed = false;
-	for (int pass = 0; pass < 2; pass++) {
-		for (SubViewport *vp : vps) {
-			vp->set_debug_draw(pass == 0 ? Viewport::DEBUG_DRAW_UNSHADED : Viewport::DEBUG_DRAW_NORMAL_BUFFER);
-			vp->set_use_hdr_2d(pass == 1); // the normals as they are (no conversion to sRGB)
+	std::vector<uint8_t> cover_hi((size_t)total * H * H, 0); // alpha of the albedo pass: what the other passes average over
+	std::vector<float> depth((size_t)W * W, 0.f), hi((size_t)H * H * 4), lo((size_t)F * F * 4);
+	int depth_mid = 0, depth_covered = 0; // how many covered texels got a depth inside the fog's range
+	for (int pass = 0; pass < 3; pass++) {
+		for (int b = 0; b < batch; b++) {
+			vps[b]->set_debug_draw(pass == 0 ? Viewport::DEBUG_DRAW_UNSHADED : pass == 1 ? Viewport::DEBUG_DRAW_NORMAL_BUFFER : Viewport::DEBUG_DRAW_DISABLED);
+			vps[b]->set_use_hdr_2d(pass > 0); // normals and fog as they are (no conversion to sRGB)
+			cams[b]->set_environment(pass == 2 ? env : Ref<Environment>());
 		}
+		bool warmed = false;
 		for (int start = 0; start < total; start += batch) {
 			for (int b = 0; b < batch; b++) {
 				const int k = std::min(start + b, total - 1);
@@ -317,11 +360,11 @@ String bake_impostor(const Ref<Mesh> &p_mesh, const Ref<Material> &p_override, i
 				sc::frame_basis(d, x, y);
 				// straight to the rendering server: a node's transform change only reaches it at the end of the frame,
 				// after this forced draw
-				const Transform3D xf(Basis(to_vec(x), to_vec(y), to_vec(d)), r.center + to_vec(d) * (2.f * r.radius));
+				const Transform3D xf(Basis(to_vec(x), to_vec(y), to_vec(d)), r.center + to_vec(d) * (2.f * R));
 				cams[b]->set_transform(xf);
 				rs->camera_set_transform(cams[b]->get_camera_rid(), xf);
 			}
-			if (!warmed) {
+			if (!warmed) { // each pass draws with other shader variants: one frame for them first
 				rs->force_draw(false, 0.0);
 				warmed = true;
 			}
@@ -329,46 +372,119 @@ String bake_impostor(const Ref<Mesh> &p_mesh, const Ref<Material> &p_override, i
 			for (int b = 0; b < batch && start + b < total; b++) {
 				const int k = start + b, i = k % N, j = k / N;
 				Ref<Image> img = vps[b]->get_texture()->get_image();
-				if (img.is_null() || img->get_width() != F) continue;
-				if (pass == 0) {
-					img->convert(Image::FORMAT_RGBA8);
-					r.albedo->blit_rect(img, Rect2i(0, 0, F, F), Vector2i(i * F, j * F));
-					continue;
-				}
+				if (img.is_null() || img->get_width() != H) continue;
 				img->convert(Image::FORMAT_RGBAF);
 				const PackedByteArray raw = img->get_data();
 				const float *px = reinterpret_cast<const float *>(raw.ptr());
+				uint8_t *cov = cover_hi.data() + (size_t)k * H * H;
+				for (int q = 0; q < H * H; q++) {
+					const float *p = px + (size_t)q * 4;
+					float *o = hi.data() + (size_t)q * 4;
+					if (pass == 0) {
+						for (int c = 0; c < 4; c++) o[c] = p[c];
+						cov[q] = (uint8_t)std::lround(std::min(1.f, std::max(0.f, p[3])) * 255.f);
+						continue;
+					}
+					o[3] = cov[q] / 255.f;
+					if (pass == 1) {
+						for (int c = 0; c < 3; c++) o[c] = p[c];
+						continue;
+					}
+					// the distance to the camera (fog) to the depth along the view: the camera is 2 R from the centre
+					const float dist = sc::fog_to_distance(p[0], fog_begin, fog_end);
+					const float ox = (((q % H) + 0.5f) / H * 2.f - 1.f) * R, oy = (((q / H) + 0.5f) / H * 2.f - 1.f) * R;
+					const float along = std::sqrt(std::max(0.f, dist * dist - ox * ox - oy * oy));
+					o[0] = std::min(1.f, std::max(-1.f, (2.f * R - along) / R));
+					if (cov[q] >= 128) {
+						depth_covered++;
+						depth_mid += p[0] > 0.002f && p[0] < 0.998f;
+					}
+				}
+				sc::downsample_view(hi.data(), F, S, lo.data());
 				const sc::V3 d = sc::view_direction(i, j, N, p_hemi);
 				sc::V3 x, y;
 				sc::frame_basis(d, x, y);
-				uint8_t *dst = nbytes.ptrw();
 				for (int py = 0; py < F; py++)
 					for (int qx = 0; qx < F; qx++) {
-						const float *p = px + ((int64_t)py * F + qx) * 4;
-						const float vx = p[0] * 2.f - 1.f, vy = p[1] * 2.f - 1.f, vz = p[2] * 2.f - 1.f;
-						const sc::V3 n = sc::normalized({ x.x * vx + y.x * vy + d.x * vz, x.y * vx + y.y * vy + d.y * vz, x.z * vx + y.z * vy + d.z * vz });
-						uint8_t *o = dst + (((int64_t)(j * F + py) * N * F) + i * F + qx) * 4;
-						o[0] = (uint8_t)std::lround((n.x * 0.5f + 0.5f) * 255.f);
-						o[1] = (uint8_t)std::lround((n.y * 0.5f + 0.5f) * 255.f);
-						o[2] = (uint8_t)std::lround((n.z * 0.5f + 0.5f) * 255.f);
+						const float *l = lo.data() + ((size_t)py * F + qx) * 4;
+						const int64_t at = ((int64_t)(j * F + py) * W) + i * F + qx;
+						if (pass == 0) {
+							uint8_t *o = abytes.ptrw() + at * 4;
+							for (int c = 0; c < 4; c++) o[c] = (uint8_t)std::lround(std::min(1.f, std::max(0.f, l[c])) * 255.f);
+						} else if (pass == 1) { // view-space normals (rgb * 2 - 1) to object space
+							// I3: their average keeps its length: short where the leaves in the texel face many ways (the
+							// shader then lights it as softly as the mesh's leaves average out, instead of as one surface)
+							const float vx = l[0] * 2.f - 1.f, vy = l[1] * 2.f - 1.f, vz = l[2] * 2.f - 1.f;
+							sc::V3 n = { x.x * vx + y.x * vy + d.x * vz, x.y * vx + y.y * vy + d.y * vz, x.z * vx + y.z * vy + d.z * vz };
+							const float len = std::sqrt(sc::dot(n, n));
+							n = len > 1.f ? sc::normalized(n) : len < 1e-3f ? d : n;
+							uint8_t *o = nbytes.ptrw() + at * 4;
+							o[0] = (uint8_t)std::lround((n.x * 0.5f + 0.5f) * 255.f);
+							o[1] = (uint8_t)std::lround((n.y * 0.5f + 0.5f) * 255.f);
+							o[2] = (uint8_t)std::lround((n.z * 0.5f + 0.5f) * 255.f);
+						} else {
+							depth[(size_t)at] = l[0];
+						}
 					}
 			}
 		}
 	}
 	holder->queue_free();
+	r.albedo = Image::create_from_data(W, W, false, Image::FORMAT_RGBA8, abytes);
 	// the normals take the albedo's coverage, then both spread their colour into the empty texels around the
 	// object (so filtering and mipmaps don't pull in black)
-	const PackedByteArray abytes = r.albedo->get_data();
 	uint8_t *dst = nbytes.ptrw();
-	for (int64_t i = 3; i < nbytes.size(); i += 4) dst[i] = abytes[i];
-	r.normal = Image::create_from_data(N * F, N * F, false, Image::FORMAT_RGBA8, nbytes);
+	const uint8_t *asrc = abytes.ptr();
+	for (int64_t i = 3; i < nbytes.size(); i += 4) dst[i] = asrc[i];
+	r.normal = Image::create_from_data(W, W, false, Image::FORMAT_RGBA8, nbytes);
 	r.normal->fix_alpha_edges();
+	// I1: the normal atlas' alpha (unused until now) holds the depth: 0.5 + 0.5 z, empty texels that of the nearest
+	// covered one. Only when the fog came through (a renderer without depth fog leaves it black: no depth then).
+	r.depth = depth_covered > 0 && depth_mid > 0.9f * depth_covered;
+	if (!r.depth) {
+		UtilityFunctions::push_warning("Terrain3D Scatter: the impostor's depth could not be baked (", depth_mid, " of ", depth_covered, " texels): it blends its views without depth correction.");
+		return String();
+	}
+	nbytes = r.normal->get_data();
+	dst = nbytes.ptrw();
+	std::vector<float> tile((size_t)F * F);
+	std::vector<uint8_t> covered((size_t)F * F);
+	for (int j = 0; j < N; j++)
+		for (int i = 0; i < N; i++) {
+			for (int py = 0; py < F; py++)
+				for (int qx = 0; qx < F; qx++) {
+					const int64_t at = ((int64_t)(j * F + py) * W) + i * F + qx;
+					tile[(size_t)py * F + qx] = depth[(size_t)at];
+					covered[(size_t)py * F + qx] = asrc[at * 4 + 3] > 0;
+				}
+			sc::fill_from_nearest(tile, covered, F, F);
+			for (int py = 0; py < F; py++)
+				for (int qx = 0; qx < F; qx++) {
+					const int64_t at = ((int64_t)(j * F + py) * W) + i * F + qx;
+					dst[at * 4 + 3] = (uint8_t)std::lround((tile[(size_t)py * F + qx] * 0.5f + 0.5f) * 255.f);
+				}
+		}
+	r.normal = Image::create_from_data(W, W, false, Image::FORMAT_RGBA8, nbytes);
 	return String(); // the albedo's edges are fixed after inner_shade (finish_texture)
 }
 
-Ref<ImageTexture> finish_texture(const Ref<Image> &p_img, bool p_compress, bool p_srgb) {
-	p_img->fix_alpha_edges();
+// p_coverage: the alpha is coverage (the colour spreads into the empty texels around the object, so filtering and
+// mipmaps don't pull in black); else it is data (the normal atlas' depth), left as it is. p_alpha_cut >= 0: it is cut
+// out at that value, and its mipmaps keep the coverage (sc::keep_alpha_coverage); alpha hash keeps the plain average.
+Ref<ImageTexture> finish_texture(const Ref<Image> &p_img, bool p_compress, bool p_srgb, int p_views, bool p_coverage, float p_alpha_cut) {
+	if (p_coverage) p_img->fix_alpha_edges();
 	p_img->generate_mipmaps();
+	if (p_alpha_cut >= 0.f && p_img->get_format() == Image::FORMAT_RGBA8) {
+		PackedByteArray data = p_img->get_data();
+		std::vector<uint8_t *> levels;
+		std::vector<int> sizes;
+		for (int k = 0; k <= p_img->get_mipmap_count(); k++) {
+			levels.push_back(data.ptrw() + p_img->get_mipmap_offset(k));
+			sizes.push_back(std::max(1, p_img->get_width() >> k));
+		}
+		sc::keep_alpha_coverage(levels, sizes, p_views, p_alpha_cut);
+		p_img->set_data(p_img->get_width(), p_img->get_height(), true, Image::FORMAT_RGBA8, data);
+	}
 	if (p_compress) {
 		Ref<Image> c = p_img->duplicate();
 		if (c->compress(Image::COMPRESS_BPTC, p_srgb ? Image::COMPRESS_SOURCE_SRGB : Image::COMPRESS_SOURCE_GENERIC) == OK ||
@@ -396,7 +512,66 @@ bool materials_use(const Ref<Mesh> &p_mesh, const Ref<Material> &p_override, int
 	return false;
 }
 
-Ref<ArrayMesh> impostor_mesh(const Impostor &p_imp, const Ref<Texture2D> &p_albedo, const Ref<Texture2D> &p_normal, int p_views, bool p_hemi, float p_backlight) {
+// I3 how the leaves take light, so the impostor is lit like the mesh: the specular, roughness and backlight of the
+// foliage material (cut-out transparency, the most triangles), else of the largest surface. Leaves often have no
+// specular and strong backlight (light through the leaves on the shadow side); a default impostor (specular 0.5, no
+// backlight) shows a sun highlight on one side and a black other side.
+struct ImpostorLook {
+	float specular = 0.5f, roughness = 0.85f;
+	Color backlight_color = Color(0, 0, 0); // constant part
+	float backlight = 0.f; // times the impostor's albedo (a backlight texture: usually the leaf texture)
+	bool alpha_hash = false; // the leaves use alpha hash: so does the impostor (partly see-through, as the mesh)
+};
+ImpostorLook impostor_look(const Ref<Mesh> &p_mesh, const Ref<Material> &p_override) {
+	auto is_cutout = [](const Ref<Material> &m) {
+		if (BaseMaterial3D *b = Object::cast_to<BaseMaterial3D>(m.ptr())) return b->get_transparency() != BaseMaterial3D::TRANSPARENCY_DISABLED;
+		if (ShaderMaterial *sm = Object::cast_to<ShaderMaterial>(m.ptr())) return sm->get_shader().is_valid() && sm->get_shader()->get_code().contains("ALPHA");
+		return false;
+	};
+	Ref<Material> pick = p_override;
+	if (pick.is_null()) {
+		int64_t best = -1;
+		for (int pass = 0; pass < 2 && pick.is_null(); pass++) // foliage first, then anything
+			for (int s = 0; s < p_mesh->get_surface_count(); s++) {
+				const Ref<Material> m = p_mesh->surface_get_material(s);
+				if (m.is_null() || (pass == 0 && !is_cutout(m))) continue;
+				const Array arr = p_mesh->surface_get_arrays(s);
+				const PackedInt32Array idx = arr[Mesh::ARRAY_INDEX];
+				const int64_t n = idx.is_empty() ? PackedVector3Array(arr[Mesh::ARRAY_VERTEX]).size() : idx.size();
+				if (n > best) {
+					best = n;
+					pick = m;
+				}
+			}
+	}
+	ImpostorLook l;
+	if (BaseMaterial3D *b = Object::cast_to<BaseMaterial3D>(pick.ptr())) {
+		l.alpha_hash = b->get_transparency() == BaseMaterial3D::TRANSPARENCY_ALPHA_HASH;
+		l.specular = b->get_specular();
+		l.roughness = b->get_roughness();
+		if (b->get_feature(BaseMaterial3D::FEATURE_BACKLIGHT)) {
+			l.backlight_color = b->get_backlight();
+			l.backlight = b->get_texture(BaseMaterial3D::TEXTURE_BACKLIGHT).is_valid() ? 1.f : 0.f;
+		}
+	} else if (ShaderMaterial *sm = Object::cast_to<ShaderMaterial>(pick.ptr())) {
+		// Godot's own converted StandardMaterial3D shaders (and many hand-written ones) use these names
+		const Variant sp = sm->get_shader_parameter("specular"), ro = sm->get_shader_parameter("roughness");
+		if (sp.get_type() == Variant::FLOAT) l.specular = sp;
+		l.alpha_hash = sm->get_shader().is_valid() && sm->get_shader()->get_code().contains("ALPHA_HASH_SCALE");
+		if (ro.get_type() == Variant::FLOAT) l.roughness = ro;
+		if (sm->get_shader().is_valid() && sm->get_shader()->get_code().contains("BACKLIGHT")) {
+			const Variant bc = sm->get_shader_parameter("backlight");
+			const Ref<Texture> bt = sm->get_shader_parameter("texture_backlight");
+			if (bc.get_type() == Variant::COLOR) l.backlight_color = bc;
+			l.backlight = bt.is_valid() ? 1.f : (bc.get_type() == Variant::COLOR ? 0.f : 0.3f); // unknown names: as before
+		}
+	}
+	l.specular = std::min(1.f, std::max(0.f, l.specular));
+	l.roughness = std::min(1.f, std::max(0.f, l.roughness));
+	return l;
+}
+
+Ref<ArrayMesh> impostor_mesh(const Impostor &p_imp, const Ref<Texture2D> &p_albedo, const Ref<Texture2D> &p_normal, int p_views, bool p_hemi, const ImpostorLook &p_look) {
 	Array arr;
 	arr.resize(Mesh::ARRAY_MAX);
 	PackedVector3Array v = { Vector3(-1, -1, 0), Vector3(1, -1, 0), Vector3(1, 1, 0), Vector3(-1, 1, 0) };
@@ -414,14 +589,18 @@ Ref<ArrayMesh> impostor_mesh(const Impostor &p_imp, const Ref<Texture2D> &p_albe
 	m->set_custom_aabb(AABB(p_imp.center - r3, 2.f * r3)); // the shader moves the card anywhere in this sphere
 	Ref<ShaderMaterial> mat;
 	mat.instantiate();
-	mat->set_shader(ResourceLoader::get_singleton()->load(SHADER_PATH));
+	mat->set_shader(ResourceLoader::get_singleton()->load(p_look.alpha_hash ? SHADER_HASH_PATH : SHADER_PATH));
 	mat->set_shader_parameter("albedo_atlas", p_albedo);
 	mat->set_shader_parameter("normal_atlas", p_normal);
 	mat->set_shader_parameter("views", (float)p_views);
 	mat->set_shader_parameter("hemisphere", p_hemi);
 	mat->set_shader_parameter("center", p_imp.center);
 	mat->set_shader_parameter("radius", p_imp.radius);
-	mat->set_shader_parameter("backlight", p_backlight);
+	mat->set_shader_parameter("use_depth", p_imp.depth);
+	mat->set_shader_parameter("specular_value", p_look.specular);
+	mat->set_shader_parameter("roughness_value", p_look.roughness);
+	mat->set_shader_parameter("backlight_color", p_look.backlight_color);
+	mat->set_shader_parameter("backlight", p_look.backlight);
 	m->surface_set_material(0, mat);
 	return m;
 }
@@ -530,8 +709,10 @@ Dictionary generate_one(ScatterLayer *p_layer, const Ref<Resource> &p_asset) {
 		}
 		// its error: one texel of a view, plus how far a flat card is off between two baked directions (the object's
 		// depth times the square of half the angle between neighbouring views)
+		// (I1: with the depth baked the views line up, so only the texel is left)
 		const float half_step = 0.5f * (hemi ? 1.5707963f : 3.1415927f) / views;
-		imp_dist = sc::lod_switch_distance((2.f * imp.radius / res_px + imp.radius * half_step * half_step) * scale, px);
+		const float flat = imp.depth ? 0.f : imp.radius * half_step * half_step;
+		imp_dist = sc::lod_switch_distance((2.f * imp.radius / res_px + flat) * scale, px);
 		if (p_layer->get_lod_impostor_distance() > 0.f) imp_dist = p_layer->get_lod_impostor_distance(); // set by hand
 	}
 
@@ -555,14 +736,15 @@ Dictionary generate_one(ScatterLayer *p_layer, const Ref<Resource> &p_asset) {
 		const String folder = lod_folder(scene);
 		DirAccess::make_dir_recursive_absolute(folder);
 		const String base = folder.path_join(name.validate_filename());
-		at = finish_texture(imp.albedo, p_layer->get_lod_compress_textures(), true);
-		nt = finish_texture(imp.normal, p_layer->get_lod_compress_textures(), false);
+		const ImpostorLook look = impostor_look(mesh, override_mat);
+		at = finish_texture(imp.albedo, p_layer->get_lod_compress_textures(), true, views, true, look.alpha_hash ? -1.f : 0.5f); // the shader's alpha_cut
+		nt = finish_texture(imp.normal, p_layer->get_lod_compress_textures(), false, views, !imp.depth, -1.f);
 		ResourceSaver::get_singleton()->save(at, base + String("_impostor_albedo.res"));
 		at->take_over_path(base + String("_impostor_albedo.res"));
 		ResourceSaver::get_singleton()->save(nt, base + String("_impostor_normal.res"));
 		nt->take_over_path(base + String("_impostor_normal.res"));
 		starts.push_back(imp_dist);
-		chain.push_back(impostor_mesh(imp, at, nt, views, hemi, materials_use(mesh, override_mat, 0) ? 0.3f : 0.f));
+		chain.push_back(impostor_mesh(imp, at, nt, views, hemi, look));
 		parts.push_back(String("impostor (") + String::num(imp_dist, 0) + " m)");
 	} else if (want_imp) {
 		parts.push_back(String("no impostor: the asset is only drawn to ") + String::num(view_end, 0) + " m");
@@ -625,8 +807,8 @@ Dictionary scatter_generate_lods(ScatterLayer *p_layer, Object *p_assets) {
 		out["error"] = "no Terrain3D found (open the scene with the terrain)";
 		return out;
 	}
-	if (!ResourceLoader::get_singleton()->exists(SHADER_PATH)) {
-		out["error"] = String("the impostor shader is missing: ") + SHADER_PATH;
+	if (!ResourceLoader::get_singleton()->exists(SHADER_PATH) || !ResourceLoader::get_singleton()->exists(SHADER_HASH_PATH)) {
+		out["error"] = String("the impostor shaders are missing: ") + SHADER_PATH + ", " + SHADER_HASH_PATH;
 		return out;
 	}
 	const PackedInt32Array ids = p_layer->get_mesh_ids();

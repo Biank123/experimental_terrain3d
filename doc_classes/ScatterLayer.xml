@@ -274,15 +274,16 @@
 		</member>
 		<member name="lod_impostor" type="bool" setter="set_lod_impostor" getter="get_lod_impostor" default="true">
 			[b]Generate LODs[/b]: the last level is an impostor: a flat card that always faces the camera and shows the object as baked from many directions (albedo and normals, so it is lit and casts shadows like the mesh). Not made when the Terrain3D mesh asset has a material_override (it would replace the impostor's material).
+			Since 0.9 each view also stores its depth, so the views blend without ghosting as you move, and the impostor takes over closer (fewer full meshes to draw). It is lit like the leaves: their material's specular, roughness and backlight, and where the leaves of a texel face many ways it is lit evenly, as the mesh's leaves average out, instead of in light and dark patches. Leaves with alpha hash give an impostor with alpha hash (partly see-through like the mesh, smooth with TAA or FSR 2). Impostors baked by older versions keep their look until you press [b]Generate LODs[/b] again.
 		</member>
 		<member name="lod_impostor_distance" type="float" setter="set_lod_impostor_distance" getter="get_lod_impostor_distance" default="0.0">
-			[b]Generate LODs[/b]: where the impostor takes over, in metres. 0 = automatic, from [member lod_pixel_error] and the size of one baked pixel. Set it when the automatic distance is beyond the view distance (large trees at 1 px).
+			[b]Generate LODs[/b]: where the impostor takes over, in metres. 0 = automatic, from [member lod_pixel_error] and the size of one baked pixel (a 27 m tree at 128 px: about 200 m). Set it when the automatic distance is beyond the view distance (large trees at 1 px).
 		</member>
 		<member name="lod_impostor_views" type="int" setter="set_lod_impostor_views" getter="get_lod_impostor_views" default="12">
-			[b]Generate LODs[/b]: the impostor is baked from views × views directions. More = smoother when walking around it, but fewer pixels per view.
+			[b]Generate LODs[/b]: the impostor is baked from views × views directions, and blends the three nearest. More = fewer parts that appear or hide between two views as you walk around it, but bigger textures (or fewer pixels per view).
 		</member>
 		<member name="lod_impostor_resolution" type="int" setter="set_lod_impostor_resolution" getter="get_lod_impostor_resolution" default="128">
-			[b]Generate LODs[/b]: pixels of each baked view. The two textures are views × resolution wide (12 × 128 = 1536 px, about 3 MB each when compressed).
+			[b]Generate LODs[/b]: pixels of each baked view. The two textures are views × resolution wide (12 × 128 = 1536 px, about 3 MB each when compressed). A higher resolution doesn't look sharper where the impostor takes over (the automatic distance keeps one baked pixel at about [member lod_pixel_error] screen pixels); it lets the impostor take over closer, so fewer full meshes are drawn, for more video memory (8 × 256: 2048 px, about 5.6 MB each, about 12% closer).
 		</member>
 		<member name="lod_impostor_hemisphere" type="bool" setter="set_lod_impostor_hemisphere" getter="get_lod_impostor_hemisphere" default="true">
 			[b]Generate LODs[/b]: bake only views from above and the side (twice the detail). Turn off for objects seen from below.

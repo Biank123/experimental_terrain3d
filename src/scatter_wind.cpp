@@ -43,7 +43,8 @@ using namespace godot;
 
 static const char *WMETA = "scatter_wind_original"; // on the Terrain3D mesh asset: { scene, keys, materials }
 static const char *INCLUDE_PATH = "res://addons/terrain3d_scatter/materials/scatter_wind.gdshaderinc";
-static const char *IMPOSTOR_PATH = "res://addons/terrain3d_scatter/materials/impostor.gdshader";
+// impostor.gdshader (baked before 0.9), impostor_v2.gdshader, impostor_v2_hash.gdshader
+static const char *IMPOSTOR_PREFIX = "res://addons/terrain3d_scatter/materials/impostor";
 static const char *VISUALIZER_GROUP = "_native_shader_source_visualizer";
 static const char *WIND_CALL = "\n\tscatter_wind(VERTEX, NORMAL, COLOR, MODEL_MATRIX, TIME); // Terrain3D Scatter wind\n";
 
@@ -222,7 +223,9 @@ String wind_folder(const Ref<PackedScene> &p_scene) {
 
 bool is_impostor(const Ref<Material> &p_mat) {
 	Ref<ShaderMaterial> sm = p_mat;
-	return sm.is_valid() && sm->get_shader().is_valid() && sm->get_shader()->get_path() == IMPOSTOR_PATH;
+	if (sm.is_null() || sm->get_shader().is_null()) return false;
+	const String path = sm->get_shader()->get_path();
+	return path.begins_with(IMPOSTOR_PREFIX) && path.ends_with(".gdshader");
 }
 
 bool uses_wind(const Ref<Material> &p_mat) {

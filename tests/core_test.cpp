@@ -2760,6 +2760,78 @@ int main() {
 	}
 
 	{
+		// I1 depth-corrected impostor blending: a surface point seen from a direction between baked views must land
+		// on the texel that shows it in each neighbouring view once the view's depth is applied; without depth it lands
+		// off by up to depth x angle (the ghosting of plain blending)
+		const int N = 8;
+		const float R = 10.f;
+		const V3 c = v3(0.f, 9.f, 0.f);
+		float worst_flat = 0.f, worst_depth = 0.f;
+		uint64_t h = 77;
+		for (int n = 0; n < 2000; n++) {
+			h = splitmix64(h);
+			const V3 s = v3(c.x + (u01(h, 0) * 2.f - 1.f) * 0.7f * R, c.y + (u01(h, 1) * 2.f - 1.f) * 0.7f * R, c.z + (u01(h, 2) * 2.f - 1.f) * 0.7f * R);
+			const int i = 1 + (int)(u01(h, 3) * (N - 2)), j = 1 + (int)(u01(h, 4) * (N - 2));
+			const V3 d = view_direction(i, j, N, true);
+			// the camera direction: up to half a view step away from the baked one
+			const V3 v = normalized(v3(d.x + (u01(h, 5) - 0.5f) * 0.2f, d.y + (u01(h, 6) - 0.5f) * 0.2f, d.z + (u01(h, 7) - 0.5f) * 0.2f));
+			V3 x, y;
+			frame_basis(d, x, y);
+			const V3 rs = v3(s.x - c.x, s.y - c.y, s.z - c.z);
+			const float true_u = dot(rs, x) / (2.f * R) + 0.5f, true_v = -dot(rs, y) / (2.f * R) + 0.5f; // where the view shows s
+			// the card point on the line of sight through s, then (as the shader) slid onto the view's plane
+			const float t = dot(rs, d) / dot(v, d);
+			const V3 hp = v3(rs.x - v.x * t, rs.y - v.y * t, rs.z - v.z * t);
+			const float flat_u = dot(hp, x) / (2.f * R) + 0.5f, flat_v = -dot(hp, y) / (2.f * R) + 0.5f;
+			float du, dv;
+			parallax_step(v, d, du, dv);
+			const float z = dot(rs, d) / R;
+			worst_flat = std::max(worst_flat, std::hypot(flat_u - true_u, flat_v - true_v));
+			worst_depth = std::max(worst_depth, std::hypot(flat_u + z * du - true_u, flat_v + z * dv - true_v));
+		}
+		printf("      impostor view offset at 256 px: %.1f px without depth, %.4f px with depth\n", worst_flat * 256.f, worst_depth * 256.f);
+		CHECK(worst_flat * 256.f > 3.f && worst_depth * 256.f < 0.01f, "impostor: depth moves each view's sample onto the surface it shows (no ghosting)");
+
+		// fog value back to distance
+		float worst = 0.f;
+		for (int k = 0; k <= 100; k++) {
+			const float t = k / 100.f, s = t * t * (3.f - 2.f * t);
+			worst = std::max(worst, std::fabs(fog_to_distance(s, 5.f, 35.f) - (5.f + 30.f * t)));
+		}
+		CHECK(worst < 1e-3f, "impostor: depth fog value turns back into the distance");
+
+		// supersampling: a texel half covered by a red surface: alpha 0.5, colour red (not darkened by the background)
+		std::vector<float> hi = { 1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0 }, lo(4);
+		downsample_view(hi.data(), 1, 2, lo.data());
+		CHECK(std::fabs(lo[3] - 0.5f) < 1e-6f && std::fabs(lo[0] - 1.f) < 1e-6f && lo[1] == 0.f, "impostor: 2x bake gives soft coverage, colour of the covered part");
+
+		// empty texels take the nearest covered value
+		std::vector<float> val = { 0.9f, 0, 0, 0, 0, 0, 0, 0, 0.1f };
+		std::vector<uint8_t> cov = { 1, 0, 0, 0, 0, 0, 0, 0, 1 };
+		fill_from_nearest(val, cov, 3, 3);
+		CHECK(val[1] == 0.9f && val[3] == 0.9f && val[5] == 0.1f && val[7] == 0.1f, "impostor: depth spreads from the nearest covered texel");
+
+		// mipmaps: a view of scattered single-texel leaves (25% at full alpha) box-filtered to half size has no texel
+		// above the cut; with the coverage kept it shows about the same share
+		const int W = 64, V = 2;
+		std::vector<uint8_t> l0((size_t)W * W * 4, 0), l1((size_t)(W / 2) * (W / 2) * 4, 0);
+		for (int y = 0; y < W; y++)
+			for (int x = 0; x < W; x++)
+				if (x % 2 == 0 && y % 2 == 0) l0[((size_t)y * W + x) * 4 + 3] = 255;
+		for (int y = 0; y < W / 2; y++)
+			for (int x = 0; x < W / 2; x++) {
+				int a = 0;
+				for (int k = 0; k < 4; k++) a += l0[((size_t)(2 * y + k / 2) * W + 2 * x + k % 2) * 4 + 3];
+				l1[((size_t)y * (W / 2) + x) * 4 + 3] = (uint8_t)(a / 4 + ((x + y) % 3 == 0 ? 8 : 0)); // a little variation
+			}
+		const float before = coverage(l1.data(), W / 2, 0, 0, W / 2, W / 2, 1.f, 0.5f);
+		keep_alpha_coverage({ l0.data(), l1.data() }, { W, W / 2 }, V, 0.5f);
+		const float after = coverage(l1.data(), W / 2, 0, 0, W / 2, W / 2, 1.f, 0.5f);
+		printf("      alpha mip coverage: full size 25%%, half size %.0f%% -> %.0f%%\n", before * 100.f, after * 100.f);
+		CHECK(before < 0.05f && std::fabs(after - 0.25f) < 0.1f, "impostor: smaller mipmaps keep the leaves' coverage");
+	}
+
+	{
 		// Phase 4 A3: ground paint shaped like the crown (the whole mesh from above), overlapping crowns adding up
 		std::vector<float> tris;
 		auto box = [&](float x0, float y0, float z0, float x1, float y1, float z1) {
