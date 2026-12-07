@@ -429,7 +429,14 @@ public:
 #define SP_WATER_PROP(T, N) \
 	void set_##N(T v) { N = v; push_water_params(); } \
 	T get_##N() const { return N; }
-	SP_WATER_PROP(Vector3, water_absorption)
+	SP_WATER_PROP(Vector3, water_absorption) // before 0.9: one Vector3 (x red, y green, z blue); hidden, still loaded
+	// the same absorption as three sliders, one per colour (per metre of water)
+	void set_water_absorption_red(float v) { water_absorption.x = v; push_water_params(); }
+	float get_water_absorption_red() const { return water_absorption.x; }
+	void set_water_absorption_green(float v) { water_absorption.y = v; push_water_params(); }
+	float get_water_absorption_green() const { return water_absorption.y; }
+	void set_water_absorption_blue(float v) { water_absorption.z = v; push_water_params(); }
+	float get_water_absorption_blue() const { return water_absorption.z; }
 	SP_WATER_PROP(Color, water_scatter_color)
 	SP_WATER_PROP(float, water_turbidity)
 	SP_WATER_PROP(float, water_flow_speed)

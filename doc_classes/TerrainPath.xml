@@ -275,10 +275,19 @@
 			Narrower on steep stretches: width x 1 / (1 + steep_narrowing x 2 x grade). At 1, a 25 % grade gives two thirds of the width. Choosing River sets 0.5.
 		</member>
 		<member name="water_preset" type="int" setter="set_water_preset" getter="get_water_preset" default="0">
-			Colour of this river (Water surface with the addon's river shader). [b]Material[/b]: the material's own colour. [b]Clear stream[/b] (no tint: the bed in its own colours, a little darker with depth), [b]Turquoise (glacial)[/b], [b]Green river[/b], [b]Dark forest creek[/b] (tea-brown), [b]Muddy[/b]: presets of absorption, scatter colour and turbidity. [b]Custom[/b]: [member water_absorption], [member water_scatter_color] and [member water_turbidity] (choosing a preset first fills them in).
+			Colour of this river (Water surface with the addon's river shader). [b]Material[/b]: the material's own colour. [b]Clear stream[/b] (no tint: the bed in its own colours, a little darker with depth), [b]Turquoise (glacial)[/b], [b]Green river[/b], [b]Dark forest creek[/b] (tea-brown), [b]Muddy[/b]: presets of absorption, scatter colour and turbidity. [b]Custom[/b]: [member water_absorption_red], [member water_absorption_green], [member water_absorption_blue], [member water_scatter_color] and [member water_turbidity] (choosing a preset first fills them in).
 		</member>
 		<member name="water_absorption" type="Vector3" setter="set_water_absorption" getter="get_water_absorption" default="Vector3(0.42, 0.11, 0.075)">
-			Custom preset: how fast red, green and blue are absorbed per metre of water.
+			Replaced by [member water_absorption_red], [member water_absorption_green] and [member water_absorption_blue] (x, y, z). Not shown or saved; scenes saved with it still load into the three.
+		</member>
+		<member name="water_absorption_red" type="float" setter="set_water_absorption_red" getter="get_water_absorption_red" default="0.42">
+			Custom preset: how much red light the water absorbs per metre. Higher than green and blue tints the water blue-green (clear natural water absorbs red fastest); all three equal gives no tint, only darker with depth. 0 = none absorbed.
+		</member>
+		<member name="water_absorption_green" type="float" setter="set_water_absorption_green" getter="get_water_absorption_green" default="0.11">
+			Custom preset: how much green light the water absorbs per metre (see [member water_absorption_red]).
+		</member>
+		<member name="water_absorption_blue" type="float" setter="set_water_absorption_blue" getter="get_water_absorption_blue" default="0.075">
+			Custom preset: how much blue light the water absorbs per metre. Higher than red and green tints the water brown (tannins, silt). See [member water_absorption_red].
 		</member>
 		<member name="water_scatter_color" type="Color" setter="set_water_scatter_color" getter="get_water_scatter_color" default="Color(0.035, 0.11, 0.095, 1)">
 			Custom preset: the colour deep water turns to (light scattered by particles).

@@ -3502,9 +3502,10 @@ void TerrainPath::_validate_property(PropertyInfo &p_property) const {
 	const String ns = String(n);
 	if (ns.begins_with("water_") && ns != "water_level" && mesh_type != 2) p_property.usage = PROPERTY_USAGE_STORAGE;
 	if (n == StringName("water_debug_view")) p_property.usage = mesh_type == 2 ? PROPERTY_USAGE_EDITOR : PROPERTY_USAGE_NONE; // not saved
-	if ((n == StringName("water_absorption") || n == StringName("water_scatter_color") || n == StringName("water_turbidity")) && water_preset != 6) {
+	if ((ns.begins_with("water_absorption_") || n == StringName("water_scatter_color") || n == StringName("water_turbidity")) && water_preset != 6) {
 		p_property.usage = PROPERTY_USAGE_STORAGE;
 	}
+	if (n == StringName("water_absorption")) p_property.usage = PROPERTY_USAGE_NONE; // replaced by the three sliders
 }
 
 #define SP_BIND(NAME, VT) \
@@ -3642,7 +3643,10 @@ void TerrainPath::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_water_preset", "value"), &TerrainPath::set_water_preset);
 	ClassDB::bind_method(D_METHOD("get_water_preset"), &TerrainPath::get_water_preset);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "water_preset", PROPERTY_HINT_ENUM, "Material,Clear stream,Turquoise (glacial),Green river,Dark forest creek,Muddy,Custom"), "set_water_preset", "get_water_preset");
-	SP_BIND(water_absorption, Variant::VECTOR3)
+	SP_BIND_RANGE(water_absorption_red, Variant::FLOAT, "0,2,0.005,or_greater")
+	SP_BIND_RANGE(water_absorption_green, Variant::FLOAT, "0,2,0.005,or_greater")
+	SP_BIND_RANGE(water_absorption_blue, Variant::FLOAT, "0,2,0.005,or_greater")
+	SP_BIND(water_absorption, Variant::VECTOR3) // before 0.9 (_validate_property: not shown, not saved; loads into the three above)
 	ClassDB::bind_method(D_METHOD("set_water_scatter_color", "value"), &TerrainPath::set_water_scatter_color);
 	ClassDB::bind_method(D_METHOD("get_water_scatter_color"), &TerrainPath::get_water_scatter_color);
 	ADD_PROPERTY(PropertyInfo(Variant::COLOR, "water_scatter_color", PROPERTY_HINT_COLOR_NO_ALPHA), "set_water_scatter_color", "get_water_scatter_color");
