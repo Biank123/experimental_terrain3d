@@ -644,7 +644,11 @@ public:
 	PackedByteArray sculpt_collapse(TerrainArea *p_area);
 	// Adds the regions missing under p_area (world X/Z). Returns how many.
 	int sculpt_add_regions(const AABB &p_area, const PackedVector2Array &p_outline = PackedVector2Array());
-	void sculpt_add_regions_for(const TerrainArea *p_area);
+	int sculpt_add_regions_for(const TerrainArea *p_area);
+	// Adds the regions every paint area with add_regions needs, then updates the terrain's maps once. Not while an area
+	// is being dragged (regions_after_drag remembers it): _process adds them when the drag ends. Returns how many.
+	int add_needed_regions();
+	bool regions_after_drag = false;
 	void set_added_regions(const Array &v) { added_regions = v; }
 	Array get_added_regions() const { return added_regions; }
 	// Removes the regions sculpt areas added that hold nothing (flat, unpainted, no instances). Returns how many.

@@ -713,8 +713,11 @@ int TerrainScatter::sculpt_add_regions(const AABB &p_area, const PackedVector2Ar
 	}
 	int added = 0;
 	for (const Vector2i &loc : missing) {
-		data->call("add_region_blank", loc, true); // without the update has_region does not know it yet
-		if (!(bool)data->call("has_region", loc)) continue;
+		// Without the update: each update rebuilds the maps of every region and sends them to the GPU (20 regions with
+		// an update each took 864 ms on a 97-region terrain, with one update at the end 29 ms). add_needed_regions
+		// updates once; until then has_region doesn't know them.
+		const Ref<Resource> r = data->call("add_region_blank", loc, false);
+		if (r.is_null()) continue;
 		if (!added_regions.has(loc)) added_regions.push_back(loc);
 		added++;
 	}
@@ -723,16 +726,18 @@ int TerrainScatter::sculpt_add_regions(const AABB &p_area, const PackedVector2Ar
 
 // What an area with add_regions needs: every region its outline touches (moved, scaled or reshaped, the terrain follows),
 // and where strokes reach past the outline (not clipped to it), those too.
-void TerrainScatter::sculpt_add_regions_for(const TerrainArea *p_area) {
-	sculpt_add_regions(p_area->get_bounds(), p_area->get_polygon_xz());
-	if (p_area->get_clip_to_outline()) return; // the strokes stay inside the outline
+int TerrainScatter::sculpt_add_regions_for(const TerrainArea *p_area) {
+	int added = sculpt_add_regions(p_area->get_bounds(), p_area->get_polygon_xz());
+	if (p_area->get_clip_to_outline()) return added; // the strokes stay inside the outline
 	const sc::SculptXform xf = p_area->get_sculpt_xform();
 	for (const auto &s : p_area->get_parsed_strokes()) {
 		const sc::SculptRect r = sc::sculpt_stroke_rect(*s, xf, 1.f);
 		if (r.empty()) continue;
-		sculpt_add_regions(AABB(Vector3(r.x0, 0, r.z0), Vector3(r.x1 - r.x0, 1, r.z1 - r.z0)));
+		added += sculpt_add_regions(AABB(Vector3(r.x0, 0, r.z0), Vector3(r.x1 - r.x0, 1, r.z1 - r.z0)));
 	}
+	return added;
 }
+
 
 int TerrainScatter::remove_empty_added_regions() {
 	Object *terrain = get_terrain();

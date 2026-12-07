@@ -1037,6 +1037,28 @@ void TerrainScatter::leave_preview() {
 	preview_cells.clear();
 }
 
+int TerrainScatter::add_needed_regions() {
+	if (refuse_writes()) return 0;
+	// While an area is dragged, every step would add the regions under it (and the terrain would grow along the whole
+	// path of the drag): wait until it stops.
+	const uint64_t now = Time::get_singleton()->get_ticks_usec();
+	const bool dragging = change_streak >= DRAG_MIN_STREAK && (now - last_change_usec) < DRAG_WINDOW_USEC;
+	int added = 0;
+	bool wanted = false;
+	for (TerrainArea *v : find_sculpts()) {
+		if (!v->get_add_regions()) continue;
+		wanted = true;
+		if (!dragging) added += sculpt_add_regions_for(v);
+	}
+	regions_after_drag = wanted && dragging;
+	if (added > 0) {
+		Object *data = get_data(get_terrain());
+		if (data) data->call("update_maps", 3 /* TYPE_MAX */, true, false);
+		if (debug_log) UtilityFunctions::print("TerrainScatter '", get_name(), "': added ", added, " region(s) under paint areas.");
+	}
+	return added;
+}
+
 void TerrainScatter::set_pause_updates(bool v) {
 	if (v == paused) return;
 	paused = v;
@@ -2888,9 +2910,7 @@ void TerrainScatter::start_next_batch() {
 		return;
 	}
 	if (Engine::get_singleton()->is_editor_hint()) load_record(); // B6: needed before the first cell of any run (live runs included)
-	if (terrain_changes_active()) // E1
-		for (TerrainArea *v : find_sculpts())
-			if (v->get_add_regions()) sculpt_add_regions_for(v);
+	if (terrain_changes_active()) add_needed_regions(); // E1 (the snapshot below then sees them)
 	const uint64_t snap_t0 = Time::get_singleton()->get_ticks_usec();
 	// S2: a run's cells are queued together, so while nothing new was queued and nothing is waiting to be marked dirty,
 	// the settings and the terrain are the ones the last batch used: reuse its snapshot (building one took 70 ms a batch)
@@ -3164,6 +3184,13 @@ void TerrainScatter::_process(double p_delta) {
 			if (!dragging && use_preview) leave_preview(); // not dragging any more: these cells (and old previews) get full density
 			if (debug_log && dragging) UtilityFunctions::print("TerrainScatter: dragging, generating at ", preview_density, " density.");
 		}
+	}
+	// a paint area was dragged past the terrain: now that it has stopped, add the regions it touches and redo it there
+	if (regions_after_drag && (now_usec - last_change_usec) > DRAG_WINDOW_USEC && !sculpt_live_id && terrain_changes_active()) {
+		const int added = add_needed_regions();
+		if (added > 0)
+			for (TerrainArea *v : find_sculpts())
+				if (v->get_add_regions()) mark_cells_dirty(cells_of(v->get_bounds()), "regions added under a paint area");
 	}
 	// B3: changes stopped, bring the previewed cells to full density
 	if (auto_update && !paused && !sculpt_live_id && dirty.empty() && !preview_cells.empty() &&
