@@ -594,8 +594,7 @@ public:
 
 	// every mesh in sim_obstacle_group, with where it is (one call per instance)
 	void for_each_obstacle(const std::function<void(const Ref<Mesh> &, const Transform3D &)> &p_do) const;
-	// River networks: a TerrainPath under another river (in the Scene dock) is a branch of it. A network is simulated as
-	// one and, simulated, shown as one water mesh by its main river (the root).
+	// River networks are simulated as one and, simulated, shown as one water mesh by their main river (the root).
 	TerrainPath *get_parent_river() const;
 	TerrainPath *get_network_root();
 	bool is_branch() const { return get_parent_river() != nullptr; }

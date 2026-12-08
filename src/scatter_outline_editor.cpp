@@ -832,7 +832,7 @@ void ScatterOutlineEditor::add_sound_marker_here() {
 
 void ScatterOutlineEditor::add_branch_here() {
 	TerrainPath *p = Object::cast_to<TerrainPath>(get_volume());
-	if (!p || p->get_path_mode() != 1) return;
+	if (!p || (p->get_path_mode() != 0 && p->get_path_mode() != 1)) return;
 	Ref<Curve3D> c = p->get_curve();
 	if (c.is_null() || c->get_point_count() < 2) return;
 	Vector3 at;
@@ -841,7 +841,10 @@ void ScatterOutlineEditor::add_branch_here() {
 		const PackedVector3Array cl = p->get_centerline(2.f);
 		at = cl.size() > 0 ? cl[cl.size() / 2] : p->get_global_position();
 	}
-	if (TerrainPath *b = p->add_branch(at)) set_message(String("Added '") + String(b->get_name()) + "': drag its points; its last point ends on the river. Select it in the Scene dock to edit it.");
+	if (TerrainPath *b = p->add_branch(at)) {
+		const String kind = p->get_path_mode() == 1 ? "river" : "road";
+		set_message(String("Added '") + String(b->get_name()) + "': drag its points; its last point ends on the " + kind + ". Select it in the Scene dock to edit it.");
+	}
 }
 
 bool ScatterOutlineEditor::get_selected_bank(float &r_freeboard, int &r_side, float &r_widen) const {

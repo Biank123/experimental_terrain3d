@@ -15,7 +15,9 @@
 #include <godot_cpp/classes/progress_bar.hpp>
 #include <godot_cpp/classes/spin_box.hpp>
 #include <godot_cpp/classes/editor_node3d_gizmo_plugin.hpp>
+#include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/rect2.hpp>
+#include <godot_cpp/variant/packed_vector3_array.hpp>
 #include <godot_cpp/variant/transform3d.hpp>
 #include <map>
 #include <vector>
@@ -50,6 +52,9 @@ private:
 	void on_editor_selection_changed();
 	void refresh_area_gizmos();
 	Button *scatter_button = nullptr;
+	bool placing_lake_seeds = false;
+	PackedVector3Array lake_seeds;
+	bool lake_seed_ray_hit(Camera3D *p_camera, const Vector2 &p_mouse, Vector3 &r_hit) const;
 	ProgressBar *progress_bar = nullptr; // A2: only visible while a run is going
 	Button *cancel_button = nullptr;
 	Label *status_label = nullptr;
@@ -184,6 +189,11 @@ public:
 	void ask_overwrite(TerrainScatter *p_target, int64_t p_cells, int64_t p_instances);
 	// For later items: every editor action that changes the scene should go through this so it can be undone.
 	EditorUndoRedoManager *get_undo_redo_manager() { return get_undo_redo(); }
+	void clear_lake_seed_markers();
+	void append_lake_seed_marker(const Vector3 &p_world);
+	void set_placing_lake_seeds(bool p_on);
+	bool is_placing_lake_seeds() const { return placing_lake_seeds; }
+	Dictionary generate_lakes_from_ui();
 
 	void _enter_tree() override;
 	void _exit_tree() override;

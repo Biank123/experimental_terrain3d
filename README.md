@@ -418,6 +418,25 @@ leaves a ridge or dent when the path goes; a paint area lies under the paths, so
 
 Within a node the order is: paint areas (Scene dock order), paths, paint areas set to After paths, objects and mounds.
 
+## Lakes
+
+In the Inspector **Lakes** group on a `TerrainScatter`:
+
+1. **Place lake seeds** — then left-click the **floor** of a closed basin in the 3D view (red markers). Esc stops place mode.
+2. **Generate lakes** — fills each closed depression up to its natural spill (pour point), with a calm water mesh.
+3. **lake_fill** (0.05–1) — how full the basin is between floor and spill. After Generate, move this slider to raise or
+   lower the water; it rebuilds from the last seeds (re-reads the terrain, so raising the banks first lets you fill higher).
+4. **Clear lake seeds** — forgets markers and the last seeds used by the slider.
+
+`lake_water_level` is an optional absolute Y **cap**. Leave it at the default (below the floor) unless you need a hard
+limit. Open valleys that drain will not hold water. Regenerating replaces only automatic lakes (undoable).
+
+**Lake water** (same `river_water` shader as TerrainPath): adjust `lake_wave_speed`, `lake_wave_strength`, `lake_wave_size`,
+`lake_foam`, `lake_refraction`, `lake_reflectivity`, `lake_caustics` and `lake_shore` live on existing lakes. Defaults are
+calmer than a river. Looking into the water, the bed already tints blue/darker with depth via the shader's absorption —
+there is no extra stacked mesh. With `lake_muffle_audio` on (default), Play mode muffles Master with a low-pass while the
+camera is under a generated lake (`get_lake_water_at` for scripts).
+
 ## Roads and rivers
 
 Add a `TerrainPath` as a child of the `TerrainScatter` node. It starts as a 20 m line. Choose `path_mode`:
@@ -446,8 +465,8 @@ The **Path tools** at the top of the path's inspector (collapsible; a volume has
 - **Shape:** Edit outline, Smooth all, Reverse, Reset to circle.
 - **Point** (the selected point): handle type, Step (rivers; a Fall point also shows Fall, Pool deep, Pool long),
   Delete point, Height + To ground, Width ±, Depth ±.
-- **River:** Simulate river, Add branch, followed by the last simulation's result and the bank check. A running
-  simulation shows its progress in the 3D view and the toolbar, with Cancel, like scattering.
+- **River:** Simulate river, Add branch, followed by the last simulation's result and the bank
+  check. A running simulation shows its progress in the 3D view and the toolbar, with Cancel, like scattering.
 
 Handle types: **Auto** (smooth, follows neighbouring points; the default), **Aligned** (your handles, kept in line),
 **Free** (independent sides), **Sharp** (a corner). Double-click a point to toggle Sharp/Auto.

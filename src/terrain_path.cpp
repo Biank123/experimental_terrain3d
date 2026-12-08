@@ -1658,7 +1658,7 @@ String TerrainPath::compute_sim_signature() const {
 	return String::num_int64((int64_t)s.hash());
 }
 
-// ------------------------------------------------------------------ river networks
+// ------------------------------------------------------------------ path networks
 TerrainPath *TerrainPath::get_parent_river() const {
 	TerrainPath *p = Object::cast_to<TerrainPath>(get_parent());
 	return p && p->get_path_mode() == 1 && get_path_mode() == 1 ? p : nullptr;
@@ -1818,8 +1818,8 @@ TerrainPath *TerrainPath::extrude_branch(const Vector3 &p_from, const Vector3 &p
 }
 
 TerrainPath *TerrainPath::add_branch(const Vector3 &p_world) {
-	if (!is_inside_tree() || get_path_mode() != 1) return nullptr;
-	// the mouth on this river's centre line near p_world; the spring 30 m off to the side it was picked on
+	if (!is_inside_tree() || (get_path_mode() != 0 && get_path_mode() != 1)) return nullptr;
+	// the join on this path's centre line near p_world; the branch starts 30 m off to the side it was picked on
 	const PackedVector3Array cl = get_centerline(2.f);
 	if (cl.size() < 2) return nullptr;
 	float best = 1e30f;
@@ -2573,7 +2573,6 @@ void TerrainPath::apply_sim_result(const SimJob &p_job, int p_index) {
 	if (uses_wetness()) notify_changed(); // the wet bank line follows the simulated water
 }
 
-// ------------------------------------------------------------------ P6: reverse
 void TerrainPath::reverse_path() {
 	const Array before = get_curve_data();
 	if (before.size() < 3) return;

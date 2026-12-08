@@ -66,6 +66,38 @@
 			Removes owned mesh IDs from the cells covering [param area] (world space, only X and Z are used).
 			</description>
 		</method>
+		<method name="place_lake_seeds">
+			<return type="void" />
+			<description>
+			Editor only. Toggles click-to-place lake seeds in the 3D view. Left-click the basin floor; Esc stops.
+			</description>
+		</method>
+		<method name="clear_lake_seeds">
+			<return type="void" />
+			<description>
+			Editor only. Clears temporary lake seed markers.
+			</description>
+		</method>
+		<method name="generate_lakes">
+			<return type="Dictionary" />
+			<description>
+			Editor only. Fills closed depressions at the current seeds according to [member lake_fill] (1 = just under the spill).
+			</description>
+		</method>
+		<method name="get_lake_water_at">
+			<return type="Dictionary" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+			Returns [code]in_water[/code], [code]level[/code] and [code]depth[/code] if [param global_position] is under a generated lake surface.
+			</description>
+		</method>
+		<method name="generate_lakes_from_seeds">
+			<return type="Dictionary" />
+			<param index="0" name="seeds_world" type="PackedVector3Array" />
+			<description>
+			Editor only. Fills closed depressions at the seeds up to each spill height (or [member lake_water_level] if it caps below the spill). Returns [code]created[/code], [code]area[/code], and [code]message[/code]. One undoable action.
+			</description>
+		</method>
 		<method name="get_terrain_height">
 			<return type="float" />
 			<param index="0" name="global_position" type="Vector3" />
@@ -214,6 +246,48 @@
 		</member>
 		<member name="debug_log" type="bool" setter="set_debug_log" getter="get_debug_log" default="false">
 			Print what triggered each automatic update, how many cells were affected, and when a run finishes. Useful to find out why something did or did not update.
+		</member>
+		<member name="lake_fill" type="float" setter="set_lake_fill" getter="get_lake_fill" default="1.0">
+			How full each basin is between the floor and the spill (1 = just under the pour point). After Generate lakes, changing this rebuilds the lakes from the last seeds.
+		</member>
+		<member name="lake_water_level" type="float" setter="set_lake_water_level" getter="get_lake_water_level" default="-1.5">
+			Optional absolute Y cap between floor and spill. Leave at or below the floor to ignore.
+		</member>
+		<member name="lake_wave_speed" type="float" setter="set_lake_wave_speed" getter="get_lake_wave_speed" default="0.2">
+			Instance multiplier for wave/flow animation speed on generated lakes (calmer than rivers by default).
+		</member>
+		<member name="lake_wave_strength" type="float" setter="set_lake_wave_strength" getter="get_lake_wave_strength" default="0.35">
+			Instance multiplier for wave normal strength on generated lakes.
+		</member>
+		<member name="lake_wave_size" type="float" setter="set_lake_wave_size" getter="get_lake_wave_size" default="1.5">
+			Instance multiplier for wave scale on generated lakes.
+		</member>
+		<member name="lake_foam" type="float" setter="set_lake_foam" getter="get_lake_foam" default="0.25">
+			Instance multiplier for foam on generated lakes.
+		</member>
+		<member name="lake_refraction" type="float" setter="set_lake_refraction" getter="get_lake_refraction" default="1.0">
+			Instance multiplier for refraction on generated lakes.
+		</member>
+		<member name="lake_reflectivity" type="float" setter="set_lake_reflectivity" getter="get_lake_reflectivity" default="1.15">
+			Instance multiplier for reflectivity on generated lakes.
+		</member>
+		<member name="lake_caustics" type="float" setter="set_lake_caustics" getter="get_lake_caustics" default="0.7">
+			Instance multiplier for caustics on generated lakes.
+		</member>
+		<member name="lake_shore" type="float" setter="set_lake_shore" getter="get_lake_shore" default="1.0">
+			Instance multiplier for shore softness on generated lakes.
+		</member>
+		<member name="lake_muffle_audio" type="bool" setter="set_lake_muffle_audio" getter="get_lake_muffle_audio" default="true">
+			In a running game, applies a low-pass on the Master bus while the current 3D camera is under a generated lake.
+		</member>
+		<member name="place_lake_seeds_now" type="Callable" setter="" getter="get_btn_place_lake_seeds">
+			Button. Toggles place mode: left-click the basin floor in the 3D view to drop red seeds.
+		</member>
+		<member name="generate_lakes_now" type="Callable" setter="" getter="get_btn_generate_lakes">
+			Button. Fills closed basins at the placed seeds up to spill (or the [member lake_water_level] cap).
+		</member>
+		<member name="clear_lake_seeds_now" type="Callable" setter="" getter="get_btn_clear_lake_seeds">
+			Button. Clears temporary lake seeds.
 		</member>
 		<member name="undo_memory_mb" type="int" setter="set_undo_memory_mb" getter="get_undo_memory_mb" default="256">
 			Memory (MB) the scatter may use to keep undo steps for Scatter all, Cancel and Clear all (editor only). A run that would need more is not undoable and prints a warning. Older steps are dropped first. The size is an estimate. 0 turns these undo steps off. Live updates are not recorded: undo the setting you changed instead.

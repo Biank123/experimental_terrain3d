@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include <godot_cpp/classes/audio_effect_low_pass_filter.hpp>
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/classes/resource.hpp>
@@ -136,6 +137,26 @@ private:
 	bool debug_log = false;
 	String last_warning_key; // so the editor warning icon is only refreshed when the warnings actually change
 	bool redraw_after_scatter = true;
+	float lake_water_level = -1.5f; // optional absolute Y cap
+	float lake_fill = 1.f; // 0..1 fill between basin floor and spill
+	PackedVector3Array last_lake_seeds; // kept after Generate so lake_fill can rebuild
+	bool lake_fill_apply_queued = false;
+	void _apply_lake_fill();
+	PackedVector3Array lake_seed_points; // editor-only temporary points; never stored in the scene
+	// Same river_water.gdshader instance multipliers as TerrainPath Water, with calm-lake defaults.
+	float lake_wave_speed = 0.2f;
+	float lake_wave_strength = 0.35f;
+	float lake_wave_size = 1.5f;
+	float lake_foam = 0.25f;
+	float lake_refraction = 1.f;
+	float lake_reflectivity = 1.15f;
+	float lake_caustics = 0.7f;
+	float lake_shore = 1.f;
+	bool lake_muffle_audio = true; // runtime: low-pass Master when the camera is under a lake
+	Ref<AudioEffectLowPassFilter> lake_muffle_effect;
+	bool lake_muffle_underwater = false;
+	void push_lake_water_params();
+	void update_lake_underwater_audio();
 
 	// B3: pause + low-density preview while a value is being dragged.
 	bool paused = false; // pause_updates: changes are remembered (dirty) but nothing is re-scattered until unpaused
@@ -365,6 +386,7 @@ private:
 
 	Object *get_terrain() const;
 	Object *get_data(Object *p_terrain) const;
+	bool copy_height_view(sc::TerrainView &r_view, std::vector<PackedByteArray> &r_keep_alive) const;
 	void connect_terrain();
 	void on_maps_edited(const AABB &p_area);
 	std::shared_ptr<Snapshot> build_snapshot(bool p_with_terrain);
@@ -583,6 +605,9 @@ public:
 	// Inspector buttons: tool-button properties (a Callable the inspector calls), see TerrainArea for why not bools
 	Callable get_btn_scatter_all() const { return Callable(const_cast<TerrainScatter *>(this), "scatter_all"); }
 	Callable get_btn_clear_all() const { return Callable(const_cast<TerrainScatter *>(this), "clear_all"); }
+	Callable get_btn_place_lake_seeds() const { return Callable(const_cast<TerrainScatter *>(this), "place_lake_seeds"); }
+	Callable get_btn_generate_lakes() const { return Callable(const_cast<TerrainScatter *>(this), "generate_lakes"); }
+	Callable get_btn_clear_lake_seeds() const { return Callable(const_cast<TerrainScatter *>(this), "clear_lake_seeds"); }
 
 	// B1: fills in whatever a new node is missing (Terrain3D link, starter profile, a 10 m volume on the terrain) as ONE undoable
 	// editor action. With p_force it also overwrites terrain_path and profile and resets this node's settings to their defaults.
@@ -592,6 +617,35 @@ public:
 	Callable get_btn_reset_defaults() const { return Callable(const_cast<TerrainScatter *>(this), "reset_to_defaults"); }
 
 	void scatter_all();
+	void set_lake_water_level(float v);
+	float get_lake_water_level() const { return lake_water_level; }
+	void set_lake_fill(float v);
+	float get_lake_fill() const { return lake_fill; }
+#define SC_LAKE_WATER_PROP(N) \
+	void set_##N(float v) { \
+		N = v; \
+		push_lake_water_params(); \
+	} \
+	float get_##N() const { return N; }
+	SC_LAKE_WATER_PROP(lake_wave_speed)
+	SC_LAKE_WATER_PROP(lake_wave_strength)
+	SC_LAKE_WATER_PROP(lake_wave_size)
+	SC_LAKE_WATER_PROP(lake_foam)
+	SC_LAKE_WATER_PROP(lake_refraction)
+	SC_LAKE_WATER_PROP(lake_reflectivity)
+	SC_LAKE_WATER_PROP(lake_caustics)
+	SC_LAKE_WATER_PROP(lake_shore)
+#undef SC_LAKE_WATER_PROP
+	void set_lake_muffle_audio(bool v);
+	bool get_lake_muffle_audio() const { return lake_muffle_audio; }
+	Dictionary get_lake_water_at(const Vector3 &p_global) const;
+	void set_lake_seed_points(const PackedVector3Array &v) { lake_seed_points = v; }
+	PackedVector3Array get_lake_seed_points() const { return lake_seed_points; }
+	void place_lake_seeds(); // editor: toggle click-to-place seeds in the 3D view
+	void clear_lake_seeds();
+	Dictionary generate_lakes_from_seeds(const PackedVector3Array &p_seeds_world);
+	Dictionary generate_lakes();
+	void _set_auto_lakes(const Array &p_lakes);
 	// B6: like scatter_all(), but also overwrites cells that hold instances the scatter did not write (hand-painted). The editor
 	// dialog calls this after you confirm; scripts can call it to skip the question.
 	void scatter_all_overwriting();
@@ -677,6 +731,7 @@ public:
 	float get_terrain_height(const Vector3 &p_global) const;
 	// P7: the terrain height without this node's own changes (its carves, mounds), bilinear like Terrain3D's. NaN off it.
 	float get_base_height(const Vector3 &p_global);
+
 	bool is_busy() const { return batch != nullptr || !pending.empty(); }
 	// A1.5: cells of the last run that were dropped mid-run and regenerated with newer settings (0 when none).
 	int64_t get_last_restarted_cells() const { return last_restarted_cells; }

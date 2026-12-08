@@ -10,6 +10,7 @@
 #include <godot_cpp/classes/scene_tree.hpp>
 #include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/classes/line_edit.hpp>
+#include <godot_cpp/classes/input_event_key.hpp>
 #include <algorithm>
 #include <cmath>
 #include <godot_cpp/classes/v_separator.hpp>
@@ -253,6 +254,7 @@ void ScatterEditorPlugin::_exit_tree() {
 		toolbar = nullptr;
 		pause_button = nullptr;
 		scatter_button = nullptr;
+		placing_lake_seeds = false;
 		progress_bar = nullptr;
 		cancel_button = nullptr;
 		status_label = nullptr;
@@ -280,6 +282,7 @@ bool ScatterEditorPlugin::_handles(Object *p_object) const {
 }
 
 void ScatterEditorPlugin::_edit(Object *p_object) {
+	const uint64_t previous_target = target_id;
 	TerrainArea *vol = Object::cast_to<TerrainArea>(p_object);
 	edited_volume_id = vol ? vol->get_instance_id() : 0;
 	if (sculpt) sculpt->set_area(vol && !vol->is_path() ? vol : nullptr); // ends a running stroke while its node is still the target
@@ -292,6 +295,16 @@ void ScatterEditorPlugin::_edit(Object *p_object) {
 	} else if (TerrainArea *v = Object::cast_to<TerrainArea>(p_object)) {
 		// a volume is controlled by the TerrainScatter that uses it (may be null: the toolbar then says so)
 		if (TerrainScatter *ts = v->get_scatter()) target_id = ts->get_instance_id();
+	}
+	if (target_id != previous_target) {
+		if (previous_target) {
+			Object *previous = UtilityFunctions::instance_from_id((int64_t)previous_target);
+			if (TerrainScatter *scatter = Object::cast_to<TerrainScatter>(previous)) scatter->set_lake_seed_points(PackedVector3Array());
+		}
+		lake_seeds.clear();
+		placing_lake_seeds = false;
+		if (TerrainScatter *scatter = get_target()) scatter->set_lake_seed_points(lake_seeds);
+		update_overlays();
 	}
 	refresh_toolbar(true);
 }
@@ -494,7 +507,7 @@ Control *ScatterEditorPlugin::create_outline_panel(TerrainArea *p_volume) {
 	branch_button->set_text("Add branch");
 	branch_button->set_tooltip_text("Add a branch (a tributary) to this river: a new river under it in the Scene dock, ending on it at the selected point (or the middle). A river with its branches is one network: the channels merge where they meet, one simulation, and, simulated, one water mesh with this river's look. Any river you put under another in the Scene dock becomes a branch too.");
 	branch_button->connect("pressed", callable_mp(this, &ScatterEditorPlugin::on_branch_pressed));
-	river_flow->add_child(branch_button);
+	shape_flow->add_child(branch_button);
 	// P4: river simulation
 	simulate_button = memnew(Button);
 	simulate_button->set_text("Simulate river");
@@ -545,7 +558,32 @@ Control *ScatterEditorPlugin::create_outline_panel(TerrainArea *p_volume) {
 	return outline_panel;
 }
 
+bool ScatterEditorPlugin::lake_seed_ray_hit(Camera3D *p_camera, const Vector2 &p_mouse, Vector3 &r_hit) const {
+	TerrainScatter *scatter = get_target();
+	Object *terrain = scatter ? scatter->get_terrain_object() : nullptr;
+	if (!terrain || !p_camera || !terrain->has_method("get_intersection")) return false;
+	const Variant hit = terrain->call("get_intersection", p_camera->project_ray_origin(p_mouse), p_camera->project_ray_normal(p_mouse), false);
+	if (hit.get_type() != Variant::VECTOR3) return false;
+	r_hit = hit;
+	return std::isfinite(r_hit.x) && std::isfinite(r_hit.y) && std::isfinite(r_hit.z) && std::fabs(r_hit.x) < 3.0e38f;
+}
+
 int32_t ScatterEditorPlugin::_forward_3d_gui_input(Camera3D *p_viewport_camera, const Ref<InputEvent> &p_event) {
+	Ref<InputEventKey> key = p_event;
+	if (key.is_valid() && key->is_pressed() && !key->is_echo() && key->get_keycode() == KEY_ESCAPE && placing_lake_seeds) {
+		set_placing_lake_seeds(false);
+		return AFTER_GUI_INPUT_STOP;
+	}
+	Ref<InputEventMouseButton> lake_click = p_event;
+	if (lake_click.is_valid() && lake_click->is_pressed() && lake_click->get_button_index() == MOUSE_BUTTON_LEFT && placing_lake_seeds) {
+		Vector3 hit;
+		if (lake_seed_ray_hit(p_viewport_camera, lake_click->get_position(), hit)) {
+			append_lake_seed_marker(hit);
+			UtilityFunctions::print("TerrainScatter: lake seed ", lake_seeds.size(), " at Y=", String::num(hit.y, 2),
+					". Esc ends place mode, then Generate lakes.");
+		}
+		return AFTER_GUI_INPUT_STOP;
+	}
 	// A2: Cancel on the viewport progress overlay
 	Ref<InputEventMouseButton> mb = p_event;
 	if (mb.is_valid() && mb->is_pressed() && mb->get_button_index() == MOUSE_BUTTON_LEFT && p_viewport_camera) {
@@ -672,6 +710,16 @@ void ScatterEditorPlugin::_forward_3d_draw_over_viewport(Control *p_viewport_con
 	const bool painting = sculpt && sculpt->is_painting_mode(); // E1
 	if (outline && edited_volume_id != 0) outline->draw(p_viewport_control, cam, !painting);
 	if (painting) sculpt->draw(p_viewport_control, cam);
+	if (p_viewport_control && cam && get_target()) {
+		for (int i = 0; i < lake_seeds.size(); i++) {
+			const Vector3 seed = lake_seeds[i];
+			if (cam->is_position_behind(seed)) continue;
+			const Vector2 screen = cam->unproject_position(seed);
+			p_viewport_control->draw_circle(screen, 7.f, Color(0.f, 0.f, 0.f, 0.75f), true, -1.f, true);
+			p_viewport_control->draw_circle(screen, 5.f, Color(1.f, 0.12f, 0.08f), true, -1.f, true);
+			p_viewport_control->draw_circle(screen, 9.f, Color(1.f, 0.25f, 0.2f, 0.8f), false, 2.f, true);
+		}
+	}
 	draw_progress_overlay(p_viewport_control, cam);
 }
 
@@ -913,6 +961,7 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 			String("drag a point, the centre or a handle (Shift: up/down, Ctrl: onto the ground). Arrow knob or Alt+wheel: height. Edge knob or Ctrl+wheel: width. Shift+click: add a point. Alt+drag a point: extend the path from an end, or branch from any other point. Delete / Backspace: delete the selected point. Double-click: smooth/sharp.") :
 			String("drag a point, the centre, the radius knob or a handle. Shift+click: add a point. Delete / Backspace: delete the selected point. Double-click: smooth/sharp. Ctrl+wheel: resize.")));
 	const bool on = outline->is_enabled();
+	outline_toggle->set_pressed_no_signal(on);
 	const bool has_point = on && outline->get_selected_point() >= 0;
 	smooth_button->set_disabled(!has_point);
 	smooth_button->set_text(has_point && outline->selected_is_smooth() ? "Make sharp" : "Make smooth");
@@ -924,7 +973,13 @@ void ScatterEditorPlugin::refresh_outline_toolbar() {
 		simulate_button->set_visible(sp != nullptr);
 		sim_label->set_visible(sp != nullptr);
 		reverse_button->set_visible(sp != nullptr);
-		branch_button->set_visible(sp && sp->get_path_mode() == 1);
+		branch_button->set_visible(sp && (sp->get_path_mode() == 0 || sp->get_path_mode() == 1));
+		if (sp) {
+			const bool road = sp->get_path_mode() == 0;
+			branch_button->set_tooltip_text(road ?
+							"Add a side road under this Road in the Scene dock, joined at the selected point (or the middle). Drag its points to shape it; the junction follows the parent road." :
+							"Add a tributary under this River in the Scene dock, ending at the selected point (or the middle). The river network shares its merged channel and simulation.");
+		}
 		// P6: bank check
 		const bool check = sp && sp->has_bank_report();
 		bank_label->set_visible(check);
@@ -1066,6 +1121,62 @@ void ScatterEditorPlugin::on_scatter_pressed() {
 	refresh_toolbar(true);
 }
 
+void ScatterEditorPlugin::clear_lake_seed_markers() {
+	lake_seeds.clear();
+	placing_lake_seeds = false;
+	if (TerrainScatter *scatter = get_target()) scatter->set_lake_seed_points(PackedVector3Array());
+	update_overlays();
+	refresh_toolbar(true);
+}
+
+void ScatterEditorPlugin::append_lake_seed_marker(const Vector3 &p_world) {
+	lake_seeds.push_back(p_world);
+	if (TerrainScatter *scatter = get_target()) scatter->set_lake_seed_points(lake_seeds);
+	update_overlays();
+	refresh_toolbar(true);
+}
+
+void ScatterEditorPlugin::set_placing_lake_seeds(bool p_on) {
+	placing_lake_seeds = p_on;
+	if (!p_on) {
+		if (TerrainScatter *scatter = get_target()) scatter->set_lake_seed_points(lake_seeds);
+	} else {
+		UtilityFunctions::print("TerrainScatter: Place lake seeds ON — left-click the basin floor in the 3D view. Esc to stop.");
+	}
+	update_overlays();
+	refresh_toolbar(true);
+}
+
+Dictionary ScatterEditorPlugin::generate_lakes_from_ui() {
+	Dictionary empty;
+	empty["created"] = 0;
+	empty["area"] = 0.f;
+	TerrainScatter *scatter = get_target();
+	if (!scatter) {
+		empty["message"] = "select a TerrainScatter before Generate lakes";
+		UtilityFunctions::push_warning("TerrainScatter: ", String(empty["message"]));
+		return empty;
+	}
+	PackedVector3Array seeds = lake_seeds;
+	if (seeds.is_empty()) seeds = scatter->get_lake_seed_points();
+	else scatter->set_lake_seed_points(seeds);
+	if (seeds.is_empty()) {
+		empty["message"] = "no lake seeds — Place lake seeds, click the basin floor, then Generate lakes";
+		UtilityFunctions::push_warning("TerrainScatter: ", String(empty["message"]));
+		return empty;
+	}
+	const Dictionary report = scatter->generate_lakes_from_seeds(seeds);
+	const int64_t created = report.get("created", 0);
+	UtilityFunctions::print("TerrainScatter lakes: ", report.get("message", ""), " created=", created);
+	if (created > 0) {
+		lake_seeds.clear();
+		placing_lake_seeds = false;
+		update_overlays();
+	}
+	refresh_toolbar(true);
+	return report;
+}
+
 void ScatterEditorPlugin::ask_overwrite(TerrainScatter *p_target, int64_t p_cells, int64_t p_instances) {
 	if (!p_target || !overwrite_dialog || !overwrite_dialog->is_inside_tree()) {
 		UtilityFunctions::push_warning("TerrainScatter: Scatter all found hand-painted instances in its mesh ids but the confirmation dialog is not available. Nothing was scattered. Use scatter_all_overwriting() to overwrite on purpose.");
@@ -1118,6 +1229,9 @@ String ScatterEditorPlugin::status_for(TerrainScatter *t) const {
 }
 
 String ScatterEditorPlugin::compute_status_body(TerrainScatter *t) const {
+	if (placing_lake_seeds) {
+		return String("Place lake seeds: click basin floor (") + String::num_int64(lake_seeds.size()) + " seed(s), Esc to stop)";
+	}
 	if (t->get_pause_updates()) return "Paused";
 	if (t->is_busy()) {
 		const int64_t total = t->get_progress_total_cells();

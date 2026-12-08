@@ -1,8 +1,10 @@
 #include "terrain_scatter.h"
 #include "plugin_version.h"
+#include "core/lake_fill.h"
 #include "core/river_fall.h"
 
 #include "terrain_area.h"
+#include "terrain_path.h"
 #include "scatter_editor_plugin.h"
 
 #include <algorithm>
@@ -11,14 +13,26 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <unordered_set>
 
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/os.hpp>
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/array_mesh.hpp>
+#include <godot_cpp/classes/material.hpp>
 #include <godot_cpp/classes/mesh.hpp>
+#include <godot_cpp/classes/mesh_instance3d.hpp>
+#include <godot_cpp/classes/geometry_instance3d.hpp>
+#include <godot_cpp/classes/audio_server.hpp>
+#include <godot_cpp/classes/audio_effect_low_pass_filter.hpp>
+#include <godot_cpp/classes/viewport.hpp>
 #include <godot_cpp/classes/rendering_server.hpp>
+#include <godot_cpp/classes/resource_loader.hpp>
+#include <godot_cpp/classes/shader.hpp>
+#include <godot_cpp/classes/shader_material.hpp>
+#include <godot_cpp/classes/standard_material3d.hpp>
+#include <godot_cpp/classes/base_material3d.hpp>
 #include <godot_cpp/classes/editor_undo_redo_manager.hpp>
 #include <godot_cpp/classes/camera3d.hpp>
 #include <godot_cpp/classes/editor_interface.hpp>
@@ -150,6 +164,31 @@ Object *TerrainScatter::get_data(Object *p_terrain) const {
 	return d;
 }
 
+bool TerrainScatter::copy_height_view(sc::TerrainView &r_view, std::vector<PackedByteArray> &r_keep_alive) const {
+	r_view = sc::TerrainView();
+	r_keep_alive.clear();
+	Object *terrain = get_terrain();
+	Object *data = get_data(terrain);
+	if (!terrain || !data) return false;
+	r_view.region_size = (int)(int64_t)terrain->call("get_region_size");
+	r_view.vertex_spacing = (float)(double)terrain->call("get_vertex_spacing");
+	const Array regions = data->call("get_regions_active");
+	for (int i = 0; i < regions.size(); i++) {
+		Object *region = regions[i];
+		if (!region) continue;
+		const Vector2i loc = region->call("get_location");
+		const Ref<Image> height_map = region->call("get_height_map");
+		if (height_map.is_null() || height_map->get_format() != Image::FORMAT_RF ||
+				height_map->get_width() != r_view.region_size || height_map->get_height() != r_view.region_size)
+			continue;
+		PackedByteArray bytes = height_map->get_data();
+		const float *heights = reinterpret_cast<const float *>(bytes.ptr());
+		r_keep_alive.push_back(bytes);
+		r_view.add_region(loc.x, loc.y, heights, nullptr);
+	}
+	return !r_view.regions.empty();
+}
+
 float TerrainScatter::get_terrain_height(const Vector3 &p_global) const {
 	Object *d = get_data(get_terrain());
 	if (!d) return NAN;
@@ -212,6 +251,7 @@ void TerrainScatter::_ready() {
 		Node *root = get_tree()->get_edited_scene_root();
 		if (root && root != this && root->is_ancestor_of(this)) call_deferred("apply_setup", false);
 	}
+	call_deferred("push_lake_water_params"); // apply Lake water sliders to any saved auto lakes
 }
 
 // ------------------------------------------------------------------ Phase 4 A1: profiles live on the areas
@@ -475,6 +515,16 @@ void TerrainScatter::apply_setup(bool p_force) {
 		set_prop("undo_memory_mb", 256, undo_memory_mb);
 		set_prop("clear_on_delete", true, clear_on_delete);
 		set_prop("debug_log", false, debug_log);
+		set_prop("lake_water_level", -1.5f, lake_water_level);
+		set_prop("lake_fill", 1.f, lake_fill);
+		set_prop("lake_wave_speed", 0.2f, lake_wave_speed);
+		set_prop("lake_wave_strength", 0.35f, lake_wave_strength);
+		set_prop("lake_wave_size", 1.5f, lake_wave_size);
+		set_prop("lake_foam", 0.25f, lake_foam);
+		set_prop("lake_refraction", 1.f, lake_refraction);
+		set_prop("lake_reflectivity", 1.15f, lake_reflectivity);
+		set_prop("lake_caustics", 0.7f, lake_caustics);
+		set_prop("lake_shore", 1.f, lake_shore);
 		summary.push_back("settings reset");
 	}
 
@@ -1594,7 +1644,7 @@ static sc::EdgeShape edge_shape_of(const TerrainArea *v, bool p_hole) {
 
 // D3: a path's centre line as the core needs it. With p_terrain the target heights are worked out on it (the terrain
 // this node starts from, before its paths): smoothed, downhill for rivers, or the curve's own height.
-// p_parent: for a branch, its main river's def (built first), so the branch's bed runs into the main bed.
+// p_parent: for a branch, its parent path's def (built first), so the branch profile runs smoothly into its parent.
 // River wetness along the path (PathSample wl / wh / wr, see PathField::wetness_at). The water surface: the simulated
 // one where the river was simulated, else water_level above the bed (as the fixed-level mesh; a pool doesn't lower it).
 // How high above it the banks stay wet: about 30 cm on a calm stretch (water drawn up into the soil, small waves),
@@ -1722,8 +1772,8 @@ bool build_path_def(const TerrainPath *p_path, const sc::TerrainView *p_terrain,
 				sc::limit_cut(part, g, p_path->use_max_cut());
 			});
 		}
-		// a branch meets its main river's bed where it joins it: no step into the main channel (a branch higher up)
-		// and no trench dug into the main bed (a branch lower down). Its last stretch eases onto the main bed.
+		// A branch meets its parent profile where it joins it: no step into or trench through the parent. Its last stretch
+		// eases onto the parent profile for both roads and rivers.
 		if (p_parent && !p_parent->s.empty() && n >= 2) {
 			const Vector3 m = cl[n - 1];
 			int k = 0;
@@ -1875,7 +1925,7 @@ void TerrainScatter::build_paths(Snapshot &r_snap, const std::vector<TerrainPath
 		}
 	}
 	auto own = std::make_shared<sc::PathField>();
-	std::map<const TerrainPath *, size_t> built; // a branch comes after its main river (scene order): it reads its bed
+	std::map<const TerrainPath *, size_t> built; // a branch comes after its parent (scene order): it reads its profile
 	for (TerrainPath *pth : p_own) {
 		sc::PathDef d;
 		const TerrainPath *parent = pth->get_parent_river();
@@ -3194,6 +3244,7 @@ void TerrainScatter::finish_run() {
 
 void TerrainScatter::_process(double p_delta) {
 	stream_process(p_delta); // S1
+	update_lake_underwater_audio();
 	if (Engine::get_singleton()->is_editor_hint() && is_busy() != gizmo_busy) {
 		gizmo_busy = is_busy();
 		update_gizmos(); // A2: icon turns orange while busy
@@ -4268,6 +4319,340 @@ void TerrainScatter::bake_terrain_changes() {
 	UtilityFunctions::print(String("TerrainScatter: '") + String(get_name()) + "' baked its terrain changes (" + String::num_int64(cells) + " cells): they are now part of your terrain, and terrain_changes is off. Ctrl+Z undoes it.");
 }
 
+void TerrainScatter::push_lake_water_params() {
+	for (int i = 0; i < get_child_count(); i++) {
+		Node *child = get_child(i);
+		if (!child || !child->has_meta("auto_lake") || !(bool)child->get_meta("auto_lake")) continue;
+		GeometryInstance3D *gi = Object::cast_to<GeometryInstance3D>(child);
+		if (!gi) continue;
+		gi->set_instance_shader_parameter(StringName("flow_speed_mult"), lake_wave_speed);
+		gi->set_instance_shader_parameter(StringName("flow_turn"), 0.f);
+		gi->set_instance_shader_parameter(StringName("wave_strength_mult"), lake_wave_strength);
+		gi->set_instance_shader_parameter(StringName("wave_size_mult"), lake_wave_size);
+		gi->set_instance_shader_parameter(StringName("foam_mult"), lake_foam);
+		gi->set_instance_shader_parameter(StringName("rapids_mult"), 0.f);
+		gi->set_instance_shader_parameter(StringName("refraction_mult"), lake_refraction);
+		gi->set_instance_shader_parameter(StringName("reflectivity_mult"), lake_reflectivity);
+		gi->set_instance_shader_parameter(StringName("caustics_mult"), lake_caustics);
+		gi->set_instance_shader_parameter(StringName("shore_mult"), lake_shore);
+		gi->set_instance_shader_parameter(StringName("debug_view"), 0.f);
+	}
+}
+
+Dictionary TerrainScatter::get_lake_water_at(const Vector3 &p_global) const {
+	Dictionary out;
+	out["in_water"] = false;
+	out["level"] = 0.f;
+	out["depth"] = 0.f;
+	for (int i = 0; i < get_child_count(); i++) {
+		Node *child = get_child(i);
+		if (!child || !child->has_meta("auto_lake") || !(bool)child->get_meta("auto_lake")) continue;
+		MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(child);
+		if (!mi || !child->has_meta("lake_water_y")) continue;
+		const float water_y = (float)(double)child->get_meta("lake_water_y");
+		const float max_d = child->has_meta("lake_max_depth") ? (float)(double)child->get_meta("lake_max_depth") : 20.f;
+		if (p_global.y >= water_y || p_global.y < water_y - max_d - 2.f) continue;
+		const AABB local = mi->get_aabb();
+		const AABB world = mi->get_global_transform().xform(local);
+		if (p_global.x < world.position.x || p_global.x > world.position.x + world.size.x) continue;
+		if (p_global.z < world.position.z || p_global.z > world.position.z + world.size.z) continue;
+		out["in_water"] = true;
+		out["level"] = water_y;
+		out["depth"] = water_y - p_global.y;
+		break;
+	}
+	return out;
+}
+
+void TerrainScatter::set_lake_muffle_audio(bool v) {
+	lake_muffle_audio = v;
+	if (!v && lake_muffle_underwater) {
+		lake_muffle_underwater = false;
+		if (lake_muffle_effect.is_valid()) lake_muffle_effect->set_cutoff(20500.f);
+	}
+}
+
+void TerrainScatter::update_lake_underwater_audio() {
+	if (Engine::get_singleton()->is_editor_hint() || !lake_muffle_audio) {
+		if (lake_muffle_underwater && lake_muffle_effect.is_valid()) {
+			lake_muffle_effect->set_cutoff(20500.f);
+			lake_muffle_underwater = false;
+		}
+		return;
+	}
+	Viewport *vp = get_viewport();
+	Camera3D *cam = vp ? vp->get_camera_3d() : nullptr;
+	bool under = false;
+	if (cam) {
+		const Dictionary w = get_lake_water_at(cam->get_global_position());
+		under = (bool)w.get("in_water", false);
+	}
+	if (under == lake_muffle_underwater && lake_muffle_effect.is_valid()) return;
+	lake_muffle_underwater = under;
+	AudioServer *as = AudioServer::get_singleton();
+	if (!as || as->get_bus_count() < 1) return;
+	if (lake_muffle_effect.is_null()) {
+		lake_muffle_effect.instantiate();
+		as->add_bus_effect(0, lake_muffle_effect);
+	}
+	lake_muffle_effect->set_cutoff(under ? 750.f : 20500.f);
+	lake_muffle_effect->set_resonance(under ? 0.35f : 0.5f);
+}
+
+void TerrainScatter::_set_auto_lakes(const Array &p_lakes) {
+	for (int i = get_child_count() - 1; i >= 0; i--) {
+		Node *child = get_child(i);
+		if (!child || !Object::cast_to<Node3D>(child) || !child->has_meta("auto_lake") || !(bool)child->get_meta("auto_lake")) continue;
+		remove_child(child);
+	}
+	Node *owner = get_owner();
+	if (!owner && get_tree()) owner = get_tree()->get_edited_scene_root();
+	for (int i = 0; i < p_lakes.size(); i++) {
+		MeshInstance3D *lake = Object::cast_to<MeshInstance3D>((Object *)p_lakes[i]);
+		if (!lake || lake->get_parent()) continue;
+		add_child(lake, true);
+		if (owner) lake->set_owner(owner);
+	}
+	push_lake_water_params();
+}
+
+void TerrainScatter::place_lake_seeds() {
+	if (!Engine::get_singleton()->is_editor_hint()) return;
+	ScatterEditorPlugin *plugin = ScatterEditorPlugin::get_singleton();
+	if (!plugin) {
+		UtilityFunctions::push_warning("TerrainScatter: Place lake seeds needs the editor plugin.");
+		return;
+	}
+	plugin->set_placing_lake_seeds(!plugin->is_placing_lake_seeds());
+}
+
+void TerrainScatter::clear_lake_seeds() {
+	last_lake_seeds.clear();
+	if (ScatterEditorPlugin *plugin = ScatterEditorPlugin::get_singleton())
+		plugin->clear_lake_seed_markers();
+	else
+		lake_seed_points.clear();
+	UtilityFunctions::print("TerrainScatter: lake seeds cleared.");
+}
+
+void TerrainScatter::set_lake_water_level(float v) {
+	if (lake_water_level == v) return;
+	lake_water_level = v;
+	if (Engine::get_singleton()->is_editor_hint() && !last_lake_seeds.is_empty() && !lake_fill_apply_queued) {
+		lake_fill_apply_queued = true;
+		callable_mp(this, &TerrainScatter::_apply_lake_fill).call_deferred();
+	}
+}
+
+void TerrainScatter::set_lake_fill(float v) {
+	const float c = std::min(1.f, std::max(0.05f, v));
+	if (lake_fill == c) return;
+	lake_fill = c;
+	if (Engine::get_singleton()->is_editor_hint() && !last_lake_seeds.is_empty() && !lake_fill_apply_queued) {
+		lake_fill_apply_queued = true;
+		callable_mp(this, &TerrainScatter::_apply_lake_fill).call_deferred();
+	}
+}
+
+void TerrainScatter::_apply_lake_fill() {
+	lake_fill_apply_queued = false;
+	if (!Engine::get_singleton()->is_editor_hint() || last_lake_seeds.is_empty()) return;
+	generate_lakes_from_seeds(last_lake_seeds);
+}
+
+Dictionary TerrainScatter::generate_lakes() {
+	if (ScatterEditorPlugin *plugin = ScatterEditorPlugin::get_singleton()) return plugin->generate_lakes_from_ui();
+	PackedVector3Array seeds = !last_lake_seeds.is_empty() ? last_lake_seeds : lake_seed_points;
+	return generate_lakes_from_seeds(seeds);
+}
+
+Dictionary TerrainScatter::generate_lakes_from_seeds(const PackedVector3Array &p_seeds_world) {
+	Dictionary report;
+	report["created"] = 0;
+	report["area"] = 0.f;
+	if (!Engine::get_singleton()->is_editor_hint()) {
+		report["message"] = "lake generation is editor only";
+		return report;
+	}
+	if (p_seeds_world.is_empty()) {
+		report["message"] = "No lake seeds. Inspector → Lakes → Place lake seeds, click the basin floor, then Generate lakes.";
+		UtilityFunctions::push_warning("TerrainScatter: ", String(report["message"]));
+		return report;
+	}
+
+	sc::TerrainView view;
+	std::vector<PackedByteArray> keep_alive;
+	if (!copy_height_view(view, keep_alive)) {
+		report["message"] = "no readable Terrain3D height maps";
+		return report;
+	}
+	std::vector<sc::LakeSeed> seeds;
+	seeds.reserve((size_t)p_seeds_world.size());
+	for (int i = 0; i < p_seeds_world.size(); i++) seeds.push_back({ p_seeds_world[i].x, p_seeds_world[i].z });
+	sc::LakeFillParams params;
+	params.cell_m = 2.f;
+	params.fill_ratio = lake_fill;
+	params.water_level = -1.5f;
+	params.max_radius_m = 512.f;
+	const sc::LakeFillResult result = sc::fill_lakes(view, seeds, params);
+
+	Array old_lakes;
+	for (int i = 0; i < get_child_count(); i++) {
+		Node *child = get_child(i);
+		if (child && Object::cast_to<Node3D>(child) && child->has_meta("auto_lake") && (bool)child->get_meta("auto_lake")) old_lakes.push_back(child);
+	}
+
+	Ref<Material> lake_material;
+	static const char *WATER_PATH = "res://addons/terrain3d_scatter/materials/river_water.tres";
+	if (ResourceLoader::get_singleton()->exists(WATER_PATH)) {
+		Ref<Material> source = ResourceLoader::get_singleton()->load(WATER_PATH);
+		if (source.is_valid()) {
+			// Shared river shader; calm look comes from per-lake instance multipliers (push_lake_water_params).
+			Ref<Resource> duplicate = source->duplicate();
+			if (duplicate.is_valid()) lake_material = duplicate;
+		}
+	}
+	if (lake_material.is_null()) {
+		Ref<StandardMaterial3D> solid;
+		solid.instantiate();
+		solid->set_albedo(Color(0.15f, 0.35f, 0.55f, 0.75f));
+		solid->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+		solid->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
+		solid->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+		lake_material = solid;
+	}
+
+	Array new_lakes;
+	float total_area = 0.f;
+	const Transform3D to_local = get_global_transform().affine_inverse();
+	for (size_t lake_index = 0; lake_index < result.lakes.size(); lake_index++) {
+		const sc::LakeBody &body = result.lakes[lake_index];
+		const float water_y = body.water_y;
+		const float half = body.cell_m * 0.5f;
+
+		PackedVector3Array vertices;
+		PackedVector3Array normals;
+		PackedVector2Array uvs;
+		PackedFloat32Array tangents;
+		PackedFloat32Array flow_data;
+		PackedColorArray colors;
+		auto append = [&](const Vector3 &p_world) {
+			vertices.push_back(to_local.xform(p_world));
+			normals.push_back(Vector3(0.f, 1.f, 0.f));
+			uvs.push_back(Vector2(p_world.x, p_world.z) * 0.05f);
+			tangents.push_back(1.f);
+			tangents.push_back(0.f);
+			tangents.push_back(0.f);
+			tangents.push_back(1.f);
+			flow_data.push_back(1.f);
+			flow_data.push_back(0.f);
+			flow_data.push_back(1.f);
+			flow_data.push_back(0.f);
+			colors.push_back(Color(1.f, 1.f, 1.f, 1.f));
+		};
+
+		if (!body.cells_xz.empty()) {
+			for (const sc::LakePoint &c : body.cells_xz) {
+				const Vector3 a(c.x - half, water_y, c.z - half);
+				const Vector3 b(c.x + half, water_y, c.z - half);
+				const Vector3 d(c.x + half, water_y, c.z + half);
+				const Vector3 e(c.x - half, water_y, c.z + half);
+				append(a);
+				append(b);
+				append(d);
+				append(a);
+				append(d);
+				append(e);
+			}
+		} else {
+			int count = (int)body.outline.size();
+			if (count > 1 && sc::lake_seg_len_xz(body.outline.front(), body.outline.back()) < 0.01f) count--;
+			if (count < 3) continue;
+			float cx = 0.f, cz = 0.f, signed_area = 0.f;
+			for (int i = 0; i < count; i++) {
+				const sc::LakePoint &p0 = body.outline[(size_t)i];
+				const sc::LakePoint &p1 = body.outline[(size_t)((i + 1) % count)];
+				cx += p0.x;
+				cz += p0.z;
+				signed_area += p0.x * p1.z - p1.x * p0.z;
+			}
+			cx /= (float)count;
+			cz /= (float)count;
+			const Vector3 centre_world(cx, water_y, cz);
+			for (int i = 0; i < count; i++) {
+				const int j = (i + 1) % count;
+				const sc::LakePoint &first = body.outline[(size_t)(signed_area > 0.f ? j : i)];
+				const sc::LakePoint &second = body.outline[(size_t)(signed_area > 0.f ? i : j)];
+				append(centre_world);
+				append(Vector3(first.x, water_y, first.z));
+				append(Vector3(second.x, water_y, second.z));
+			}
+		}
+		if (vertices.size() < 9) continue;
+
+		Array arrays;
+		arrays.resize(Mesh::ARRAY_MAX);
+		arrays[Mesh::ARRAY_VERTEX] = vertices;
+		arrays[Mesh::ARRAY_NORMAL] = normals;
+		arrays[Mesh::ARRAY_TANGENT] = tangents;
+		arrays[Mesh::ARRAY_COLOR] = colors;
+		arrays[Mesh::ARRAY_TEX_UV] = uvs;
+		arrays[Mesh::ARRAY_TEX_UV2] = uvs;
+		arrays[Mesh::ARRAY_CUSTOM0] = flow_data;
+		Ref<ArrayMesh> mesh;
+		mesh.instantiate();
+		const uint64_t format = (uint64_t)Mesh::ARRAY_CUSTOM_RGBA_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT;
+		mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), Dictionary(), (BitField<Mesh::ArrayFormat>)format);
+		if (lake_material.is_valid()) mesh->surface_set_material(0, lake_material);
+
+		MeshInstance3D *lake = memnew(MeshInstance3D);
+		lake->set_name(String("Lake") + String::num_int64((int64_t)new_lakes.size() + 1));
+		lake->set_meta("auto_lake", true);
+		lake->set_meta("lake_water_y", water_y);
+		lake->set_meta("lake_max_depth", body.max_depth);
+		lake->set_mesh(mesh);
+		new_lakes.push_back(lake);
+		total_area += body.area_m2;
+	}
+
+	if (new_lakes.is_empty()) {
+		String detail = String(result.message);
+		if (std::isfinite(result.seed_terrain_y)) {
+			detail += String(" — seed Y≈") + String::num(result.seed_terrain_y, 2);
+			if (std::isfinite(result.spill_y)) detail += String(", spill Y≈") + String::num(result.spill_y, 2);
+			detail += ".";
+		}
+		report["message"] = detail;
+		UtilityFunctions::push_warning("TerrainScatter: Generate lakes did nothing. ", detail);
+		return report;
+	}
+
+	ScatterEditorPlugin *plugin = ScatterEditorPlugin::get_singleton();
+	EditorUndoRedoManager *undo = plugin ? plugin->get_undo_redo_manager() : nullptr;
+	if (undo) {
+		undo->create_action("Generate lakes", UndoRedo::MERGE_DISABLE, this);
+		undo->add_do_method(this, "_set_auto_lakes", new_lakes);
+		undo->add_undo_method(this, "_set_auto_lakes", old_lakes);
+		for (int i = 0; i < new_lakes.size(); i++) undo->add_do_reference((Object *)new_lakes[i]);
+		for (int i = 0; i < old_lakes.size(); i++) undo->add_undo_reference((Object *)old_lakes[i]);
+		undo->commit_action();
+	} else {
+		_set_auto_lakes(new_lakes);
+	}
+
+	report["created"] = new_lakes.size();
+	report["area"] = total_area;
+	report["message"] = String(result.message);
+	if (std::isfinite(result.water_y_used)) report["water_y"] = result.water_y_used;
+	last_lake_seeds = p_seeds_world; // keep for lake_fill slider rebuilds
+	lake_seed_points = p_seeds_world;
+	if (plugin) plugin->clear_lake_seed_markers(); // hide temp markers; last_lake_seeds remains
+	UtilityFunctions::print("TerrainScatter: ", report["message"], " (", new_lakes.size(), " lake(s), ", String::num(total_area, 0), " m2",
+			std::isfinite(result.water_y_used) ? String(", water Y=") + String::num(result.water_y_used, 2) : String(),
+			", fill=", String::num(lake_fill * 100.f, 0), "%).");
+	return report;
+}
+
 // ------------------------------------------------------------------ bindings
 void TerrainScatter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_terrain_path", "path"), &TerrainScatter::set_terrain_path);
@@ -4313,6 +4698,36 @@ void TerrainScatter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_redraw_after_scatter"), &TerrainScatter::get_redraw_after_scatter);
 	ClassDB::bind_method(D_METHOD("get_btn_scatter_all"), &TerrainScatter::get_btn_scatter_all);
 	ClassDB::bind_method(D_METHOD("get_btn_clear_all"), &TerrainScatter::get_btn_clear_all);
+	ClassDB::bind_method(D_METHOD("set_lake_water_level", "level"), &TerrainScatter::set_lake_water_level);
+	ClassDB::bind_method(D_METHOD("get_lake_water_level"), &TerrainScatter::get_lake_water_level);
+	ClassDB::bind_method(D_METHOD("set_lake_fill", "ratio"), &TerrainScatter::set_lake_fill);
+	ClassDB::bind_method(D_METHOD("get_lake_fill"), &TerrainScatter::get_lake_fill);
+	ClassDB::bind_method(D_METHOD("_apply_lake_fill"), &TerrainScatter::_apply_lake_fill);
+	ClassDB::bind_method(D_METHOD("push_lake_water_params"), &TerrainScatter::push_lake_water_params);
+	ClassDB::bind_method(D_METHOD("set_lake_wave_speed", "value"), &TerrainScatter::set_lake_wave_speed);
+	ClassDB::bind_method(D_METHOD("get_lake_wave_speed"), &TerrainScatter::get_lake_wave_speed);
+	ClassDB::bind_method(D_METHOD("set_lake_wave_strength", "value"), &TerrainScatter::set_lake_wave_strength);
+	ClassDB::bind_method(D_METHOD("get_lake_wave_strength"), &TerrainScatter::get_lake_wave_strength);
+	ClassDB::bind_method(D_METHOD("set_lake_wave_size", "value"), &TerrainScatter::set_lake_wave_size);
+	ClassDB::bind_method(D_METHOD("get_lake_wave_size"), &TerrainScatter::get_lake_wave_size);
+	ClassDB::bind_method(D_METHOD("set_lake_foam", "value"), &TerrainScatter::set_lake_foam);
+	ClassDB::bind_method(D_METHOD("get_lake_foam"), &TerrainScatter::get_lake_foam);
+	ClassDB::bind_method(D_METHOD("set_lake_refraction", "value"), &TerrainScatter::set_lake_refraction);
+	ClassDB::bind_method(D_METHOD("get_lake_refraction"), &TerrainScatter::get_lake_refraction);
+	ClassDB::bind_method(D_METHOD("set_lake_reflectivity", "value"), &TerrainScatter::set_lake_reflectivity);
+	ClassDB::bind_method(D_METHOD("get_lake_reflectivity"), &TerrainScatter::get_lake_reflectivity);
+	ClassDB::bind_method(D_METHOD("set_lake_caustics", "value"), &TerrainScatter::set_lake_caustics);
+	ClassDB::bind_method(D_METHOD("get_lake_caustics"), &TerrainScatter::get_lake_caustics);
+	ClassDB::bind_method(D_METHOD("set_lake_shore", "value"), &TerrainScatter::set_lake_shore);
+	ClassDB::bind_method(D_METHOD("get_lake_shore"), &TerrainScatter::get_lake_shore);
+	ClassDB::bind_method(D_METHOD("generate_lakes_from_seeds", "seeds_world"), &TerrainScatter::generate_lakes_from_seeds);
+	ClassDB::bind_method(D_METHOD("generate_lakes"), &TerrainScatter::generate_lakes);
+	ClassDB::bind_method(D_METHOD("place_lake_seeds"), &TerrainScatter::place_lake_seeds);
+	ClassDB::bind_method(D_METHOD("clear_lake_seeds"), &TerrainScatter::clear_lake_seeds);
+	ClassDB::bind_method(D_METHOD("_set_auto_lakes", "lakes"), &TerrainScatter::_set_auto_lakes);
+	ClassDB::bind_method(D_METHOD("get_btn_place_lake_seeds"), &TerrainScatter::get_btn_place_lake_seeds);
+	ClassDB::bind_method(D_METHOD("get_btn_generate_lakes"), &TerrainScatter::get_btn_generate_lakes);
+	ClassDB::bind_method(D_METHOD("get_btn_clear_lake_seeds"), &TerrainScatter::get_btn_clear_lake_seeds);
 
 	ClassDB::bind_method(D_METHOD("reset_to_defaults"), &TerrainScatter::reset_to_defaults);
 	ClassDB::bind_method(D_METHOD("get_btn_reset_defaults"), &TerrainScatter::get_btn_reset_defaults);
@@ -4385,6 +4800,25 @@ void TerrainScatter::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "batch_cells", PROPERTY_HINT_RANGE, "1,1024,1"), "set_batch_cells", "get_batch_cells");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "redraw_after_scatter"), "set_redraw_after_scatter", "get_redraw_after_scatter");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "debug_log"), "set_debug_log", "get_debug_log");
+	ADD_GROUP("Lakes", "");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_fill", PROPERTY_HINT_RANGE, "0.05,1,0.01,or_greater"), "set_lake_fill", "get_lake_fill");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_water_level", PROPERTY_HINT_RANGE, "-10000,10000,0.05,suffix:m,or_less,or_greater"), "set_lake_water_level", "get_lake_water_level");
+	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "place_lake_seeds_now", PROPERTY_HINT_TOOL_BUTTON, "Place lake seeds (click basin floor),Edit", PROPERTY_USAGE_EDITOR), "", "get_btn_place_lake_seeds");
+	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "generate_lakes_now", PROPERTY_HINT_TOOL_BUTTON, "Generate lakes,MeshInstance3D", PROPERTY_USAGE_EDITOR), "", "get_btn_generate_lakes");
+	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "clear_lake_seeds_now", PROPERTY_HINT_TOOL_BUTTON, "Clear lake seeds,Clear", PROPERTY_USAGE_EDITOR), "", "get_btn_clear_lake_seeds");
+	ADD_GROUP("Lake water", "lake_");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_wave_speed", PROPERTY_HINT_RANGE, "0,5,0.01,or_greater"), "set_lake_wave_speed", "get_lake_wave_speed");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_wave_strength", PROPERTY_HINT_RANGE, "0,3,0.01,or_greater"), "set_lake_wave_strength", "get_lake_wave_strength");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_wave_size", PROPERTY_HINT_RANGE, "0.1,5,0.01,or_greater"), "set_lake_wave_size", "get_lake_wave_size");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_foam", PROPERTY_HINT_RANGE, "0,3,0.01,or_greater"), "set_lake_foam", "get_lake_foam");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_refraction", PROPERTY_HINT_RANGE, "0,3,0.01,or_greater"), "set_lake_refraction", "get_lake_refraction");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_reflectivity", PROPERTY_HINT_RANGE, "0,3,0.01,or_greater"), "set_lake_reflectivity", "get_lake_reflectivity");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_caustics", PROPERTY_HINT_RANGE, "0,3,0.01,or_greater"), "set_lake_caustics", "get_lake_caustics");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lake_shore", PROPERTY_HINT_RANGE, "0,5,0.01,or_greater"), "set_lake_shore", "get_lake_shore");
+	ClassDB::bind_method(D_METHOD("set_lake_muffle_audio", "enabled"), &TerrainScatter::set_lake_muffle_audio);
+	ClassDB::bind_method(D_METHOD("get_lake_muffle_audio"), &TerrainScatter::get_lake_muffle_audio);
+	ClassDB::bind_method(D_METHOD("get_lake_water_at", "global_position"), &TerrainScatter::get_lake_water_at);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "lake_muffle_audio"), "set_lake_muffle_audio", "get_lake_muffle_audio");
 	ADD_GROUP("Terrain changes", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "terrain_changes"), "set_terrain_changes", "get_terrain_changes");
 	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "bake_terrain_changes_now", PROPERTY_HINT_TOOL_BUTTON, "Bake terrain changes,Terrain", PROPERTY_USAGE_EDITOR), "", "get_btn_bake_terrain");

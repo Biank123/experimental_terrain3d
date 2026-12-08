@@ -13,6 +13,7 @@
 #include "../src/core/river_live.h"
 #include "../src/core/river_patch.h"
 #include "../src/core/river_sound.h"
+#include "../src/core/lake_fill.h"
 #include "../src/core/terrain_displacement_math.h"
 #include <array>
 #include <chrono>
@@ -45,6 +46,62 @@ int main() {
 				}
 			tv.add_region(rx, ry, h.data(), cs.back().data());
 		}
+
+	// Lakes: closed pits fill to spill; flats / draining ground create nothing.
+	{
+		const int LRS = 64;
+		std::vector<float> pit((size_t)LRS * LRS, 0.f);
+		for (int z = 20; z < 44; z++)
+			for (int x = 20; x < 44; x++) pit[(size_t)z * LRS + x] = -3.f;
+		TerrainView lake_terrain;
+		lake_terrain.region_size = LRS;
+		lake_terrain.vertex_spacing = 1.f;
+		lake_terrain.add_region(0, 0, pit.data(), nullptr);
+		LakeFillParams params;
+		params.water_level = -1.5f; // below floor → ignored; fill to spill (~0)
+		params.cell_m = 1.f;
+		params.max_radius_m = 48.f;
+		const LakeFillResult lake = fill_lakes(lake_terrain, { { 32.f, 32.f } }, params);
+		CHECK(!lake.lakes.empty() && !lake.lakes[0].cells_xz.empty() && lake.lakes[0].water_y > -3.f && lake.lakes[0].water_y < 0.5f &&
+						lake.lakes[0].cells > 100,
+				"lakes: a seed fills a closed pit up to its spill height");
+
+		std::vector<float> flat((size_t)LRS * LRS, 0.f);
+		TerrainView flat_terrain;
+		flat_terrain.region_size = LRS;
+		flat_terrain.vertex_spacing = 1.f;
+		flat_terrain.add_region(0, 0, flat.data(), nullptr);
+		const LakeFillResult no_lake = fill_lakes(flat_terrain, { { 32.f, 32.f } }, params);
+		CHECK(no_lake.lakes.empty(), "lakes: flat ground has no closed basin");
+
+		std::vector<float> high_pit((size_t)LRS * LRS, 20.f);
+		for (int z = 20; z < 44; z++)
+			for (int x = 20; x < 44; x++) high_pit[(size_t)z * LRS + x] = 10.f;
+		TerrainView high_terrain;
+		high_terrain.region_size = LRS;
+		high_terrain.vertex_spacing = 1.f;
+		high_terrain.add_region(0, 0, high_pit.data(), nullptr);
+		LakeFillParams high_ok;
+		high_ok.water_level = -1.5f;
+		high_ok.cell_m = 1.f;
+		high_ok.max_radius_m = 48.f;
+		const LakeFillResult high_lake = fill_lakes(high_terrain, { { 32.f, 32.f } }, high_ok);
+		CHECK(!high_lake.lakes.empty() && high_lake.lakes[0].water_y > 10.f && high_lake.lakes[0].water_y < 20.f,
+				"lakes: high closed pit fills to its rim spill");
+
+		LakeFillParams half = high_ok;
+		half.fill_ratio = 0.5f;
+		const LakeFillResult half_lake = fill_lakes(high_terrain, { { 32.f, 32.f } }, half);
+		CHECK(!half_lake.lakes.empty() && half_lake.lakes[0].water_y > 10.f && half_lake.lakes[0].water_y < 15.f,
+				"lakes: fill_ratio 0.5 sits between floor and spill");
+
+		LakeFillParams full = high_ok;
+		full.fill_ratio = 1.f;
+		const LakeFillResult full_lake = fill_lakes(high_terrain, { { 32.f, 32.f } }, full);
+		CHECK(!full_lake.lakes.empty() && full_lake.lakes[0].water_y > half_lake.lakes[0].water_y &&
+						full_lake.lakes[0].max_depth > 0.f,
+				"lakes: fill_ratio 1 reaches near spill and reports max_depth");
+	}
 
 	LayerParams rocks; rocks.name = "rocks"; rocks.seed = 11; rocks.density = 0.01f; rocks.min_spacing = 6.f;
 	rocks.footprint = 1.5f; rocks.scale_min = 0.8f; rocks.scale_max = 2.f; rocks.mesh_ids = { 0 };
