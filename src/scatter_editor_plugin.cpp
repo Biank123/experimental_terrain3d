@@ -711,6 +711,29 @@ void ScatterEditorPlugin::_forward_3d_draw_over_viewport(Control *p_viewport_con
 	if (outline && edited_volume_id != 0) outline->draw(p_viewport_control, cam, !painting);
 	if (painting) sculpt->draw(p_viewport_control, cam);
 	if (p_viewport_control && cam && get_target()) {
+		TerrainScatter *scatter = get_target();
+		// Editor underwater tint: CanvasLayer on the scene node cannot cover the SpatialEditor viewport.
+		if (scatter && scatter->get_ocean_underwater_filter()) {
+			const Dictionary w = scatter->get_water_at(cam->get_global_position());
+			bool under = (bool)w.get("in_water", false);
+			float depth = (float)w.get("depth", 0.0);
+			if (!under && scatter->get_ocean_enabled() && cam->get_global_position().y < scatter->get_sea_level()) {
+				under = true;
+				depth = scatter->get_sea_level() - cam->get_global_position().y;
+			}
+			// Also treat "below sea with an Ocean node present" via get_water_at ocean path; extra sea_level check above.
+			if (!under) {
+				const Dictionary o = scatter->get_ocean_height_at(cam->get_global_position());
+				if ((bool)o.get("enabled", false) && cam->get_global_position().y < (float)o.get("height", scatter->get_sea_level())) {
+					under = true;
+					depth = (float)o.get("depth", scatter->get_sea_level() - cam->get_global_position().y);
+				}
+			}
+			if (under) {
+				const float a = std::clamp(0.28f + depth * 0.06f, 0.28f, 0.7f);
+				p_viewport_control->draw_rect(Rect2(Vector2(), p_viewport_control->get_size()), Color(0.04f, 0.22f, 0.38f, a), true);
+			}
+		}
 		for (int i = 0; i < lake_seeds.size(); i++) {
 			const Vector3 seed = lake_seeds[i];
 			if (cam->is_position_behind(seed)) continue;
@@ -1282,23 +1305,29 @@ void ScatterEditorPlugin::_process(double p_delta) {
 		paths_working = working;
 	}
 	if (!toolbar || !toolbar->is_visible()) return;
-	if (outline && edited_volume_id != 0) {
-		outline->tick(p_delta);
-		if (sculpt) sculpt->tick(p_delta);
-		// keep the overlay glued to the terrain while the camera moves
-		if (EditorInterface *ei = EditorInterface::get_singleton()) {
-			bool moved = false;
-			for (int i = 0; i < 4; i++) {
-				SubViewport *sv = ei->get_editor_viewport_3d(i);
-				Camera3D *cam = sv ? sv->get_camera_3d() : nullptr;
-				if (!cam) continue;
-				const Transform3D xf = cam->get_global_transform();
-				if (xf != last_cam_xf[i]) {
-					last_cam_xf[i] = xf;
-					moved = true;
+	{
+		TerrainScatter *scatter = get_target();
+		const bool want_cam_overlay = (outline && edited_volume_id != 0) ||
+				(scatter && scatter->get_ocean_underwater_filter()) || placing_lake_seeds;
+		if (outline && edited_volume_id != 0) {
+			outline->tick(p_delta);
+			if (sculpt) sculpt->tick(p_delta);
+		}
+		if (want_cam_overlay) {
+			if (EditorInterface *ei = EditorInterface::get_singleton()) {
+				bool moved = false;
+				for (int i = 0; i < 4; i++) {
+					SubViewport *sv = ei->get_editor_viewport_3d(i);
+					Camera3D *cam = sv ? sv->get_camera_3d() : nullptr;
+					if (!cam) continue;
+					const Transform3D xf = cam->get_global_transform();
+					if (xf != last_cam_xf[i]) {
+						last_cam_xf[i] = xf;
+						moved = true;
+					}
 				}
+				if (moved) update_overlays();
 			}
-			if (moved) update_overlays();
 		}
 	}
 	status_timer -= (float)p_delta;

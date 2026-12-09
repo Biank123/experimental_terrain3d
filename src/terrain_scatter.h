@@ -9,9 +9,14 @@
 #include <vector>
 
 #include <godot_cpp/classes/audio_effect_low_pass_filter.hpp>
+#include <godot_cpp/classes/canvas_layer.hpp>
+#include <godot_cpp/classes/color_rect.hpp>
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/classes/resource.hpp>
+#include <godot_cpp/classes/shader_material.hpp>
+
+#include "core/ocean_waves.h"
 #include <godot_cpp/variant/aabb.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
 #include <godot_cpp/variant/rid.hpp>
@@ -152,11 +157,47 @@ private:
 	float lake_reflectivity = 1.15f;
 	float lake_caustics = 0.7f;
 	float lake_shore = 1.f;
-	bool lake_muffle_audio = true; // runtime: low-pass Master when the camera is under a lake
+	bool lake_muffle_audio = false; // off until the game has ambient; API kept for later
 	Ref<AudioEffectLowPassFilter> lake_muffle_effect;
 	bool lake_muffle_underwater = false;
 	void push_lake_water_params();
 	void update_lake_underwater_audio();
+	void update_underwater_visual();
+	void update_ocean_follow(double p_delta);
+
+	// Ocean (separate from lakes): near/mid use river_water like lakes; far = static same-colour block. LOD only.
+	bool ocean_enabled = false;
+	float sea_level = 0.f;
+	float ocean_wave_speed = 0.3f; // 0 = still, 1 = moderate calm scroll (ocean_surface)
+	float ocean_wave_strength = 0.85f;
+	float ocean_wave_size = 2.2f;
+	float ocean_foam = 1.1f; // soft white rim at land contact
+	float ocean_refraction = 1.6f; // seabed wobble (shader hard-caps UV offset; avoid lupa)
+	float ocean_reflectivity = 1.2f;
+	float ocean_caustics = 1.1f; // falls off as shore_mult rises (shader)
+	float ocean_shore = 1.2f; // widens rim + wash pulse; 0 = sharp + max caustics
+	float ocean_near_m = 120.f;
+	float ocean_mid_m = 360.f;
+	float ocean_far_m = 1000.f;
+	float ocean_breath = 0.18f; // metres — soft heave (high values made a local dome at shore)
+	float ocean_swash = 1.f; // beach wash strength (0 = off)
+	bool ocean_underwater_filter = true;
+	float ocean_sim_time = 0.f; // for get_ocean_height_at flotation waves
+	float ocean_snap_x = 1e30f;
+	float ocean_snap_z = 1e30f;
+	Node3D *ocean_root = nullptr;
+	CanvasLayer *underwater_layer = nullptr;
+	ColorRect *underwater_rect = nullptr;
+	Ref<ShaderMaterial> underwater_mat;
+	bool underwater_visual_on = false;
+	sc::OceanWaveParams ocean_wave_params() const;
+	void push_ocean_water_params();
+	void refresh_ocean_water_meshes();
+	Ref<Material> load_ocean_water_material();
+	Ref<Material> load_ocean_far_material();
+	void ensure_underwater_overlay();
+	void clear_ocean_nodes();
+	Node3D *find_ocean_root() const;
 
 	// B3: pause + low-density preview while a value is being dragged.
 	bool paused = false; // pause_updates: changes are remembered (dirty) but nothing is re-scattered until unpaused
@@ -608,6 +649,8 @@ public:
 	Callable get_btn_place_lake_seeds() const { return Callable(const_cast<TerrainScatter *>(this), "place_lake_seeds"); }
 	Callable get_btn_generate_lakes() const { return Callable(const_cast<TerrainScatter *>(this), "generate_lakes"); }
 	Callable get_btn_clear_lake_seeds() const { return Callable(const_cast<TerrainScatter *>(this), "clear_lake_seeds"); }
+	Callable get_btn_generate_ocean() const { return Callable(const_cast<TerrainScatter *>(this), "generate_ocean"); }
+	Callable get_btn_clear_ocean() const { return Callable(const_cast<TerrainScatter *>(this), "clear_ocean"); }
 
 	// B1: fills in whatever a new node is missing (Terrain3D link, starter profile, a 10 m volume on the terrain) as ONE undoable
 	// editor action. With p_force it also overwrites terrain_path and profile and resets this node's settings to their defaults.
@@ -646,6 +689,48 @@ public:
 	Dictionary generate_lakes_from_seeds(const PackedVector3Array &p_seeds_world);
 	Dictionary generate_lakes();
 	void _set_auto_lakes(const Array &p_lakes);
+
+	void set_ocean_enabled(bool v);
+	bool get_ocean_enabled() const { return ocean_enabled; }
+	void set_sea_level(float v);
+	float get_sea_level() const { return sea_level; }
+#define SC_OCEAN_WATER_PROP(N) \
+	void set_##N(float v) { \
+		N = v; \
+		push_ocean_water_params(); \
+	} \
+	float get_##N() const { return N; }
+	void set_ocean_wave_speed(float v) {
+		ocean_wave_speed = v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
+		push_ocean_water_params();
+	}
+	float get_ocean_wave_speed() const { return ocean_wave_speed; }
+	SC_OCEAN_WATER_PROP(ocean_wave_strength)
+	SC_OCEAN_WATER_PROP(ocean_wave_size)
+	SC_OCEAN_WATER_PROP(ocean_foam)
+	SC_OCEAN_WATER_PROP(ocean_refraction)
+	SC_OCEAN_WATER_PROP(ocean_reflectivity)
+	SC_OCEAN_WATER_PROP(ocean_caustics)
+	SC_OCEAN_WATER_PROP(ocean_shore)
+#undef SC_OCEAN_WATER_PROP
+	void set_ocean_near_m(float v);
+	float get_ocean_near_m() const { return ocean_near_m; }
+	void set_ocean_mid_m(float v);
+	float get_ocean_mid_m() const { return ocean_mid_m; }
+	void set_ocean_far_m(float v);
+	float get_ocean_far_m() const { return ocean_far_m; }
+	void set_ocean_breath(float v);
+	float get_ocean_breath() const { return ocean_breath; }
+	void set_ocean_swash(float v);
+	float get_ocean_swash() const { return ocean_swash; }
+	void set_ocean_underwater_filter(bool v);
+	bool get_ocean_underwater_filter() const { return ocean_underwater_filter; }
+	Dictionary generate_ocean();
+	void clear_ocean();
+	/** Surface Y + normal at world XZ for boat/player buoyancy in the game project. */
+	Dictionary get_ocean_height_at(const Vector3 &p_global) const;
+	/** in_water if under a lake or under the ocean surface at this XZ. */
+	Dictionary get_water_at(const Vector3 &p_global) const;
 	// B6: like scatter_all(), but also overwrites cells that hold instances the scatter did not write (hand-painted). The editor
 	// dialog calls this after you confirm; scripts can call it to skip the question.
 	void scatter_all_overwriting();

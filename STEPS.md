@@ -66,7 +66,7 @@ Archivos clave a revisar en Cursor: src/terrain_path.cpp, src/scatter_outline_ed
 - Solo en **Inspector → Lakes**: **Place lake seeds**, **Generate lakes**, **Clear lake seeds**, más el slider **lake_fill** (0–1) para subir/bajar el agua tras generar (reescribe el lago con las últimas semillas y el terreno actual).
 - **Generate lakes** detecta el vertedero (spill) y llena según `lake_fill`. `lake_water_level` es un tope Y absoluto opcional.
 - Grupo **Lake water**: mismos multiplicadores de shader que TerrainPath (olas, velocidad, espuma, refracción, reflectividad, cáusticas, orilla), en vivo sobre los lagos generados.
-- El color del fondo con la profundidad lo da la absorción del shader al mirar el lecho (una sola malla). `lake_muffle_audio` atenúa el audio bajo el agua en runtime.
+- El color del fondo con la profundidad lo da la absorción del shader al mirar el lecho (una sola malla). `lake_muffle_audio` está **apagado por defecto** (activar cuando el juego tenga ambiente).
 - Valles abiertos que drenan no retienen agua. Regenerar sustituye solo lagos automáticos (undoable).
 
 ### Pendiente:
@@ -75,24 +75,16 @@ Archivos clave a revisar en Cursor: src/terrain_path.cpp, src/scatter_outline_ed
 
 Archivos clave: `src/core/lake_fill.h`, `src/terrain_scatter.cpp`, `src/scatter_editor_plugin.cpp` y `project/addons/terrain3d_scatter/materials/river_water.gdshader`.
 
-## Punto 4: 
-- Análisis de viabilidad y prototipo de Océano en la extensión
-### Objetivo: 
-- Evaluar arquitectónicamente si conviene integrar un sistema de océano dentro de esta GDExtension en C++ o mantenerlo como un sistema externo acoplado al TerrainScatter.
+## Punto 4: EN PROGRESO (prototipo v1)
+- Océano en la extensión (aparte de Lakes), con LOD por distancia.
+### Implementado:
+- Océano: duplicate `river_water` + `ocean_surface` (verifica texturas; fallback si fallan). Speed 0–1, breath, rim foam, refraction max, caustics∝1/shore. Lagos intactos; interiores por encima de `sea_level`.
+- Filtro submarino: tinte + distorsión ligera. Radios tope.
 
-#### Puntos a analizar y probar en el código:
+### Pendiente:
+- Estuario; fondo marino; breath de superficie.
 
-- Limitación actual: TerrainPath y la simulación 2D (shallow water) usan mallas lineales sin LOD por distancia y simulación de alto costo por celda, lo cual es inviable para escalas de kilómetros de mar abierto.
-
-#### Enfoque de prototipo si se integra en el addon:
-
-- Definir un parámetro global de nivel del mar (sea_level) en TerrainScatter para que todas las reglas de vegetación (scatter), excavación de ríos y generación de playas conozcan automáticamente dónde empieza el agua sin configurarlo capa por capa.
-
-- Evaluar la generación de una malla de océano basada en Clipmap o anillos concéntricos centrados en la cámara (desde C++ o shader de vértices) frente a usar un MeshInstance3D independiente.
-
-- Crear una zona de transición (estuario/desembocadura) donde el shader river_water.gdshader mezcle su transparencia y espuma al cruzar sea_level para evitar cortes visuales con el shader del océano.
-
-Archivos clave a revisar en Cursor: src/terrain_scatter.h, src/terrain_scatter.cpp, src/scatter_stream.cpp (para ver cómo el addon ya gestiona geometría/instancias alrededor de la cámara) y project/addons/terrain3d_scatter/materials/.
+Archivos clave: `materials/ocean_surface.gdshader`, `materials/river_water.tres` (solo duplicar), `src/terrain_scatter.cpp`.
 
 
 ## Punto 5: 

@@ -434,8 +434,22 @@ limit. Open valleys that drain will not hold water. Regenerating replaces only a
 **Lake water** (same `river_water` shader as TerrainPath): adjust `lake_wave_speed`, `lake_wave_strength`, `lake_wave_size`,
 `lake_foam`, `lake_refraction`, `lake_reflectivity`, `lake_caustics` and `lake_shore` live on existing lakes. Defaults are
 calmer than a river. Looking into the water, the bed already tints blue/darker with depth via the shader's absorption —
-there is no extra stacked mesh. With `lake_muffle_audio` on (default), Play mode muffles Master with a low-pass while the
-camera is under a generated lake (`get_lake_water_at` for scripts).
+there is no extra stacked mesh. `lake_muffle_audio` is **off by default** (turn on later when the game has ambient audio).
+`get_lake_water_at` / `get_water_at` are for scripts.
+
+## Ocean
+
+Separate from lakes (Inspector **Ocean** + **Ocean water**). **Generate ocean** builds a camera-centred clipmap:
+
+| Ring | Default | Look |
+|------|---------|------|
+| Near / Mid / Far | capped radii | river_water textures + ocean_surface shader (texture-safe swap) |
+
+**Ocean water:** max seabed refraction; `ocean_wave_speed` 0–1 calm scroll; shore foam rim; breath/swash; caustics inverse to shore; wave size larger offshore. After updating: **Clear ocean → Generate ocean**. Inland lakes above `sea_level`.
+
+**Boats / swimming:** `get_ocean_height_at(global_position)` from the **game** project.
+
+**Underwater look:** `ocean_underwater_filter` — simple blue `ColorRect` tint when the camera is under water (editor viewport or Play).
 
 ## Roads and rivers
 

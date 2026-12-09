@@ -1,6 +1,7 @@
 #include "terrain_scatter.h"
 #include "plugin_version.h"
 #include "core/lake_fill.h"
+#include "core/ocean_waves.h"
 #include "core/river_fall.h"
 
 #include "terrain_area.h"
@@ -11,6 +12,7 @@
 #include <climits>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <string>
 #include <unordered_set>
@@ -26,6 +28,9 @@
 #include <godot_cpp/classes/geometry_instance3d.hpp>
 #include <godot_cpp/classes/audio_server.hpp>
 #include <godot_cpp/classes/audio_effect_low_pass_filter.hpp>
+#include <godot_cpp/classes/canvas_layer.hpp>
+#include <godot_cpp/classes/color_rect.hpp>
+#include <godot_cpp/classes/control.hpp>
 #include <godot_cpp/classes/viewport.hpp>
 #include <godot_cpp/classes/rendering_server.hpp>
 #include <godot_cpp/classes/resource_loader.hpp>
@@ -252,6 +257,7 @@ void TerrainScatter::_ready() {
 		if (root && root != this && root->is_ancestor_of(this)) call_deferred("apply_setup", false);
 	}
 	call_deferred("push_lake_water_params"); // apply Lake water sliders to any saved auto lakes
+	call_deferred("push_ocean_water_params");
 }
 
 // ------------------------------------------------------------------ Phase 4 A1: profiles live on the areas
@@ -3244,7 +3250,9 @@ void TerrainScatter::finish_run() {
 
 void TerrainScatter::_process(double p_delta) {
 	stream_process(p_delta); // S1
+	update_ocean_follow(p_delta);
 	update_lake_underwater_audio();
+	update_underwater_visual();
 	if (Engine::get_singleton()->is_editor_hint() && is_busy() != gizmo_busy) {
 		gizmo_busy = is_busy();
 		update_gizmos(); // A2: icon turns orange while busy
@@ -4323,8 +4331,11 @@ void TerrainScatter::push_lake_water_params() {
 	for (int i = 0; i < get_child_count(); i++) {
 		Node *child = get_child(i);
 		if (!child || !child->has_meta("auto_lake") || !(bool)child->get_meta("auto_lake")) continue;
+		if (child->has_meta("auto_ocean")) continue; // never touch ocean nodes
 		GeometryInstance3D *gi = Object::cast_to<GeometryInstance3D>(child);
 		if (!gi) continue;
+		gi->set_sorting_offset(80.f); // always above the ocean clipmap when both are transparent
+		if (Ref<Material> lm = gi->get_material_override(); lm.is_valid()) lm->set_render_priority(10);
 		gi->set_instance_shader_parameter(StringName("flow_speed_mult"), lake_wave_speed);
 		gi->set_instance_shader_parameter(StringName("flow_turn"), 0.f);
 		gi->set_instance_shader_parameter(StringName("wave_strength_mult"), lake_wave_strength);
@@ -4397,6 +4408,564 @@ void TerrainScatter::update_lake_underwater_audio() {
 	}
 	lake_muffle_effect->set_cutoff(under ? 750.f : 20500.f);
 	lake_muffle_effect->set_resonance(under ? 0.35f : 0.5f);
+}
+
+sc::OceanWaveParams TerrainScatter::ocean_wave_params() const {
+	sc::OceanWaveParams p;
+	p.sea_level = sea_level;
+	p.amplitude = 0.35f; // flotation only; visuals use river_water normals
+	p.wavelength = 28.f;
+	p.speed = std::max(0.2f, ocean_wave_speed);
+	p.chop = 0.45f;
+	p.patch_amp = 0.35f;
+	p.patch_scale = 180.f;
+	return p;
+}
+
+Node3D *TerrainScatter::find_ocean_root() const {
+	for (int i = 0; i < get_child_count(); i++) {
+		Node *child = get_child(i);
+		if (!child || !child->has_meta("auto_ocean") || !(bool)child->get_meta("auto_ocean")) continue;
+		if (Node3D *n = Object::cast_to<Node3D>(child)) return n;
+	}
+	return nullptr;
+}
+
+void TerrainScatter::clear_ocean_nodes() {
+	ocean_root = nullptr;
+	for (int i = get_child_count() - 1; i >= 0; i--) {
+		Node *child = get_child(i);
+		if (!child || !child->has_meta("auto_ocean") || !(bool)child->get_meta("auto_ocean")) continue;
+		remove_child(child);
+		child->queue_free();
+	}
+}
+
+static bool ocean_world_in_lakes(float wx, float wz, const PackedVector4Array &rects) {
+	for (int i = 0; i < rects.size(); i++) {
+		const Vector4 r = rects[i];
+		if (wx >= r.x && wz >= r.y && wx <= r.z && wz <= r.w) return true;
+	}
+	return false;
+}
+
+static constexpr float OCEAN_NEAR_MAX = 220.f;
+static constexpr float OCEAN_MID_MAX = 700.f;
+static constexpr float OCEAN_FAR_MAX = 1600.f;
+static constexpr int OCEAN_GRID_MAX = 72; // hard cap on divisions per side (editor FPS)
+
+// Near/mid: river_water needs CUSTOM0 flow. Far: plain mesh + solid colour material.
+static Ref<ArrayMesh> ocean_make_ring_mesh(float inner_half, float outer_half, float spacing, const Ref<Material> &p_mat, float root_x, float root_z,
+		const PackedVector4Array &lake_rects, bool with_flow) {
+	const float outer = std::max(inner_half + spacing * 2.f, outer_half);
+	const float inner = std::max(0.f, inner_half);
+	int n = std::max(4, (int)std::ceil((outer * 2.f) / std::max(1.f, spacing)));
+	n = std::min(n, OCEAN_GRID_MAX);
+	const float step = (outer * 2.f) / (float)n;
+	PackedVector3Array vertices;
+	PackedVector3Array normals;
+	PackedVector2Array uvs;
+	PackedFloat32Array flow_data;
+	PackedColorArray colors;
+	auto emit_quad = [&](float x0, float z0, float x1, float z1) {
+		const Vector3 a(x0, 0.f, z0);
+		const Vector3 b(x1, 0.f, z0);
+		const Vector3 c(x1, 0.f, z1);
+		const Vector3 d(x0, 0.f, z1);
+		const Vector3 nrm(0.f, 1.f, 0.f);
+		auto push = [&](const Vector3 &p) {
+			vertices.push_back(p);
+			normals.push_back(nrm);
+			uvs.push_back(Vector2(p.x, p.z) * 0.05f);
+			if (with_flow) {
+				flow_data.push_back(1.f);
+				flow_data.push_back(0.f);
+				flow_data.push_back(1.f);
+				flow_data.push_back(0.f);
+			}
+			colors.push_back(Color(1, 1, 1, 1));
+		};
+		push(a);
+		push(b);
+		push(c);
+		push(a);
+		push(c);
+		push(d);
+	};
+	for (int iz = 0; iz < n; iz++) {
+		for (int ix = 0; ix < n; ix++) {
+			const float x0 = -outer + (float)ix * step;
+			const float z0 = -outer + (float)iz * step;
+			const float x1 = x0 + step;
+			const float z1 = z0 + step;
+			const float cx = 0.5f * (x0 + x1);
+			const float cz = 0.5f * (z0 + z1);
+			if (std::max(std::abs(cx), std::abs(cz)) < inner) continue;
+			if (ocean_world_in_lakes(root_x + cx, root_z + cz, lake_rects)) continue;
+			emit_quad(x0, z0, x1, z1);
+		}
+	}
+	Ref<ArrayMesh> mesh;
+	if (vertices.size() < 3) return mesh;
+	mesh.instantiate();
+	Array arrays;
+	arrays.resize(Mesh::ARRAY_MAX);
+	arrays[Mesh::ARRAY_VERTEX] = vertices;
+	arrays[Mesh::ARRAY_NORMAL] = normals;
+	arrays[Mesh::ARRAY_COLOR] = colors;
+	arrays[Mesh::ARRAY_TEX_UV] = uvs;
+	arrays[Mesh::ARRAY_TEX_UV2] = uvs;
+	uint64_t format = 0;
+	if (with_flow) {
+		arrays[Mesh::ARRAY_CUSTOM0] = flow_data;
+		format = (uint64_t)Mesh::ARRAY_CUSTOM_RGBA_FLOAT << Mesh::ARRAY_FORMAT_CUSTOM0_SHIFT;
+	}
+	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays, TypedArray<Array>(), Dictionary(), (BitField<Mesh::ArrayFormat>)format);
+	if (p_mat.is_valid()) mesh->surface_set_material(0, p_mat);
+	return mesh;
+}
+
+void TerrainScatter::ensure_underwater_overlay() {
+	if (underwater_layer && Object::cast_to<CanvasLayer>(underwater_layer) && underwater_layer->is_inside_tree()) {
+		if (underwater_rect) {
+			underwater_rect->set_anchors_preset(Control::PRESET_FULL_RECT);
+			if (Viewport *vp = get_viewport()) underwater_rect->set_size(vp->get_visible_rect().size);
+		}
+		return;
+	}
+	underwater_layer = memnew(CanvasLayer);
+	underwater_layer->set_name("UnderwaterFilter");
+	underwater_layer->set_layer(100);
+	underwater_layer->set_meta("auto_underwater_filter", true);
+	add_child(underwater_layer, true); // runtime/editor overlay; no owner → not saved
+
+	underwater_rect = memnew(ColorRect);
+	underwater_rect->set_name("UnderwaterTint");
+	underwater_rect->set_mouse_filter(Control::MOUSE_FILTER_IGNORE);
+	underwater_rect->set_anchors_preset(Control::PRESET_FULL_RECT);
+	underwater_rect->set_color(Color(1.f, 1.f, 1.f, 1.f));
+	if (Viewport *vp = get_viewport()) underwater_rect->set_size(vp->get_visible_rect().size);
+
+	static const char *UW_SHADER = "res://addons/terrain3d_scatter/materials/underwater_distort.gdshader";
+	ResourceLoader *rl = ResourceLoader::get_singleton();
+	underwater_mat.unref();
+	if (rl->exists(UW_SHADER)) {
+		Ref<Shader> sh = rl->load(UW_SHADER);
+		if (sh.is_valid()) {
+			underwater_mat.instantiate();
+			underwater_mat->set_shader(sh);
+			underwater_mat->set_shader_parameter(StringName("tint_color"), Color(0.04f, 0.22f, 0.38f, 0.45f));
+			underwater_mat->set_shader_parameter(StringName("distort_strength"), 0.006f);
+			underwater_mat->set_shader_parameter(StringName("distort_speed"), 1.1f);
+			underwater_rect->set_material(underwater_mat);
+		}
+	}
+	if (underwater_mat.is_null()) {
+		underwater_rect->set_material(Ref<Material>());
+		underwater_rect->set_color(Color(0.04f, 0.22f, 0.38f, 0.45f));
+	}
+
+	underwater_layer->add_child(underwater_rect, true);
+	underwater_layer->set_visible(false);
+	underwater_visual_on = false;
+}
+
+void TerrainScatter::update_underwater_visual() {
+	if (!ocean_underwater_filter) {
+		if (underwater_layer && underwater_visual_on) {
+			underwater_layer->set_visible(false);
+			underwater_visual_on = false;
+		}
+		return;
+	}
+	Vector3 cam_pos;
+	bool have_cam = false;
+	if (Engine::get_singleton()->is_editor_hint()) {
+		if (EditorInterface *ei = EditorInterface::get_singleton()) {
+			if (SubViewport *sv = ei->get_editor_viewport_3d(0)) {
+				if (Camera3D *cam = sv->get_camera_3d()) {
+					cam_pos = cam->get_global_position();
+					have_cam = true;
+				}
+			}
+		}
+	} else if (Viewport *vp = get_viewport()) {
+		if (Camera3D *cam = vp->get_camera_3d()) {
+			cam_pos = cam->get_global_position();
+			have_cam = true;
+		}
+	}
+	if (!have_cam) {
+		if (underwater_layer && underwater_visual_on) {
+			underwater_layer->set_visible(false);
+			underwater_visual_on = false;
+		}
+		return;
+	}
+	const Dictionary w = get_water_at(cam_pos);
+	bool under = (bool)w.get("in_water", false);
+	float depth = (float)w.get("depth", 0.0);
+	if (!under && find_ocean_root() != nullptr && cam_pos.y < sea_level) {
+		under = true;
+		depth = sea_level - cam_pos.y;
+	}
+	if (!under) {
+		if (underwater_layer && underwater_visual_on) {
+			underwater_layer->set_visible(false);
+			underwater_visual_on = false;
+		}
+		return;
+	}
+	ensure_underwater_overlay();
+	if (!underwater_layer || !underwater_rect) return;
+	if (Viewport *vp = get_viewport()) underwater_rect->set_size(vp->get_visible_rect().size);
+	const float a = std::clamp(0.28f + depth * 0.06f, 0.28f, 0.7f);
+	if (underwater_mat.is_valid()) {
+		underwater_mat->set_shader_parameter(StringName("tint_color"), Color(0.04f, 0.22f, 0.38f, a));
+		underwater_mat->set_shader_parameter(StringName("distort_strength"), std::clamp(0.004f + depth * 0.0015f, 0.004f, 0.014f));
+		underwater_rect->set_material(underwater_mat);
+		underwater_rect->set_color(Color(1.f, 1.f, 1.f, 1.f));
+	} else {
+		underwater_rect->set_material(Ref<Material>());
+		underwater_rect->set_color(Color(0.04f, 0.22f, 0.38f, a));
+	}
+	underwater_layer->set_visible(true);
+	underwater_visual_on = true;
+}
+
+void TerrainScatter::push_ocean_water_params() {
+	Node3D *root = find_ocean_root();
+	if (!root) return;
+	const float scroll = std::clamp(ocean_wave_speed, 0.f, 1.f);
+	// #region agent log
+	auto ocean_dbg = [](const char *msg, const String &data) {
+		const String line = String("[OceanDebug] ") + msg + " | " + data;
+		UtilityFunctions::print(line);
+		std::ofstream out(R"(c:\Users\bianc\OneDrive\Documents\Personal\Evora\Evora Terrain Tools\.cursor\debug-dc6147.log)", std::ios::app);
+		if (!out) return;
+		const int64_t ts = Time::get_singleton() ? (int64_t)Time::get_singleton()->get_ticks_msec() : 0;
+		out << "{\"sessionId\":\"dc6147\",\"location\":\"push_ocean_water_params\",\"message\":\"" << msg
+			<< "\",\"data\":" << data.utf8().get_data() << ",\"timestamp\":" << ts << "}\n";
+	};
+	ocean_dbg("push_params", String("{\"wave_speed\":") + String::num(scroll, 3) + ",\"refraction_mult\":" + String::num(ocean_refraction, 3)
+			+ ",\"breath\":" + String::num(ocean_breath, 3) + ",\"foam\":" + String::num(ocean_foam, 3) + ",\"shore\":" + String::num(ocean_shore, 3) + "}");
+	// #endregion
+	for (int i = 0; i < root->get_child_count(); i++) {
+		Node *child = root->get_child(i);
+		if (!child || !child->has_meta("ocean_lod")) continue;
+		const int lod = (int)child->get_meta("ocean_lod");
+		GeometryInstance3D *gi = Object::cast_to<GeometryInstance3D>(child);
+		if (!gi) continue;
+		const bool far = lod >= 2;
+		gi->set_sorting_offset(-5.f - (float)lod); // lakes draw above the ocean
+		gi->set_instance_shader_parameter(StringName("flow_speed_mult"), far ? scroll * 0.35f : scroll);
+		gi->set_instance_shader_parameter(StringName("flow_turn"), 0.f);
+		gi->set_instance_shader_parameter(StringName("wave_strength_mult"), far ? 0.08f : ocean_wave_strength);
+		gi->set_instance_shader_parameter(StringName("wave_size_mult"), far ? 2.5f : ocean_wave_size);
+		gi->set_instance_shader_parameter(StringName("foam_mult"), far ? 0.25f : ocean_foam);
+		gi->set_instance_shader_parameter(StringName("rapids_mult"), 0.f);
+		gi->set_instance_shader_parameter(StringName("refraction_mult"), far ? ocean_refraction * 0.7f : ocean_refraction);
+		gi->set_instance_shader_parameter(StringName("reflectivity_mult"), far ? 0.9f : ocean_reflectivity);
+		gi->set_instance_shader_parameter(StringName("caustics_mult"), far ? 0.35f : ocean_caustics);
+		gi->set_instance_shader_parameter(StringName("shore_mult"), ocean_shore);
+		gi->set_instance_shader_parameter(StringName("debug_view"), 0.f);
+		// breath/swash are material uniforms (not instance — over the 16-slot limit).
+		Ref<ShaderMaterial> sm = gi->get_material_override();
+		if (sm.is_null()) {
+			if (MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(gi)) {
+				if (mi->get_mesh().is_valid() && mi->get_mesh()->get_surface_count() > 0)
+					sm = mi->get_mesh()->surface_get_material(0);
+			}
+		}
+		if (sm.is_valid()) {
+			sm->set_shader_parameter(StringName("ocean_breath"), far ? 0.f : ocean_breath);
+			sm->set_shader_parameter(StringName("ocean_breath_hz"), 0.07f);
+			sm->set_shader_parameter(StringName("ocean_swash"), far ? 0.f : ocean_swash);
+			sm->set_shader_parameter(StringName("ocean_swash_hz"), 0.11f);
+			sm->set_shader_parameter(StringName("ocean_swash_depth"), 2.8f);
+			const Variant refr_u = sm->get_shader_parameter(StringName("refraction"));
+			if (i == 0) {
+				// #region agent log
+				ocean_dbg("near_mat", String("{\"lod\":") + String::num_int64(lod) + ",\"mat_refraction\":" + String::num((float)refr_u, 4)
+						+ ",\"has_breath_uniform\":true}");
+				// #endregion
+			}
+		}
+	}
+}
+
+Ref<Material> TerrainScatter::load_ocean_water_material() {
+	// Wind-style: duplicate river_water.tres (keeps NoiseTexture2D), then set_shader(ocean_surface).
+	// Never edit river_water.gdshader / .tres. Never build an empty ShaderMaterial + copy props (white slab).
+	// ocean_breath/swash are regular uniforms (instance uniform limit is 16).
+	static const char *LAKE_PATH = "res://addons/terrain3d_scatter/materials/river_water.tres";
+	static const char *OCEAN_SHADER = "res://addons/terrain3d_scatter/materials/ocean_surface.gdshader";
+	ResourceLoader *rl = ResourceLoader::get_singleton();
+	if (!rl->exists(LAKE_PATH)) {
+		UtilityFunctions::push_error("TerrainScatter: river_water.tres missing — cannot build ocean.");
+		return Ref<Material>();
+	}
+	Ref<ShaderMaterial> lake = rl->load(LAKE_PATH);
+	if (lake.is_null()) return Ref<Material>();
+	Ref<Resource> dup = lake->duplicate();
+	Ref<ShaderMaterial> mat = dup;
+	if (mat.is_null()) return Ref<Material>(lake);
+
+	auto finish_lake_only = [&](const char *why) -> Ref<Material> {
+		UtilityFunctions::push_warning("TerrainScatter: ", why, " — ocean keeps river_water look only.");
+		mat->set_shader_parameter(StringName("refraction"), 0.2);
+		mat->set_render_priority(-10);
+		return mat;
+	};
+
+	if (!rl->exists(OCEAN_SHADER)) return finish_lake_only("ocean_surface.gdshader missing");
+	Ref<Shader> osh = rl->load(OCEAN_SHADER);
+	if (osh.is_null()) return finish_lake_only("ocean_surface.gdshader failed to load");
+
+	mat->set_shader(osh);
+	const Variant na = mat->get_shader_parameter(StringName("normal_a"));
+	const Variant foam = mat->get_shader_parameter(StringName("foam_noise"));
+	Object *na_obj = na;
+	Object *foam_obj = foam;
+	const bool na_ok = na.get_type() != Variant::NIL && na_obj != nullptr;
+	const bool foam_ok = foam.get_type() != Variant::NIL && foam_obj != nullptr;
+	if (!na_ok || !foam_ok) {
+		UtilityFunctions::push_warning("TerrainScatter: ocean shader unbound textures after set_shader — ocean keeps river_water look only.");
+		Ref<Resource> safe_dup = lake->duplicate();
+		Ref<ShaderMaterial> safe = safe_dup;
+		if (safe.is_null()) return Ref<Material>(lake);
+		safe->set_shader_parameter(StringName("refraction"), 0.2);
+		safe->set_render_priority(-10);
+		return safe;
+	}
+
+	// Base refraction ~0.07; instance mult adds wobble. Hard UV cap in shader prevents lupa.
+	mat->set_shader_parameter(StringName("refraction"), 0.07);
+	mat->set_shader_parameter(StringName("flow_speed"), 0.15);
+	mat->set_shader_parameter(StringName("shore_fade"), 0.32);
+	mat->set_shader_parameter(StringName("foam_depth"), 0.45);
+	mat->set_shader_parameter(StringName("turbidity"), 1.05);
+	mat->set_shader_parameter(StringName("ocean_breath"), ocean_breath);
+	mat->set_shader_parameter(StringName("ocean_breath_hz"), 0.07f);
+	mat->set_shader_parameter(StringName("ocean_swash"), ocean_swash);
+	mat->set_shader_parameter(StringName("ocean_swash_hz"), 0.11f);
+	mat->set_shader_parameter(StringName("ocean_swash_depth"), 2.8f);
+	mat->set_render_priority(-10);
+	return mat;
+}
+
+Ref<Material> TerrainScatter::load_ocean_far_material() {
+	return load_ocean_water_material();
+}
+
+void TerrainScatter::refresh_ocean_water_meshes() {
+	// No mesh holes — exclusions are a soft shader fade (world-space), so they stay correct without rebuild.
+	push_ocean_water_params();
+}
+
+void TerrainScatter::update_ocean_follow(double p_delta) {
+	Node3D *root = find_ocean_root();
+	ocean_root = root;
+	if (root) ocean_enabled = true;
+	if (!root || !ocean_enabled) return;
+	ocean_sim_time += (float)p_delta;
+	Vector3 cam_pos;
+	bool have_cam = false;
+	if (Engine::get_singleton()->is_editor_hint()) {
+		if (EditorInterface *ei = EditorInterface::get_singleton()) {
+			if (SubViewport *sv = ei->get_editor_viewport_3d(0)) {
+				if (Camera3D *cam = sv->get_camera_3d()) {
+					cam_pos = cam->get_global_position();
+					have_cam = true;
+				}
+			}
+		}
+	} else if (Viewport *vp = get_viewport()) {
+		if (Camera3D *cam = vp->get_camera_3d()) {
+			cam_pos = cam->get_global_position();
+			have_cam = true;
+		}
+	}
+	if (!have_cam) return;
+	const float snap = Engine::get_singleton()->is_editor_hint() ? 24.f : 12.f;
+	const float sx = std::floor(cam_pos.x / snap + 0.5f) * snap;
+	const float sz = std::floor(cam_pos.z / snap + 0.5f) * snap;
+	root->set_global_position(Vector3(sx, sea_level, sz));
+	ocean_snap_x = sx;
+	ocean_snap_z = sz;
+}
+
+void TerrainScatter::set_ocean_enabled(bool v) {
+	ocean_enabled = v;
+	if (!v) clear_ocean();
+	else if (!find_ocean_root()) generate_ocean();
+}
+
+void TerrainScatter::set_sea_level(float v) {
+	sea_level = v;
+	if (Node3D *root = find_ocean_root()) {
+		Vector3 p = root->get_global_position();
+		p.y = sea_level;
+		root->set_global_position(p);
+	}
+}
+
+void TerrainScatter::set_ocean_near_m(float v) { ocean_near_m = std::clamp(v, 32.f, OCEAN_NEAR_MAX); }
+void TerrainScatter::set_ocean_mid_m(float v) { ocean_mid_m = std::clamp(std::max(ocean_near_m + 32.f, v), 64.f, OCEAN_MID_MAX); }
+void TerrainScatter::set_ocean_far_m(float v) { ocean_far_m = std::clamp(std::max(ocean_mid_m + 32.f, v), 128.f, OCEAN_FAR_MAX); }
+void TerrainScatter::set_ocean_breath(float v) {
+	ocean_breath = std::max(0.f, v);
+	push_ocean_water_params();
+}
+void TerrainScatter::set_ocean_swash(float v) {
+	ocean_swash = std::max(0.f, v);
+	push_ocean_water_params();
+}
+void TerrainScatter::set_ocean_underwater_filter(bool v) {
+	ocean_underwater_filter = v;
+	if (!v && underwater_layer) {
+		underwater_layer->set_visible(false);
+		underwater_visual_on = false;
+	}
+}
+
+Dictionary TerrainScatter::get_ocean_height_at(const Vector3 &p_global) const {
+	Dictionary out;
+	const bool have_ocean = find_ocean_root() != nullptr;
+	out["enabled"] = have_ocean;
+	out["sea_level"] = sea_level;
+	const float time = ocean_sim_time;
+	const sc::OceanWaveParams p = ocean_wave_params();
+	const float h = sc::ocean_height_y(p_global.x, p_global.z, time, p);
+	float nx = 0.f, ny = 1.f, nz = 0.f;
+	sc::ocean_normal(p_global.x, p_global.z, time, p, nx, ny, nz);
+	out["height"] = h;
+	out["displacement"] = h - sea_level;
+	out["normal"] = Vector3(nx, ny, nz);
+	out["in_water"] = (bool)out["enabled"] && p_global.y < h;
+	out["depth"] = (bool)out["in_water"] ? (h - p_global.y) : 0.f;
+	return out;
+}
+
+Dictionary TerrainScatter::get_water_at(const Vector3 &p_global) const {
+	Dictionary lake = get_lake_water_at(p_global);
+	if ((bool)lake.get("in_water", false)) {
+		lake["source"] = "lake";
+		return lake;
+	}
+	Dictionary ocean = get_ocean_height_at(p_global);
+	if ((bool)ocean.get("in_water", false)) {
+		Dictionary out;
+		out["in_water"] = true;
+		out["level"] = ocean.get("height", sea_level);
+		out["depth"] = ocean.get("depth", 0.f);
+		out["source"] = "ocean";
+		out["normal"] = ocean.get("normal", Vector3(0, 1, 0));
+		return out;
+	}
+	Dictionary out;
+	out["in_water"] = false;
+	out["level"] = 0.f;
+	out["depth"] = 0.f;
+	out["source"] = "";
+	return out;
+}
+
+Dictionary TerrainScatter::generate_ocean() {
+	Dictionary report;
+	ocean_enabled = true;
+	clear_ocean_nodes();
+	ocean_snap_x = 1e30f;
+	ocean_snap_z = 1e30f;
+
+	Ref<Material> water_mat = load_ocean_water_material();
+	if (water_mat.is_null()) {
+		report["ok"] = false;
+		report["message"] = "Could not load ocean/river water material (lakes shader file was not changed).";
+		UtilityFunctions::push_error("TerrainScatter: ", report["message"]);
+		return report;
+	}
+
+	Node3D *root = memnew(Node3D);
+	root->set_name("Ocean");
+	root->set_meta("auto_ocean", true);
+	root->set_global_position(Vector3(0.f, sea_level, 0.f));
+
+	Node *owner = get_owner();
+	if (!owner && get_tree()) owner = get_tree()->get_edited_scene_root();
+	add_child(root, true);
+	if (owner) root->set_owner(owner);
+	ocean_root = root;
+
+	// Snap root to camera first so exclusion holes are carved in the correct local space.
+	ocean_snap_x = 1e30f;
+	ocean_snap_z = 1e30f;
+	update_ocean_follow(0.0);
+	const Vector3 rp = root->get_global_position();
+
+	ocean_near_m = std::clamp(ocean_near_m, 32.f, OCEAN_NEAR_MAX);
+	ocean_mid_m = std::clamp(ocean_mid_m, ocean_near_m + 32.f, OCEAN_MID_MAX);
+	ocean_far_m = std::clamp(ocean_far_m, ocean_mid_m + 32.f, OCEAN_FAR_MAX);
+	const float near_r = ocean_near_m;
+	const float mid_r = ocean_mid_m;
+	const float far_r = ocean_far_m;
+	// Continuous clipmap mesh (no hard rectangular holes). Lakes/excludes fade in the shader.
+	PackedVector4Array no_holes;
+
+	struct Ring {
+		const char *name;
+		float inner;
+		float outer;
+		float spacing;
+		int lod;
+	};
+	const Ring rings[3] = {
+		{ "OceanNear", 0.f, near_r, 4.f, 0 },
+		{ "OceanMid", near_r * 0.92f, mid_r, 12.f, 1 },
+		{ "OceanFar", mid_r * 0.92f, far_r, 64.f, 2 },
+	};
+
+	for (const Ring &ring : rings) {
+		Ref<Material> mat_copy = water_mat;
+		Ref<Resource> dup_res = water_mat->duplicate();
+		Ref<Material> dup = dup_res;
+		if (dup.is_valid()) mat_copy = dup;
+		Ref<ArrayMesh> mesh = ocean_make_ring_mesh(ring.inner, ring.outer, ring.spacing, mat_copy, rp.x, rp.z, no_holes, true);
+		if (mesh.is_null()) continue;
+		MeshInstance3D *mi = memnew(MeshInstance3D);
+		mi->set_name(String(ring.name));
+		mi->set_meta("ocean_lod", ring.lod);
+		mi->set_mesh(mesh);
+		mi->set_material_override(mat_copy);
+		if (mat_copy.is_valid()) mesh->surface_set_material(0, mat_copy);
+		mi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+		mi->set_extra_cull_margin(64.f);
+		root->add_child(mi, true);
+		if (owner) mi->set_owner(owner);
+	}
+
+	push_ocean_water_params();
+
+	report["ok"] = true;
+	report["message"] = "Ocean = river_water textures + ocean_surface shader (calm scroll, shore rim, max refraction). Keep inland lakes above sea_level.";
+	push_lake_water_params();
+	report["near_m"] = near_r;
+	report["mid_m"] = mid_r;
+	report["far_m"] = far_r;
+	report["sea_level"] = sea_level;
+	UtilityFunctions::print("TerrainScatter: ", report["message"]);
+	if (far_r >= OCEAN_FAR_MAX - 1.f)
+		UtilityFunctions::push_warning("TerrainScatter: ocean_far_m is at the max (", OCEAN_FAR_MAX, " m). Larger values caused editor lag.");
+	return report;
+}
+
+void TerrainScatter::clear_ocean() {
+	ocean_enabled = false;
+	clear_ocean_nodes();
+	if (underwater_layer) {
+		underwater_layer->set_visible(false);
+		underwater_visual_on = false;
+	}
 }
 
 void TerrainScatter::_set_auto_lakes(const Array &p_lakes) {
@@ -4819,6 +5388,65 @@ void TerrainScatter::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_lake_muffle_audio"), &TerrainScatter::get_lake_muffle_audio);
 	ClassDB::bind_method(D_METHOD("get_lake_water_at", "global_position"), &TerrainScatter::get_lake_water_at);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "lake_muffle_audio"), "set_lake_muffle_audio", "get_lake_muffle_audio");
+	ADD_GROUP("Ocean", "");
+	ClassDB::bind_method(D_METHOD("set_ocean_enabled", "enabled"), &TerrainScatter::set_ocean_enabled);
+	ClassDB::bind_method(D_METHOD("get_ocean_enabled"), &TerrainScatter::get_ocean_enabled);
+	ClassDB::bind_method(D_METHOD("set_sea_level", "metres"), &TerrainScatter::set_sea_level);
+	ClassDB::bind_method(D_METHOD("get_sea_level"), &TerrainScatter::get_sea_level);
+	ClassDB::bind_method(D_METHOD("set_ocean_near_m", "metres"), &TerrainScatter::set_ocean_near_m);
+	ClassDB::bind_method(D_METHOD("get_ocean_near_m"), &TerrainScatter::get_ocean_near_m);
+	ClassDB::bind_method(D_METHOD("set_ocean_mid_m", "metres"), &TerrainScatter::set_ocean_mid_m);
+	ClassDB::bind_method(D_METHOD("get_ocean_mid_m"), &TerrainScatter::get_ocean_mid_m);
+	ClassDB::bind_method(D_METHOD("set_ocean_far_m", "metres"), &TerrainScatter::set_ocean_far_m);
+	ClassDB::bind_method(D_METHOD("get_ocean_far_m"), &TerrainScatter::get_ocean_far_m);
+	ClassDB::bind_method(D_METHOD("set_ocean_underwater_filter", "enabled"), &TerrainScatter::set_ocean_underwater_filter);
+	ClassDB::bind_method(D_METHOD("get_ocean_underwater_filter"), &TerrainScatter::get_ocean_underwater_filter);
+	ClassDB::bind_method(D_METHOD("generate_ocean"), &TerrainScatter::generate_ocean);
+	ClassDB::bind_method(D_METHOD("clear_ocean"), &TerrainScatter::clear_ocean);
+	ClassDB::bind_method(D_METHOD("get_ocean_height_at", "global_position"), &TerrainScatter::get_ocean_height_at);
+	ClassDB::bind_method(D_METHOD("get_water_at", "global_position"), &TerrainScatter::get_water_at);
+	ClassDB::bind_method(D_METHOD("push_ocean_water_params"), &TerrainScatter::push_ocean_water_params);
+	ClassDB::bind_method(D_METHOD("get_btn_generate_ocean"), &TerrainScatter::get_btn_generate_ocean);
+	ClassDB::bind_method(D_METHOD("get_btn_clear_ocean"), &TerrainScatter::get_btn_clear_ocean);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ocean_enabled"), "set_ocean_enabled", "get_ocean_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sea_level", PROPERTY_HINT_RANGE, "-10000,10000,0.05,suffix:m,or_less,or_greater"), "set_sea_level", "get_sea_level");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ocean_near_m", PROPERTY_HINT_RANGE, "32,220,1,suffix:m"), "set_ocean_near_m", "get_ocean_near_m");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ocean_mid_m", PROPERTY_HINT_RANGE, "64,700,1,suffix:m"), "set_ocean_mid_m", "get_ocean_mid_m");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ocean_far_m", PROPERTY_HINT_RANGE, "128,1600,1,suffix:m"), "set_ocean_far_m", "get_ocean_far_m");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ocean_underwater_filter"), "set_ocean_underwater_filter", "get_ocean_underwater_filter");
+	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "generate_ocean_now", PROPERTY_HINT_TOOL_BUTTON, "Generate ocean,MeshInstance3D", PROPERTY_USAGE_EDITOR), "", "get_btn_generate_ocean");
+	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "clear_ocean_now", PROPERTY_HINT_TOOL_BUTTON, "Clear ocean,Clear", PROPERTY_USAGE_EDITOR), "", "get_btn_clear_ocean");
+	ADD_GROUP("Ocean water", "ocean_");
+	ClassDB::bind_method(D_METHOD("set_ocean_wave_speed", "value"), &TerrainScatter::set_ocean_wave_speed);
+	ClassDB::bind_method(D_METHOD("get_ocean_wave_speed"), &TerrainScatter::get_ocean_wave_speed);
+	ClassDB::bind_method(D_METHOD("set_ocean_wave_strength", "value"), &TerrainScatter::set_ocean_wave_strength);
+	ClassDB::bind_method(D_METHOD("get_ocean_wave_strength"), &TerrainScatter::get_ocean_wave_strength);
+	ClassDB::bind_method(D_METHOD("set_ocean_wave_size", "value"), &TerrainScatter::set_ocean_wave_size);
+	ClassDB::bind_method(D_METHOD("get_ocean_wave_size"), &TerrainScatter::get_ocean_wave_size);
+	ClassDB::bind_method(D_METHOD("set_ocean_foam", "value"), &TerrainScatter::set_ocean_foam);
+	ClassDB::bind_method(D_METHOD("get_ocean_foam"), &TerrainScatter::get_ocean_foam);
+	ClassDB::bind_method(D_METHOD("set_ocean_refraction", "value"), &TerrainScatter::set_ocean_refraction);
+	ClassDB::bind_method(D_METHOD("get_ocean_refraction"), &TerrainScatter::get_ocean_refraction);
+	ClassDB::bind_method(D_METHOD("set_ocean_reflectivity", "value"), &TerrainScatter::set_ocean_reflectivity);
+	ClassDB::bind_method(D_METHOD("get_ocean_reflectivity"), &TerrainScatter::get_ocean_reflectivity);
+	ClassDB::bind_method(D_METHOD("set_ocean_caustics", "value"), &TerrainScatter::set_ocean_caustics);
+	ClassDB::bind_method(D_METHOD("get_ocean_caustics"), &TerrainScatter::get_ocean_caustics);
+	ClassDB::bind_method(D_METHOD("set_ocean_shore", "value"), &TerrainScatter::set_ocean_shore);
+	ClassDB::bind_method(D_METHOD("get_ocean_shore"), &TerrainScatter::get_ocean_shore);
+	ClassDB::bind_method(D_METHOD("set_ocean_breath", "metres"), &TerrainScatter::set_ocean_breath);
+	ClassDB::bind_method(D_METHOD("get_ocean_breath"), &TerrainScatter::get_ocean_breath);
+	ClassDB::bind_method(D_METHOD("set_ocean_swash", "amount"), &TerrainScatter::set_ocean_swash);
+	ClassDB::bind_method(D_METHOD("get_ocean_swash"), &TerrainScatter::get_ocean_swash);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ocean_wave_speed", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_ocean_wave_speed", "get_ocean_wave_speed");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ocean_wave_strength", PROPERTY_HINT_RANGE, "0,3,0.01,or_greater"), "set_ocean_wave_strength", "get_ocean_wave_strength");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ocean_wave_size", PROPERTY_HINT_RANGE, "0.1,5,0.01,or_greater"), "set_ocean_wave_size", "get_ocean_wave_size");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ocean_foam", PROPERTY_HINT_RANGE, "0,3,0.01,or_greater"), "set_ocean_foam", "get_ocean_foam");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ocean_refraction", PROPERTY_HINT_RANGE, "0,3,0.01,or_greater"), "set_ocean_refraction", "get_ocean_refraction");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ocean_reflectivity", PROPERTY_HINT_RANGE, "0,3,0.01,or_greater"), "set_ocean_reflectivity", "get_ocean_reflectivity");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ocean_caustics", PROPERTY_HINT_RANGE, "0,3,0.01,or_greater"), "set_ocean_caustics", "get_ocean_caustics");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ocean_shore", PROPERTY_HINT_RANGE, "0,5,0.01,or_greater"), "set_ocean_shore", "get_ocean_shore");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ocean_breath", PROPERTY_HINT_RANGE, "0,2,0.01,suffix:m,or_greater"), "set_ocean_breath", "get_ocean_breath");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ocean_swash", PROPERTY_HINT_RANGE, "0,3,0.01,or_greater"), "set_ocean_swash", "get_ocean_swash");
 	ADD_GROUP("Terrain changes", "");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "terrain_changes"), "set_terrain_changes", "get_terrain_changes");
 	ADD_PROPERTY(PropertyInfo(Variant::CALLABLE, "bake_terrain_changes_now", PROPERTY_HINT_TOOL_BUTTON, "Bake terrain changes,Terrain", PROPERTY_USAGE_EDITOR), "", "get_btn_bake_terrain");

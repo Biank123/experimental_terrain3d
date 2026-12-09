@@ -91,6 +91,32 @@
 			Returns [code]in_water[/code], [code]level[/code] and [code]depth[/code] if [param global_position] is under a generated lake surface.
 			</description>
 		</method>
+		<method name="generate_ocean">
+			<return type="Dictionary" />
+			<description>
+			Builds a camera-centred ocean clipmap (near/mid/far rings) at [member sea_level] with LOD shader cost. Replaces any previous auto ocean.
+			</description>
+		</method>
+		<method name="clear_ocean">
+			<return type="void" />
+			<description>
+			Removes the automatic ocean mesh rings.
+			</description>
+		</method>
+		<method name="get_ocean_height_at">
+			<return type="Dictionary" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+			Samples the ocean surface at world XZ with the same wave function as the shader. Returns [code]height[/code], [code]normal[/code], [code]displacement[/code], [code]in_water[/code], [code]depth[/code]. Use this from the game for boat/player buoyancy.
+			</description>
+		</method>
+		<method name="get_water_at">
+			<return type="Dictionary" />
+			<param index="0" name="global_position" type="Vector3" />
+			<description>
+			Lake or ocean: [code]in_water[/code], [code]level[/code], [code]depth[/code], [code]source[/code] ([code]lake[/code]/[code]ocean[/code]).
+			</description>
+		</method>
 		<method name="generate_lakes_from_seeds">
 			<return type="Dictionary" />
 			<param index="0" name="seeds_world" type="PackedVector3Array" />
@@ -277,8 +303,56 @@
 		<member name="lake_shore" type="float" setter="set_lake_shore" getter="get_lake_shore" default="1.0">
 			Instance multiplier for shore softness on generated lakes.
 		</member>
-		<member name="lake_muffle_audio" type="bool" setter="set_lake_muffle_audio" getter="get_lake_muffle_audio" default="true">
-			In a running game, applies a low-pass on the Master bus while the current 3D camera is under a generated lake.
+		<member name="lake_muffle_audio" type="bool" setter="set_lake_muffle_audio" getter="get_lake_muffle_audio" default="false">
+			Optional. In a running game, applies a low-pass on the Master bus while the camera is under a lake. Off by default until the game has ambient audio.
+		</member>
+		<member name="ocean_enabled" type="bool" setter="set_ocean_enabled" getter="get_ocean_enabled" default="false">
+			When on, keeps or creates the ocean clipmap. Turning off clears it.
+		</member>
+		<member name="sea_level" type="float" setter="set_sea_level" getter="get_sea_level" default="0.0">
+			Absolute Y of the ocean plane.
+		</member>
+		<member name="ocean_wave_speed" type="float" setter="set_ocean_wave_speed" getter="get_ocean_wave_speed" default="0.55">
+			Same as lake water: [code]river_water[/code] flow/wave speed multiplier on near/mid rings.
+		</member>
+		<member name="ocean_wave_strength" type="float" setter="set_ocean_wave_strength" getter="get_ocean_wave_strength" default="0.85">
+			Wave normal strength multiplier (near/mid).
+		</member>
+		<member name="ocean_wave_size" type="float" setter="set_ocean_wave_size" getter="get_ocean_wave_size" default="2.2">
+			Wave scale multiplier (near/mid).
+		</member>
+		<member name="ocean_foam" type="float" setter="set_ocean_foam" getter="get_ocean_foam" default="1.1">
+			Foam multiplier; higher than lakes for beach shore foam.
+		</member>
+		<member name="ocean_refraction" type="float" setter="set_ocean_refraction" getter="get_ocean_refraction" default="1.0">
+			Refraction multiplier (near/mid).
+		</member>
+		<member name="ocean_reflectivity" type="float" setter="set_ocean_reflectivity" getter="get_ocean_reflectivity" default="1.2">
+			Reflectivity multiplier (near/mid).
+		</member>
+		<member name="ocean_caustics" type="float" setter="set_ocean_caustics" getter="get_ocean_caustics" default="0.9">
+			Caustics multiplier (near/mid).
+		</member>
+		<member name="ocean_shore" type="float" setter="set_ocean_shore" getter="get_ocean_shore" default="1.4">
+			Shore softness multiplier (near/mid).
+		</member>
+		<member name="ocean_near_m" type="float" setter="set_ocean_near_m" getter="get_ocean_near_m" default="120.0">
+			Radius of the near ring ([code]river_water[/code]). Capped at 220 m for performance.
+		</member>
+		<member name="ocean_mid_m" type="float" setter="set_ocean_mid_m" getter="get_ocean_mid_m" default="360.0">
+			Outer radius of the mid ring. Capped at 700 m.
+		</member>
+		<member name="ocean_far_m" type="float" setter="set_ocean_far_m" getter="get_ocean_far_m" default="1000.0">
+			Outer radius of the far static sea-colour block. Capped at 1600 m (larger values lag the editor).
+		</member>
+		<member name="ocean_breath" type="float" setter="set_ocean_breath" getter="get_ocean_breath" default="0.12">
+			Metres of slow rise/fall of the ocean surface.
+		</member>
+		<member name="ocean_swash" type="float" setter="set_ocean_swash" getter="get_ocean_swash" default="1.0">
+			Beach wash strength: foam advances and retreats onto the shore in sparse waves.
+		</member>
+		<member name="ocean_underwater_filter" type="bool" setter="set_ocean_underwater_filter" getter="get_ocean_underwater_filter" default="true">
+			In Play mode, shows a blue fullscreen tint when the camera is under a lake or the ocean (does not edit Environment).
 		</member>
 		<member name="place_lake_seeds_now" type="Callable" setter="" getter="get_btn_place_lake_seeds">
 			Button. Toggles place mode: left-click the basin floor in the 3D view to drop red seeds.
@@ -288,6 +362,12 @@
 		</member>
 		<member name="clear_lake_seeds_now" type="Callable" setter="" getter="get_btn_clear_lake_seeds">
 			Button. Clears temporary lake seeds.
+		</member>
+		<member name="generate_ocean_now" type="Callable" setter="" getter="get_btn_generate_ocean">
+			Button. Builds the ocean clipmap at [member sea_level].
+		</member>
+		<member name="clear_ocean_now" type="Callable" setter="" getter="get_btn_clear_ocean">
+			Button. Removes the automatic ocean.
 		</member>
 		<member name="undo_memory_mb" type="int" setter="set_undo_memory_mb" getter="get_undo_memory_mb" default="256">
 			Memory (MB) the scatter may use to keep undo steps for Scatter all, Cancel and Clear all (editor only). A run that would need more is not undoable and prints a warning. Older steps are dropped first. The size is an estimate. 0 turns these undo steps off. Live updates are not recorded: undo the setting you changed instead.

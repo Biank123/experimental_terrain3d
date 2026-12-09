@@ -14,6 +14,7 @@
 #include "../src/core/river_patch.h"
 #include "../src/core/river_sound.h"
 #include "../src/core/lake_fill.h"
+#include "../src/core/ocean_waves.h"
 #include "../src/core/terrain_displacement_math.h"
 #include <array>
 #include <chrono>
@@ -46,6 +47,23 @@ int main() {
 				}
 			tv.add_region(rx, ry, h.data(), cs.back().data());
 		}
+
+	// Ocean waves: height is finite, patches vary, normal points mostly up.
+	{
+		OceanWaveParams op;
+		op.sea_level = 2.f;
+		op.amplitude = 0.5f;
+		const float h0 = ocean_height_y(10.f, 20.f, 0.f, op);
+		const float h1 = ocean_height_y(10.f, 20.f, 1.5f, op);
+		CHECK(std::isfinite(h0) && std::isfinite(h1) && std::fabs(h0 - 2.f) < 2.f, "ocean: height stays near sea_level");
+		CHECK(std::fabs(h0 - h1) > 1e-4f, "ocean: height moves with time");
+		const float p_a = ocean_patch_factor(0.f, 0.f, 180.f);
+		const float p_b = ocean_patch_factor(500.f, 300.f, 180.f);
+		CHECK(p_a >= 0.f && p_a <= 1.f && p_b >= 0.f && p_b <= 1.f, "ocean: patch factor in 0..1");
+		float nx = 0.f, ny = 0.f, nz = 0.f;
+		ocean_normal(10.f, 20.f, 0.5f, op, nx, ny, nz);
+		CHECK(ny > 0.5f, "ocean: normal points upward");
+	}
 
 	// Lakes: closed pits fill to spill; flats / draining ground create nothing.
 	{
